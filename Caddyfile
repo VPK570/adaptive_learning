@@ -1,0 +1,24 @@
+{$SITE_ADDRESS::80} {
+	encode gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	@api {
+		path /auth/* /query* /chat* /courses* /curriculum* /flashcards* /quiz* /paper* /analytics* /admin* /users* /scheduler* /tasks* /materials* /api/* /ingest /chunks /pdfs/* /health* /generate-paper /questions /stats
+	}
+
+	handle @api {
+		reverse_proxy backend:8001 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

@@ -1,0 +1,156 @@
+# GPU override: self-hosted embedding (vLLM) + reranker (llama.cpp).
+# Requires an NVIDIA GPU with compute capability >= 8.0 (AWQ/Marlin) and 16 GB VRAM.
+# First start downloads ~14 GB of models and quantizes the reranker once.
+# Run with:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+services:
+  models-quantize:
+    container_name: models-quantize
+    image: ghcr.io/ggml-org/llama.cpp:full
+    restart: "no"
+    mem_limit: 8g
+    volumes:
+      - ./models:/models
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        cd /models
+        if [ -f Qwen3-VL-Reranker-8B-Q5_K_M.gguf ]; then
+          echo "Q5_K_M model already present"
+          exit 0
+        fi
+        if [ ! -f Qwen3-VL-Reranker-8B-Q8_0.gguf ]; then
+          echo "Downloading Qwen3-VL-Reranker-8B Q8_0 (~8 GB)"
+          curl -fL --retry 3 --retry-delay 5 -o Qwen3-VL-Reranker-8B-Q8_0.gguf.part \
+            https://huggingface.co/GTrush/Qwen3-VL-Reranker-8B-Q8_0-GGUF-llama_cpp/resolve/main/Qwen3-VL-Reranker-8B-Q8_0.gguf
+          mv Qwen3-VL-Reranker-8B-Q8_0.gguf.part Qwen3-VL-Reranker-8B-Q8_0.gguf
+        fi
+        echo "Quantizing Q8_0 -> Q5_K_M (requantize)"
+        cd /app
+        ./tools.sh --quantize --allow-requantize --output-tensor-type q8_0 \
+          --tensor-type 'cls.output.weight=q8_0' \
+          /models/Qwen3-VL-Reranker-8B-Q8_0.gguf \
+          /models/Qwen3-VL-Reranker-8B-Q5_K_M.gguf Q5_K_M
+
+  embed:
+    container_name: embed
+    image: vllm/vllm-openai:v0.34.0
+    restart: unless-stopped
+    user: "0:0"
+    gpus: all
+    ipc: host
+    environment:
+      - HF_HOME=/models/hf-cache
+    volumes:
+      - ./models:/models
+    command:
+      - --model
+      - gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit
+      - --runner
+      - pooling
+      - --convert
+      - embed
+      - --served-model-name
+      - Qwen/Qwen3-VL-Embedding-8B
+      - --max-model-len
+      - "8192"
+      - --gpu-memory-utilization
+      - "0.40"
+      - --max-num-seqs
+      - "4"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    expose:
+      - "8000"
+    mem_limit: 6g
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 1800s
+
+  rerank:
+    container_name: rerank
+    image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda-b12063}
+    restart: unless-stopped
+    gpus: all
+    volumes:
+      - ./models:/models:ro
+    command:
+      - -m
+      - /models/Qwen3-VL-Reranker-8B-Q5_K_M.gguf
+      - --reranking
+      - --pooling
+      - rank
+      - -ngl
+      - "99"
+      - --ctx-size
+      - "8192"
+      - --parallel
+      - "1"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    expose:
+      - "8000"
+    mem_limit: 4g
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    depends_on:
+      embed:
+        condition: service_healthy
+      models-quantize:
+        condition: service_completed_successfully
+
+  backend:
+    environment:
+      EMBEDDING_PROVIDER: self_hosted
+      SELF_HOSTED_EMBED_URL: http://embed:8000/v1
+      SELF_HOSTED_EMBED_MODEL: Qwen/Qwen3-VL-Embedding-8B
+      SELF_HOSTED_MULTIMODAL_EMBED: "true"
+      SELF_HOSTED_FALLBACK: "false"
+      EMBEDDING_DIM: "4096"
+      RERANK_ENABLED: "true"
+      RERANK_URL: http://rerank:8000
+      RERANK_MODEL: qwen3-vl-reranker-8b
+      RERANK_CANDIDATES: "20"
+      RERANK_TIMEOUT: "30"
+    depends_on:
+      embed:
+        condition: service_healthy
+
+  worker:
+    environment:
+      EMBEDDING_PROVIDER: self_hosted
+      SELF_HOSTED_EMBED_URL: http://embed:8000/v1
+      SELF_HOSTED_EMBED_MODEL: Qwen/Qwen3-VL-Embedding-8B
+      SELF_HOSTED_MULTIMODAL_EMBED: "true"
+      SELF_HOSTED_FALLBACK: "false"
+      EMBEDDING_DIM: "4096"
+      RERANK_ENABLED: "true"
+      RERANK_URL: http://rerank:8000
+      RERANK_MODEL: qwen3-vl-reranker-8b
+      RERANK_CANDIDATES: "20"
+      RERANK_TIMEOUT: "30"
+    depends_on:
+      embed:
+        condition: service_healthy

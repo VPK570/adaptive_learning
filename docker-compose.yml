@@ -1,28 +1,50 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "3"
+
 services:
   redis:
     container_name: redis
     image: redis:7-alpine
     restart: unless-stopped
-    ports:
-      - "6379:6379"
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-changeme}
+    expose:
+      - "6379"
+    volumes:
+      - redis_data:/data
+    mem_limit: 512m
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-changeme}", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
 
   surrealdb:
     container_name: surrealdb
     image: surrealdb/surrealdb:latest
-    user: root
     restart: unless-stopped
-    command: start --user root --pass root surrealkv://data/surrealdb.db
-    ports:
-      - "8000:8000"
+    command: start --user ${SURREAL_USER:-root} --pass ${SURREAL_PASS:-root} surrealkv://data/surrealdb.db
+    expose:
+      - "8000"
     volumes:
       - surreal_data:/data
+    mem_limit: 4g
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "surreal", "is", "ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
 
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    ports:
-      - "8001:8001"
+    expose:
+      - "8001"
     dns:
       - 8.8.8.8
       - 1.1.1.1
@@ -31,17 +53,28 @@ services:
     env_file: ./backend/.env
     environment:
       - SURREAL_URL=ws://surrealdb:8000/rpc
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
+      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
+      - STORAGE_DIR=/app/storage
+      - UPLOAD_DIR=/app/uploads
     restart: unless-stopped
+    mem_limit: 4g
+    logging: *default-logging
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/healthz')"]
-      interval: 24h
+      interval: 30s
       timeout: 5s
-      retries: 1
+      retries: 3
       start_period: 120s
     depends_on:
-      - surrealdb
+      surrealdb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     volumes:
       - ./backend/storage:/app/storage
+      - ./backend/uploads:/app/uploads
 
   worker:
     build:
@@ -55,15 +88,43 @@ services:
     env_file: ./backend/.env
     environment:
       - SURREAL_URL=ws://surrealdb:8000/rpc
-      - CELERY_BROKER_URL=redis://redis:6379/0
-      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
+      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
+      - STORAGE_DIR=/app/storage
+      - UPLOAD_DIR=/app/uploads
     restart: unless-stopped
+    mem_limit: 4g
+    logging: *default-logging
     command: celery -A app.tasks worker --loglevel=info
     depends_on:
-      - redis
-      - surrealdb
+      redis:
+        condition: service_healthy
+      surrealdb:
+        condition: service_healthy
     volumes:
       - ./backend/storage:/app/storage
+      - ./backend/uploads:/app/uploads
+
+  beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file: ./backend/.env
+    environment:
+      - SURREAL_URL=ws://surrealdb:8000/rpc
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
+      - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
+      - STORAGE_DIR=/app/storage
+      - UPLOAD_DIR=/app/uploads
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *default-logging
+    command: celery -A app.tasks beat --loglevel=info
+    depends_on:
+      redis:
+        condition: service_healthy
 
   frontend:
     build:
@@ -72,14 +133,35 @@ services:
       args:
         - API_PROXY_TARGET=http://backend:8001
     restart: unless-stopped
-    ports:
-      - "3000:3000"
+    expose:
+      - "3000"
+    mem_limit: 1g
+    logging: *default-logging
     environment:
       - API_PROXY_TARGET=http://backend:8001
     depends_on:
       backend:
         condition: service_healthy
 
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    env_file: ./backend/.env
+    mem_limit: 256m
+    logging: *default-logging
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+      - backend
 
 volumes:
   surreal_data:
+  redis_data:
+  caddy_data:
+  caddy_config:

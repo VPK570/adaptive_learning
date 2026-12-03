@@ -95,3 +95,7 @@ docs/RAG_FIX_PLAN.md
 # Generated artifacts
 graphify-out/
 new_frontend/src/app/fonts/
+
+# Self-hosted GPU models and optional bind-mounted data
+models/
+data/
