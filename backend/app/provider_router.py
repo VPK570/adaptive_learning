@@ -58,6 +58,9 @@ class KeyRing:
 
 class ProviderRouter:
     def __init__(self):
+        self._llm_provider = settings.LLM_PROVIDER
+        self._embedding_provider = settings.EMBEDDING_PROVIDER
+
         gemini_keys = list(settings.GEMINI_API_KEYS)
         if not gemini_keys and settings.GEMINI_API_KEY:
             gemini_keys = [settings.GEMINI_API_KEY]
@@ -73,6 +76,18 @@ class ProviderRouter:
         self._or_base = settings.OPENROUTER_BASE_URL
         self._embedding_model = settings.EMBEDDING_MODEL
 
+        sh_keys = list(settings.SELF_HOSTED_API_KEYS)
+        if not sh_keys and settings.SELF_HOSTED_API_KEY:
+            sh_keys = [settings.SELF_HOSTED_API_KEY]
+        self._self_hosted_keys = KeyRing(sh_keys)
+        self._self_hosted_base = settings.SELF_HOSTED_BASE_URL
+        self._self_hosted_embed_base = settings.SELF_HOSTED_EMBED_URL or settings.SELF_HOSTED_BASE_URL
+        self._self_hosted_chat_model = settings.SELF_HOSTED_CHAT_MODEL
+        self._self_hosted_vision_model = settings.SELF_HOSTED_VISION_MODEL or settings.SELF_HOSTED_CHAT_MODEL
+        self._self_hosted_embed_model = settings.SELF_HOSTED_EMBED_MODEL
+        self._self_hosted_multimodal_embed = settings.SELF_HOSTED_MULTIMODAL_EMBED
+        self._self_hosted_fallback = settings.SELF_HOSTED_FALLBACK
+
         self._client = httpx.AsyncClient(
             timeout=120,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
@@ -83,7 +98,7 @@ class ProviderRouter:
 
     # ── Key management ──
 
-    def _or_headers(self, key: str) -> dict[str, str]:
+    def _or_headers(self, key: str | None) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
@@ -91,11 +106,17 @@ class ProviderRouter:
             "X-Title": "Adaptive Learning RAG Pipeline",
         }
 
-    def _gemini_headers(self, key: str) -> dict[str, str]:
+    def _gemini_headers(self, key: str | None) -> dict[str, str]:
         return {
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
         }
+
+    def _self_hosted_headers(self, key: str | None) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        return headers
 
     async def _api_post(
         self,
@@ -106,11 +127,12 @@ class ProviderRouter:
         json_body: dict,
         timeout: int = 30,
         context: str = "",
+        allow_empty_key: bool = False,
     ) -> dict:
         last_error: Exception | None = None
         for attempt in range(3):
             key = keyring.get_key()
-            if key is None:
+            if key is None and not allow_empty_key:
                 raise ValueError(f"[{context}] All keys in cooldown, no key available")
             try:
                 response = await self._client.post(
@@ -120,7 +142,8 @@ class ProviderRouter:
                     timeout=timeout,
                 )
                 if response.is_success:
-                    keyring.report_success(key)
+                    if key:
+                        keyring.report_success(key)
                     try:
                         return response.json()
                     except json.JSONDecodeError:
@@ -129,8 +152,9 @@ class ProviderRouter:
                         raise
                 body = response.text[:200]
                 if response.status_code == 429:
-                    keyring.report_429(key)
-                    logger.warning("[%s] 429 on key %s — rotating (attempt %d/3)", context, key[:12] + "...", attempt + 1)
+                    if key:
+                        keyring.report_429(key)
+                        logger.warning("[%s] 429 on key %s — rotating (attempt %d/3)", context, key[:12] + "...", attempt + 1)
                     last_error = ValueError(f"429: {body}")
                     await asyncio.sleep(1)
                     continue
@@ -138,7 +162,7 @@ class ProviderRouter:
                 if 400 <= response.status_code < 500:
                     raise ValueError(f"{context} HTTP {response.status_code}: {body}")
                 raise httpx.HTTPStatusError(f"HTTP {response.status_code}", request=response.request, response=response)
-            except (httpx.TimeoutException, httpx.HTTPStatusError) as e:
+            except (httpx.TimeoutException, httpx.ConnectError, httpx.HTTPStatusError) as e:
                 last_error = e
                 if attempt < 2:
                     wait = 2 ** attempt
@@ -159,9 +183,10 @@ class ProviderRouter:
         json_body: dict,
         timeout: int = 120,
         context: str = "",
+        allow_empty_key: bool = False,
     ) -> AsyncGenerator[bytes, None]:
         key = keyring.get_key()
-        if key is None:
+        if key is None and not allow_empty_key:
             raise ValueError(f"[{context}] All keys in cooldown, no key available")
         async with self._client.stream(
             "POST",
@@ -171,14 +196,16 @@ class ProviderRouter:
             timeout=timeout,
         ) as response:
             if response.status_code == 429:
-                keyring.report_429(key)
-                logger.warning("[%s] 429 on key %s — streaming failed", context, key[:12] + "...")
+                if key:
+                    keyring.report_429(key)
+                    logger.warning("[%s] 429 on key %s — streaming failed", context, key[:12] + "...")
                 raise ValueError("429 rate limited")
             if not response.is_success:
                 body = await response.aread()
                 logger.error("[%s] HTTP %d: %s", context, response.status_code, body.decode()[:300])
                 raise ValueError(f"{context} failed: {body.decode()[:200]}")
-            keyring.report_success(key)
+            if key:
+                keyring.report_success(key)
             async for chunk in response.aiter_bytes():
                 yield chunk
 
@@ -201,10 +228,30 @@ class ProviderRouter:
             return ""
         return content if isinstance(content, str) else str(content)
 
-    def _resolve_chat_provider(self, model: str | None) -> tuple:
+    def _resolve_chat_provider(self, model: str | None, has_images: bool = False) -> tuple:
+        if self._llm_provider == "self_hosted":
+            resolved = (
+                self._self_hosted_vision_model if has_images else self._self_hosted_chat_model
+            ) or model or self._gemini_model
+            return self._self_hosted_base, self._self_hosted_headers, self._self_hosted_keys, resolved
+        if self._llm_provider == "openrouter":
+            resolved = model or self._gemini_model
+            return self._or_base, self._or_headers, self._or_keys, resolved
         if model and "/" in model:
             return self._or_base, self._or_headers, self._or_keys, model
-        return self._gemini_base, self._gemini_headers, self._gemini_keys, model or self._gemini_model
+        resolved = self._gemini_vision_model if has_images else (model or self._gemini_model)
+        return self._gemini_base, self._gemini_headers, self._gemini_keys, resolved
+
+    def _resolve_embed_provider(self) -> tuple:
+        if self._embedding_provider == "self_hosted":
+            return (
+                self._self_hosted_embed_base,
+                self._self_hosted_headers,
+                self._self_hosted_keys,
+                self._self_hosted_embed_model or self._embedding_model,
+                True,
+            )
+        return self._or_base, self._or_headers, self._or_keys, self._embedding_model, False
 
     async def chat(
         self,
@@ -214,10 +261,10 @@ class ProviderRouter:
         max_tokens: int | None = None,
         disable_thinking: bool = True,
         images: list[dict] | None = None,
+        session_id: str | None = None,
     ) -> str:
-        base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model)
+        base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model, has_images=bool(images))
         if images:
-            resolved = self._gemini_vision_model
             messages = [dict(m) for m in messages]
             if messages and messages[-1].get("role") == "user":
                 messages[-1]["content"] = self._build_content(messages[-1]["content"], images)
@@ -228,11 +275,26 @@ class ProviderRouter:
         }
         if max_tokens is not None:
             request_body["max_tokens"] = max_tokens
-        data = await self._api_post(
-            base_url, "/chat/completions",
-            headers_fn, keyring,
-            request_body, timeout=120, context="chat",
-        )
+        allow_empty = keyring is self._self_hosted_keys
+        try:
+            data = await self._api_post(
+                base_url, "/chat/completions",
+                headers_fn, keyring,
+                request_body, timeout=120, context="chat",
+                allow_empty_key=allow_empty,
+            )
+        except Exception as sh_err:
+            if self._llm_provider == "self_hosted" and self._self_hosted_fallback and self._gemini_keys.keys:
+                logger.warning("Self-hosted chat failed (%s) — falling back to Gemini", sh_err)
+                fb_model = self._gemini_vision_model if images else self._gemini_model
+                request_body["model"] = fb_model
+                data = await self._api_post(
+                    self._gemini_base, "/chat/completions",
+                    self._gemini_headers, self._gemini_keys,
+                    request_body, timeout=120, context="chat_fallback",
+                )
+            else:
+                raise
         content = self._extract_chat_content(data)
         if not content:
             return ""
@@ -245,10 +307,10 @@ class ProviderRouter:
         temperature: float = 0.3,
         max_tokens: int | None = None,
         images: list[dict] | None = None,
+        session_id: str | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
-        base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model)
+        base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model, has_images=bool(images))
         if images:
-            resolved = self._gemini_vision_model
             messages = [dict(m) for m in messages]
             if messages and messages[-1].get("role") == "user":
                 messages[-1]["content"] = self._build_content(messages[-1]["content"], images)
@@ -260,12 +322,14 @@ class ProviderRouter:
         }
         if max_tokens is not None:
             request_body["max_tokens"] = max_tokens
+        allow_empty = keyring is self._self_hosted_keys
         buffer = ""
         decoder = codecs.getincrementaldecoder("utf-8")()
         async for raw in self._api_post_stream(
             base_url, "/chat/completions",
             headers_fn, keyring,
             request_body, timeout=120, context="stream",
+            allow_empty_key=allow_empty,
         ):
             try:
                 decoded = decoder.decode(raw, final=False)
@@ -325,6 +389,7 @@ class ProviderRouter:
         }
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
+        allow_empty = keyring is self._self_hosted_keys
         max_attempts = 2
         for attempt in range(max_attempts):
             try:
@@ -334,6 +399,7 @@ class ProviderRouter:
                     body,
                     timeout=60,
                     context="chat_with_schema",
+                    allow_empty_key=allow_empty,
                 )
                 break
             except ValueError as e:
@@ -341,6 +407,16 @@ class ProviderRouter:
                     logger.warning("[chat_with_schema] attempt %d failed — retrying: %s", attempt + 1, e)
                     await asyncio.sleep(1)
                     continue
+                if self._llm_provider == "self_hosted" and self._self_hosted_fallback and self._gemini_keys.keys:
+                    logger.warning("Self-hosted chat_with_schema failed (%s) — falling back to Gemini", e)
+                    body["model"] = self._gemini_model
+                    resolved = self._gemini_model
+                    data = await self._api_post(
+                        self._gemini_base, "/chat/completions",
+                        self._gemini_headers, self._gemini_keys,
+                        body, timeout=60, context="chat_with_schema_fallback",
+                    )
+                    break
                 raise
         content = self._extract_chat_content(data).strip()
         if not content:
@@ -354,26 +430,37 @@ class ProviderRouter:
             content = content.strip()
         return json.loads(content)
 
-    # ── Embeddings → OpenRouter ──
+    # ── Embeddings ──
+
+    async def _embed_post(self, inputs: list[Any], timeout: int, context: str) -> dict:
+        base_url, headers_fn, keyring, model, allow_empty = self._resolve_embed_provider()
+        try:
+            return await self._api_post(
+                base_url, "/embeddings",
+                headers_fn, keyring,
+                {"model": model, "input": inputs},
+                timeout=timeout, context=context,
+                allow_empty_key=allow_empty,
+            )
+        except Exception as e:
+            if self._embedding_provider == "self_hosted" and self._self_hosted_fallback and self._or_keys.keys:
+                logger.warning("Self-hosted %s failed (%s) — falling back to OpenRouter", context, e)
+                return await self._api_post(
+                    self._or_base, "/embeddings",
+                    self._or_headers, self._or_keys,
+                    {"model": self._embedding_model, "input": inputs},
+                    timeout=timeout, context=f"{context}_fallback",
+                )
+            raise
 
     async def embed_text(self, text: str) -> list[float]:
-        data = await self._api_post(
-            self._or_base, "/embeddings",
-            self._or_headers, self._or_keys,
-            {"model": self._embedding_model, "input": [text]},
-            timeout=30, context="embed_text",
-        )
+        data = await self._embed_post([text], timeout=30, context="embed_text")
         if "data" not in data:
             raise ValueError(f"Missing 'data' key: {str(data)[:200]}")
         return data["data"][0]["embedding"]
 
     async def embed_text_batch(self, texts: list[str]) -> list[list[float]]:
-        data = await self._api_post(
-            self._or_base, "/embeddings",
-            self._or_headers, self._or_keys,
-            {"model": self._embedding_model, "input": texts},
-            timeout=60, context="embed_text_batch",
-        )
+        data = await self._embed_post(texts, timeout=60, context="embed_text_batch")
         if "data" not in data:
             raise ValueError(f"Missing 'data' key: {str(data)[:200]}")
         return [item["embedding"] for item in data["data"]]
@@ -402,57 +489,128 @@ class ProviderRouter:
         return {"embeddings": all_embeddings, "skipped": skipped, "failed_batches": failed_batches}
 
     async def _embed_image_batch(self, items: list[dict[str, Any]]) -> list[list[float]]:
-        inputs: list[dict[str, Any]] = []
-        for item in items:
-            text = item.get("text", "")
-            b64_str = item["image_b64"]
-            mime = item.get("mime_type", "image/png")
-            content: list[dict[str, Any]] = []
-            if text:
-                content.append({"type": "text", "text": text})
-            content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_str}"}})
-            inputs.append({"content": content})
-        try:
-            data = await self._api_post(
-                self._or_base, "/embeddings",
-                self._or_headers, self._or_keys,
-                {"model": self._embedding_model, "input": inputs},
-                timeout=180, context="embed_image_batch",
-            )
-        except ValueError as e:
-            msg = str(e)
-            if "26214400" in msg or "payload" in msg.lower():
-                total_kb = sum(len(i["image_b64"]) // 1024 for i in items)
-                raise ValueError(f"Batch too large ({total_kb}KB): {msg[:100]}")
-            raise
+        if self._embedding_provider == "self_hosted" and self._self_hosted_multimodal_embed:
+            return [await self._embed_image_message(item) for item in items]
+
+        if self._embedding_provider == "self_hosted":
+            text_inputs = [item.get("text", "") or "image" for item in items]
+            data = await self._embed_post(text_inputs, timeout=180, context="embed_image_batch_text")
+        else:
+            inputs: list[dict[str, Any]] = []
+            for item in items:
+                text = item.get("text", "")
+                b64_str = item["image_b64"]
+                mime = item.get("mime_type", "image/png")
+                content: list[dict[str, Any]] = []
+                if text:
+                    content.append({"type": "text", "text": text})
+                content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_str}"}})
+                inputs.append({"content": content})
+            try:
+                data = await self._embed_post(inputs, timeout=180, context="embed_image_batch")
+            except ValueError as e:
+                msg = str(e)
+                if "26214400" in msg or "payload" in msg.lower():
+                    total_kb = sum(len(i["image_b64"]) // 1024 for i in items)
+                    raise ValueError(f"Batch too large ({total_kb}KB): {msg[:100]}")
+                raise
         if "data" not in data:
             raise ValueError(f"No 'data' in response: {str(data)[:200]}")
         return [item["embedding"] for item in data["data"]]
 
+    async def _embed_image_message(self, item: dict[str, Any]) -> list[float]:
+        text = item.get("text", "")
+        b64_str = item["image_b64"]
+        mime = item.get("mime_type", "image/png")
+        content: list[dict[str, Any]] = [
+            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_str}"}},
+            {"type": "text", "text": text},
+        ]
+        messages = [
+            {"role": "system", "content": [{"type": "text", "text": "Represent the user's input."}]},
+            {"role": "user", "content": content},
+            {"role": "assistant", "content": [{"type": "text", "text": ""}]},
+        ]
+        base_url, headers_fn, keyring, model, allow_empty = self._resolve_embed_provider()
+        data = await self._api_post(
+            base_url, "/embeddings", headers_fn, keyring,
+            {
+                "model": model,
+                "messages": messages,
+                "encoding_format": "float",
+                "continue_final_message": True,
+                "add_special_tokens": True,
+            },
+            timeout=180, context="embed_image_message",
+            allow_empty_key=allow_empty,
+        )
+        if not data.get("data"):
+            raise ValueError(f"No 'data' in response: {str(data)[:200]}")
+        return data["data"][0]["embedding"]
+
+    async def rerank(self, query: str, documents: list[str], top_n: int) -> list[dict[str, Any]]:
+        if not settings.RERANK_URL:
+            raise ValueError("RERANK_URL is not configured")
+        response = await self._client.post(
+            f"{settings.RERANK_URL}/v1/rerank",
+            json={
+                "model": settings.RERANK_MODEL,
+                "query": query,
+                "documents": documents,
+                "top_n": top_n,
+            },
+            timeout=settings.RERANK_TIMEOUT,
+        )
+        response.raise_for_status()
+        return response.json().get("results", [])
 
     # ── Health ──
 
-    async def health_check(self) -> bool:
+    async def _check_endpoint(self, url: str, headers: dict[str, str], label: str) -> bool:
         try:
-            response = await self._client.get(
-                f"{self._gemini_base}/v1/models",
-                headers=self._gemini_headers(self._gemini_keys.get_key() or ""),
-                timeout=10,
-            )
-            if response.is_success:
-                return True
-        except Exception as e:
-            logger.error("[health_check] Gemini connectivity error: %s", e)
-        try:
-            response = await self._client.get(
-                f"{self._or_base}/models",
-                headers=self._or_headers(self._or_keys.get_key() or ""),
-                timeout=10,
-            )
+            response = await self._client.get(url, headers=headers, timeout=10)
             return response.is_success
         except Exception as e:
-            logger.error("[health_check] OpenRouter connectivity error: %s", e)
+            logger.error("[health_check] %s connectivity error: %s", label, e)
             return False
+
+    async def health_status(self) -> dict[str, bool]:
+        if self._llm_provider == "self_hosted":
+            llm_ok = await self._check_endpoint(
+                f"{self._self_hosted_base}/models",
+                self._self_hosted_headers(self._self_hosted_keys.get_key()),
+                "self_hosted_llm",
+            )
+        elif self._llm_provider == "openrouter":
+            llm_ok = await self._check_endpoint(
+                f"{self._or_base}/models",
+                self._or_headers(self._or_keys.get_key() or ""),
+                "openrouter_llm",
+            )
+        else:
+            llm_ok = await self._check_endpoint(
+                f"{self._gemini_base}/v1/models",
+                self._gemini_headers(self._gemini_keys.get_key() or ""),
+                "gemini",
+            )
+
+        if self._embedding_provider == "self_hosted":
+            embed_ok = await self._check_endpoint(
+                f"{self._self_hosted_embed_base}/models",
+                self._self_hosted_headers(self._self_hosted_keys.get_key()),
+                "self_hosted_embed",
+            )
+        else:
+            embed_ok = await self._check_endpoint(
+                f"{self._or_base}/models",
+                self._or_headers(self._or_keys.get_key() or ""),
+                "openrouter_embed",
+            )
+        return {"llm": llm_ok, "embeddings": embed_ok}
+
+    async def health_check(self) -> bool:
+        status = await self.health_status()
+        return status["llm"] and status["embeddings"]
 
 
 _router_singleton: ProviderRouter | None = None

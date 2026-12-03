@@ -87,6 +87,9 @@ class SurrealDBManager:
 
     @classmethod
     async def _probe_dimension(cls) -> int:
+        if settings.EMBEDDING_DIM > 0:
+            logger.info("Using configured EMBEDDING_DIM=%d", settings.EMBEDDING_DIM)
+            return settings.EMBEDDING_DIM
         from app.provider_router import router
         vector = await router.embed_text("probe")
         dim = len(vector)
@@ -110,8 +113,7 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS topic ON TABLE text_chunk TYPE string;
             DEFINE FIELD IF NOT EXISTS page ON TABLE text_chunk TYPE number;
             DEFINE FIELD IF NOT EXISTS content_type ON TABLE text_chunk TYPE string;
-            REMOVE FIELD IF EXISTS section_heading ON TABLE text_chunk;
-            DEFINE FIELD section_heading ON TABLE text_chunk TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS section_heading ON TABLE text_chunk TYPE option<string>;
 
             DEFINE ANALYZER IF NOT EXISTS chunk_analyzer TOKENIZERS blank,punct FILTERS lowercase,snowball(english);
             DEFINE INDEX IF NOT EXISTS text_search_idx ON TABLE text_chunk FIELDS text FULLTEXT ANALYZER chunk_analyzer BM25;
@@ -148,13 +150,11 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS subtopics[*] ON TABLE course_topic TYPE string;
             DEFINE FIELD IF NOT EXISTS prerequisites ON TABLE course_topic TYPE array;
             DEFINE FIELD IF NOT EXISTS prerequisites[*] ON TABLE course_topic TYPE string;
-            REMOVE FIELD IF EXISTS bloom_level ON TABLE course_topic;
-            DEFINE FIELD bloom_level ON TABLE course_topic TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS bloom_level ON TABLE course_topic TYPE option<string>;
             DEFINE FIELD IF NOT EXISTS learning_objectives ON TABLE course_topic TYPE array;
             DEFINE FIELD IF NOT EXISTS learning_objectives[*] ON TABLE course_topic TYPE string;
             DEFINE FIELD IF NOT EXISTS order_index ON TABLE course_topic TYPE number;
-            REMOVE FIELD IF EXISTS embedding ON TABLE course_topic;
-            DEFINE FIELD embedding ON TABLE course_topic TYPE option<array>;
+            DEFINE FIELD IF NOT EXISTS embedding ON TABLE course_topic TYPE option<array>;
             DEFINE INDEX IF NOT EXISTS ct_course_topic_idx ON TABLE course_topic FIELDS course_code, topic_name UNIQUE;
 
             DEFINE TABLE IF NOT EXISTS course SCHEMAFULL;
@@ -167,12 +167,6 @@ class SurrealDBManager:
 
             DEFINE TABLE IF NOT EXISTS document SCHEMAFULL;
             ALTER TABLE document SCHEMALESS;
-            REMOVE FIELD IF EXISTS topic_analysis ON TABLE document;
-            REMOVE FIELD IF EXISTS topic_analysis.topics ON TABLE document;
-            REMOVE FIELD IF EXISTS topic_analysis.module_coverage ON TABLE document;
-            REMOVE FIELD IF EXISTS topic_analysis.extra_topics ON TABLE document;
-            REMOVE FIELD IF EXISTS topic_analysis.total_chunks ON TABLE document;
-            REMOVE FIELD IF EXISTS topic_analysis.uncategorized_chunks ON TABLE document;
             DEFINE INDEX IF NOT EXISTS document_hash_idx ON TABLE document FIELDS course_code, content_hash UNIQUE;
 
             DEFINE TABLE IF NOT EXISTS user SCHEMAFULL;
@@ -181,6 +175,7 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS hashed_password ON TABLE user TYPE string;
             DEFINE FIELD IF NOT EXISTS role ON TABLE user TYPE string;
             DEFINE FIELD IF NOT EXISTS name ON TABLE user TYPE string;
+            DEFINE FIELD IF NOT EXISTS is_active ON TABLE user TYPE bool DEFAULT true;
             DEFINE FIELD IF NOT EXISTS created_at ON TABLE user TYPE datetime DEFAULT time::now();
             DEFINE INDEX IF NOT EXISTS user_email_idx ON TABLE user FIELDS email UNIQUE;
             DEFINE INDEX IF NOT EXISTS user_user_id_idx ON TABLE user FIELDS user_id UNIQUE;
@@ -217,16 +212,14 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS score ON TABLE quiz TYPE int;
             DEFINE FIELD IF NOT EXISTS total ON TABLE quiz TYPE int;
             DEFINE FIELD IF NOT EXISTS created_at ON TABLE quiz TYPE datetime DEFAULT time::now();
-            REMOVE FIELD IF EXISTS completed_at ON TABLE quiz;
-            DEFINE FIELD completed_at ON TABLE quiz TYPE option<datetime>;
+            DEFINE FIELD IF NOT EXISTS completed_at ON TABLE quiz TYPE option<datetime>;
             DEFINE INDEX IF NOT EXISTS quiz_course_idx ON TABLE quiz FIELDS course_code;
 
             DEFINE TABLE IF NOT EXISTS flashcard_set SCHEMAFULL;
             DEFINE FIELD IF NOT EXISTS user_id ON TABLE flashcard_set TYPE string;
             DEFINE FIELD IF NOT EXISTS course_code ON TABLE flashcard_set TYPE string;
             DEFINE FIELD IF NOT EXISTS topic ON TABLE flashcard_set TYPE string;
-            REMOVE FIELD IF EXISTS bloom_level ON TABLE flashcard_set;
-            DEFINE FIELD bloom_level ON TABLE flashcard_set TYPE option<int>;
+            DEFINE FIELD IF NOT EXISTS bloom_level ON TABLE flashcard_set TYPE option<int>;
             DEFINE FIELD IF NOT EXISTS cards ON TABLE flashcard_set TYPE any;
             DEFINE FIELD IF NOT EXISTS times_studied ON TABLE flashcard_set TYPE int DEFAULT 0;
             DEFINE FIELD IF NOT EXISTS best_recall ON TABLE flashcard_set TYPE option<int>;
@@ -270,17 +263,13 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS bloom_level ON TABLE knowledge_state TYPE int;
             DEFINE FIELD IF NOT EXISTS mastery_score ON TABLE knowledge_state TYPE float;
             DEFINE FIELD IF NOT EXISTS confidence ON TABLE knowledge_state TYPE float;
-            REMOVE FIELD IF EXISTS stability ON TABLE knowledge_state;
-            DEFINE FIELD stability ON TABLE knowledge_state TYPE option<float>;
-            REMOVE FIELD IF EXISTS difficulty ON TABLE knowledge_state;
-            DEFINE FIELD difficulty ON TABLE knowledge_state TYPE option<float>;
+            DEFINE FIELD IF NOT EXISTS stability ON TABLE knowledge_state TYPE option<float>;
+            DEFINE FIELD IF NOT EXISTS difficulty ON TABLE knowledge_state TYPE option<float>;
             DEFINE FIELD IF NOT EXISTS total_attempts ON TABLE knowledge_state TYPE int;
             DEFINE FIELD IF NOT EXISTS correct_attempts ON TABLE knowledge_state TYPE int;
             DEFINE FIELD IF NOT EXISTS streak ON TABLE knowledge_state TYPE int;
-            REMOVE FIELD IF EXISTS last_reviewed_at ON TABLE knowledge_state;
-            DEFINE FIELD last_reviewed_at ON TABLE knowledge_state TYPE option<datetime>;
-            REMOVE FIELD IF EXISTS next_review_at ON TABLE knowledge_state;
-            DEFINE FIELD next_review_at ON TABLE knowledge_state TYPE option<datetime>;
+            DEFINE FIELD IF NOT EXISTS last_reviewed_at ON TABLE knowledge_state TYPE option<datetime>;
+            DEFINE FIELD IF NOT EXISTS next_review_at ON TABLE knowledge_state TYPE option<datetime>;
             DEFINE FIELD IF NOT EXISTS updated_at ON TABLE knowledge_state TYPE datetime DEFAULT time::now();
             DEFINE INDEX IF NOT EXISTS ks_student_course ON TABLE knowledge_state FIELDS student_id, course_code, topic_id, bloom_level UNIQUE;
 
@@ -296,8 +285,7 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS course_code ON TABLE question_log TYPE string;
             DEFINE FIELD IF NOT EXISTS topic_id ON TABLE question_log TYPE string;
             DEFINE FIELD IF NOT EXISTS bloom_level ON TABLE question_log TYPE int;
-            REMOVE FIELD IF EXISTS question_text ON TABLE question_log;
-            DEFINE FIELD question_text ON TABLE question_log TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS question_text ON TABLE question_log TYPE option<string>;
             DEFINE FIELD IF NOT EXISTS is_correct ON TABLE question_log TYPE bool;
             DEFINE FIELD IF NOT EXISTS source ON TABLE question_log TYPE string;
             DEFINE FIELD IF NOT EXISTS timestamp ON TABLE question_log TYPE datetime DEFAULT time::now();

@@ -1,8 +1,10 @@
 import logging
 import os
 from functools import lru_cache
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 
 @lru_cache
@@ -11,12 +13,39 @@ def get_settings() -> "Settings":
 
 
 class Settings:
+    ENV: str = os.getenv("ENV", "development").lower()
+    ALLOW_SELF_REGISTRATION: bool = os.getenv("ALLOW_SELF_REGISTRATION", "false").lower() == "true"
+
+    STORAGE_DIR: str = os.getenv("STORAGE_DIR", str(_BACKEND_DIR / "storage"))
+    UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", str(_BACKEND_DIR / "uploads"))
+    REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+    RATE_LIMIT_STORAGE_URI: str = os.getenv("RATE_LIMIT_STORAGE_URI", "")
+
     CORS_ORIGINS: str = os.getenv("CORS_ORIGINS", "http://localhost:3000")
     SURREAL_URL: str = os.getenv("SURREAL_URL", "ws://localhost:8000/rpc")
     SURREAL_NS: str = os.getenv("SURREAL_NS", "adaptive_learning")
     SURREAL_DB: str = os.getenv("SURREAL_DB", "learning_platform")
     SURREAL_USER: str = os.getenv("SURREAL_USER", "root")
     SURREAL_PASS: str = os.getenv("SURREAL_PASS", "root")
+
+    LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "gemini").lower()
+    EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "openrouter").lower()
+
+    SELF_HOSTED_BASE_URL: str = os.getenv("SELF_HOSTED_BASE_URL", "").rstrip("/")
+    SELF_HOSTED_EMBED_URL: str = os.getenv("SELF_HOSTED_EMBED_URL", "").rstrip("/")
+    SELF_HOSTED_API_KEY: str = os.getenv("SELF_HOSTED_API_KEY", "")
+    SELF_HOSTED_CHAT_MODEL: str = os.getenv("SELF_HOSTED_CHAT_MODEL", "")
+    SELF_HOSTED_VISION_MODEL: str = os.getenv("SELF_HOSTED_VISION_MODEL", "")
+    SELF_HOSTED_EMBED_MODEL: str = os.getenv("SELF_HOSTED_EMBED_MODEL", "")
+    SELF_HOSTED_MULTIMODAL_EMBED: bool = os.getenv("SELF_HOSTED_MULTIMODAL_EMBED", "true").lower() == "true"
+    SELF_HOSTED_FALLBACK: bool = os.getenv("SELF_HOSTED_FALLBACK", "false").lower() == "true"
+    EMBEDDING_DIM: int = int(os.getenv("EMBEDDING_DIM", "0"))
+
+    RERANK_ENABLED: bool = os.getenv("RERANK_ENABLED", "false").lower() == "true"
+    RERANK_URL: str = os.getenv("RERANK_URL", "").rstrip("/")
+    RERANK_MODEL: str = os.getenv("RERANK_MODEL", "qwen3-vl-reranker-8b")
+    RERANK_CANDIDATES: int = int(os.getenv("RERANK_CANDIDATES", "20"))
+    RERANK_TIMEOUT: float = float(os.getenv("RERANK_TIMEOUT", "30"))
 
     OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "")
     OPENROUTER_BASE_URL: str = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
@@ -37,6 +66,10 @@ class Settings:
     @property
     def OPENROUTER_API_KEYS(self) -> list[str]:
         return self._parse_csv("OPENROUTER_API_KEYS", self.OPENROUTER_API_KEY)
+
+    @property
+    def SELF_HOSTED_API_KEYS(self) -> list[str]:
+        return self._parse_csv("SELF_HOSTED_API_KEYS", self.SELF_HOSTED_API_KEY)
 
     @staticmethod
     def _parse_csv(env_name: str, fallback: str) -> list[str]:
@@ -80,11 +113,19 @@ class Settings:
     BKT_P_SLIP: float = float(os.getenv("BKT_P_SLIP", "0.10"))
 
     def __init__(self):
-        if not self.JWT_SECRET or self.JWT_SECRET == "":
+        if self.ENV == "production" and (not self.JWT_SECRET or len(self.JWT_SECRET) < 32):
+            raise RuntimeError("JWT_SECRET must be set to at least 32 characters in production")
+        if not self.JWT_SECRET:
             logger.warning("JWT_SECRET is not set — auth tokens cannot be verified. Set it in .env")
-        if not self.OPENROUTER_API_KEY and not self.OPENROUTER_API_KEYS:
+        if self.LLM_PROVIDER == "self_hosted" and not self.SELF_HOSTED_BASE_URL:
+            logger.warning("LLM_PROVIDER=self_hosted but SELF_HOSTED_BASE_URL is not set")
+        if self.EMBEDDING_PROVIDER == "self_hosted" and not (self.SELF_HOSTED_EMBED_URL or self.SELF_HOSTED_BASE_URL):
+            logger.warning("EMBEDDING_PROVIDER=self_hosted but SELF_HOSTED_EMBED_URL / SELF_HOSTED_BASE_URL is not set")
+        if self.RERANK_ENABLED and not self.RERANK_URL:
+            logger.warning("RERANK_ENABLED=true but RERANK_URL is not set")
+        if self.EMBEDDING_PROVIDER == "openrouter" and not self.OPENROUTER_API_KEY and not self.OPENROUTER_API_KEYS:
             logger.warning("No OpenRouter API key set — embeddings will fail. Set OPENROUTER_API_KEY or OPENROUTER_API_KEYS in .env")
-        if not self.GEMINI_API_KEY and not self.GEMINI_API_KEYS:
+        if self.LLM_PROVIDER == "gemini" and not self.GEMINI_API_KEY and not self.GEMINI_API_KEYS:
             logger.warning("No Gemini API key set — LLM calls will fail. Set GEMINI_API_KEY or GEMINI_API_KEYS in .env")
 
 

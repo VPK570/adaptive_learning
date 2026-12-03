@@ -3,7 +3,9 @@ import logging
 import os
 
 from celery import Celery, signals
+from celery.schedules import crontab
 
+from app.config import settings
 from app.logging_middleware import request_id_var
 
 logger = logging.getLogger(__name__)
@@ -22,6 +24,12 @@ celery_app.config_from_object({
     "task_track_started": True,
     "task_acks_late": True,
     "worker_prefetch_multiplier": 1,
+    "beat_schedule": {
+        "nightly-spaced-repetition": {
+            "task": "app.tasks.nightly_scheduler_task",
+            "schedule": crontab(hour=2, minute=0),
+        },
+    },
 })
 
 
@@ -46,7 +54,7 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
     from pathlib import Path
 
     # Move file to permanent storage
-    pdfs_dir = Path("storage") / "pdfs" / course_code
+    pdfs_dir = Path(settings.STORAGE_DIR) / "pdfs" / course_code
     pdfs_dir.mkdir(parents=True, exist_ok=True)
 
     import hashlib
@@ -98,5 +106,12 @@ def ingest_curriculum_task(self, course_code: str, document_title: str, filepath
     finally:
         if os.path.exists(filepath):
             os.remove(filepath)
+
+
+@celery_app.task(name="app.tasks.nightly_scheduler_task")
+def nightly_scheduler_task() -> dict:
+    from app.scheduler import run_nightly_scheduler
+    _worker_loop.run_until_complete(run_nightly_scheduler())
+    return {"status": "ok"}
 
 

@@ -1,9 +1,37 @@
-from fastapi import APIRouter, Depends
+from typing import Optional
 
-from app.auth import require_role
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, EmailStr
+
+from app.auth import VALID_ROLES, _create_user, get_user_by_email, hash_password, require_role
 from app.db import SurrealDBManager
 
 router = APIRouter(dependencies=[Depends(require_role("admin"))])
+
+
+class AdminCreateUserRequest(BaseModel):
+    email: EmailStr
+    password: str
+    role: str = "student"
+    name: Optional[str] = None
+
+
+class AdminUpdateUserRequest(BaseModel):
+    role: Optional[str] = None
+    is_active: Optional[bool] = None
+    password: Optional[str] = None
+
+
+def _serialize_user(r: dict) -> dict:
+    is_active = r.get("is_active", True)
+    return {
+        "id": r.get("user_id"),
+        "email": r.get("email"),
+        "role": r.get("role"),
+        "name": r.get("name") or r.get("email", "").split("@")[0],
+        "status": "active" if is_active else "disabled",
+        "created_at": str(r.get("created_at")) if r.get("created_at") else None,
+    }
 
 
 @router.get("/admin/users")
@@ -11,17 +39,66 @@ async def list_users():
     db = await SurrealDBManager.get_db()
     result = await db.query("SELECT * FROM user ORDER BY created_at DESC")
     rows = result if result else []
-    return [
-        {
-            "id": r.get("user_id"),
-            "email": r.get("email"),
-            "role": r.get("role"),
-            "name": r.get("name") or r.get("email", "").split("@")[0],
-            "status": "active",
-            "created_at": str(r.get("created_at")) if r.get("created_at") else None,
-        }
-        for r in rows
-    ]
+    return [_serialize_user(r) for r in rows]
+
+
+@router.post("/admin/users", status_code=status.HTTP_201_CREATED)
+async def create_user(body: AdminCreateUserRequest):
+    role = body.role.lower().strip()
+    if role not in VALID_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid role. Must be one of: {', '.join(sorted(VALID_ROLES))}",
+        )
+    if len(body.password) < 8:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 8 characters",
+        )
+    email = body.email.lower().strip()
+    existing = await get_user_by_email(email)
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists",
+        )
+    created = await _create_user(email, hash_password(body.password), role, name=body.name)
+    return _serialize_user(created)
+
+
+@router.patch("/admin/users/{user_id}")
+async def update_user(user_id: str, body: AdminUpdateUserRequest):
+    db = await SurrealDBManager.get_db()
+    existing = await db.query("SELECT * FROM user WHERE user_id = $uid LIMIT 1", {"uid": user_id})
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    updates: dict = {}
+    if body.role is not None:
+        role = body.role.lower().strip()
+        if role not in VALID_ROLES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid role. Must be one of: {', '.join(sorted(VALID_ROLES))}",
+            )
+        updates["role"] = role
+    if body.is_active is not None:
+        updates["is_active"] = body.is_active
+    if body.password is not None:
+        if len(body.password) < 8:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Password must be at least 8 characters",
+            )
+        updates["hashed_password"] = hash_password(body.password)
+
+    if updates:
+        res = await db.query(
+            "UPDATE user MERGE $data WHERE user_id = $uid RETURN AFTER",
+            {"data": updates, "uid": user_id},
+        )
+        return _serialize_user(res[0])
+    return _serialize_user(existing[0])
 
 
 @router.get("/admin/stats")

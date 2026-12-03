@@ -10,6 +10,19 @@ from app.provider_router import router as client
 logger = logging.getLogger(__name__)
 
 
+def rerank_order(docs: list[dict[str, Any]], results: list[dict[str, Any]], k: int) -> list[dict[str, Any]]:
+    scores: dict[int, float] = {}
+    for result in results:
+        if not isinstance(result, dict) or "index" not in result:
+            continue
+        try:
+            scores[int(result["index"])] = float(result.get("relevance_score", 0.0))
+        except (TypeError, ValueError):
+            continue
+    ranked = sorted(enumerate(docs), key=lambda pair: scores.get(pair[0], -1.0), reverse=True)
+    return [doc for _, doc in ranked[:k]]
+
+
 def calculate_file_hash(filepath: str) -> str:
     sha256_hash = hashlib.sha256()
     with open(filepath, "rb") as f:
@@ -388,6 +401,7 @@ class RAGPipeline:
         topics: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         k = top_k or self.top_k
+        fetch_k = max(k, settings.RERANK_CANDIDATES) if settings.RERANK_ENABLED else k
         db = await get_db()
 
         text_results = []
@@ -401,7 +415,7 @@ class RAGPipeline:
                 SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity 
                 FROM text_chunk 
                 WHERE course_code = $course 
-                AND embedding <|{k}, {self.ef_search}|> $query_vec
+                AND embedding <|{fetch_k}, {self.ef_search}|> $query_vec
             """
             v_params = {"query_vec": query_embedding, "course": course_code}
             if topic:
@@ -431,7 +445,7 @@ class RAGPipeline:
                     SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity 
                     FROM curriculum_chunk 
                     WHERE course_code = $course 
-                    AND embedding <|{k}, {self.ef_search}|> $query_vec
+                    AND embedding <|{fetch_k}, {self.ef_search}|> $query_vec
                 """
                 c_params = {"query_vec": query_embedding, "course": course_code}
                 if topic:
@@ -469,9 +483,21 @@ class RAGPipeline:
                 scores[doc_id] = scores.get(doc_id, 0) + 1.0 / (rrf_k + rank + 1)
 
             sorted_ids = sorted(scores.keys(), key=lambda x: scores[x], reverse=True)
-            text_results = [doc_map[doc_id] for doc_id in sorted_ids[:k]]
+            text_results = [doc_map[doc_id] for doc_id in sorted_ids[:fetch_k]]
             for doc in text_results:
                 doc["chunk_id"] = str(doc["id"])
+
+            if settings.RERANK_ENABLED and len(text_results) > 1:
+                try:
+                    documents = [(doc.get("text") or "")[:6000] for doc in text_results]
+                    results = await client.rerank(query, documents, top_n=k)
+                    if results:
+                        text_results = rerank_order(text_results, results, k)
+                    else:
+                        text_results = text_results[:k]
+                except Exception as e:
+                    logger.warning("Rerank failed (%s) — keeping RRF order", e)
+                    text_results = text_results[:k]
 
         return text_results
 

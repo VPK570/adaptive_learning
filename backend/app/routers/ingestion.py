@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile
 
 from app.auth import require_role
+from app.config import settings
 from app.db import get_db
 from app.tasks import ingest_curriculum_task, ingest_pdf_task
 from app.validation import (
@@ -36,7 +37,9 @@ async def ingest_pdf(
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(413, "File size exceeds limit (15MB)")
 
-    temp_path = f"/app/storage/ingest_{uuid.uuid4().hex}.pdf"
+    storage_dir = Path(settings.STORAGE_DIR)
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    temp_path = str(storage_dir / f"ingest_{uuid.uuid4().hex}.pdf")
     try:
         with open(temp_path, "wb") as f:
             f.write(content)
@@ -73,7 +76,9 @@ async def upload_curriculum(
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(413, "File size exceeds limit (15MB)")
 
-    temp_path = f"/app/storage/curriculum_{uuid.uuid4().hex}.pdf"
+    storage_dir = Path(settings.STORAGE_DIR)
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    temp_path = str(storage_dir / f"curriculum_{uuid.uuid4().hex}.pdf")
     try:
         with open(temp_path, "wb") as f:
             f.write(content)
@@ -101,6 +106,7 @@ async def delete_material(
     _=Depends(require_role("faculty", "admin")),
 ):
     import os
+    course_code = validate_course_code(course_code)
     # Get file_path from document record for physical file cleanup
     db = await get_db()
     doc = await db.query(

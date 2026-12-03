@@ -5,10 +5,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -57,29 +56,41 @@ async def lifespan(app: FastAPI):
     from app.db import SurrealDBManager
     await SurrealDBManager.get_db()
 
-    defaults = [
-        ("student@test.com", "password123", "student"),
-        ("faculty@test.com", "password123", "faculty"),
-        ("admin@test.com", "password123", "admin"),
-    ]
-    for email, pw, role in defaults:
-        existing = await get_user_by_email(email)
-        if not existing:
-            await _create_user(email, hash_password(pw), role)
-            logger.info("Created default user: %s (%s)", email, role)
+    if settings.ENV == "development":
+        defaults = [
+            ("student@test.com", "password123", "student"),
+            ("faculty@test.com", "password123", "faculty"),
+            ("admin@test.com", "password123", "admin"),
+        ]
+        for email, pw, role in defaults:
+            existing = await get_user_by_email(email)
+            if not existing:
+                await _create_user(email, hash_password(pw), role)
+                logger.info("Created default dev user: %s (%s)", email, role)
 
     app.state.rag = RAGPipeline()
     app.state.engine = QueryEngine()
     app.state.curriculum = CurriculumManager()
     app.state.knowledge_state = KnowledgeStateManager()
-    logger.info("Starting up RAG pipeline API...")
+    logger.info("Starting up RAG pipeline API (env=%s)...", settings.ENV)
     yield
     logger.info("Shutting down...")
 
 
-app = FastAPI(title="Adaptive Learning RAG API", version="1.0.0", lifespan=lifespan)
+_is_prod = settings.ENV == "production"
+app = FastAPI(
+    title="Adaptive Learning RAG API",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url=None if _is_prod else "/docs",
+    redoc_url=None if _is_prod else "/redoc",
+    openapi_url=None if _is_prod else "/openapi.json",
+)
 
-limiter = Limiter(key_func=get_remote_address, default_limits=["60/minute"])
+_rate_limit_uri = settings.RATE_LIMIT_STORAGE_URI or (
+    settings.REDIS_URL if settings.ENV == "production" else "memory://"
+)
+limiter = Limiter(key_func=get_remote_address, default_limits=["60/minute"], storage_uri=_rate_limit_uri)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
@@ -113,7 +124,7 @@ async def limit_upload_size(request: Request, call_next):
     return await call_next(request)
 
 
-PUBLIC_PREFIXES = ("/auth", "/health", "/healthz", "/docs", "/openapi.json", "/redoc", "/pdfs", "/tasks")
+PUBLIC_PREFIXES = ("/auth", "/health", "/healthz", "/docs", "/openapi.json", "/redoc")
 
 
 @app.middleware("http")
@@ -169,9 +180,20 @@ app.include_router(tasks_routes.router)
 
 import os
 
-_pdfs_dir = os.environ.get("PDFS_DIR", os.path.join(os.path.dirname(__file__), "storage", "pdfs"))
-os.makedirs(_pdfs_dir, exist_ok=True)
-app.mount("/pdfs", StaticFiles(directory=_pdfs_dir), name="pdfs")
+from app.validation import validate_course_code, validate_filename
+
+_pdfs_dir = Path(os.environ.get("PDFS_DIR", str(Path(settings.STORAGE_DIR) / "pdfs"))).resolve()
+_pdfs_dir.mkdir(parents=True, exist_ok=True)
+
+
+@app.get("/pdfs/{course_code}/{filename}")
+async def serve_pdf(course_code: str, filename: str):
+    safe_course = validate_course_code(course_code)
+    safe_file = validate_filename(filename)
+    target = (_pdfs_dir / safe_course / safe_file).resolve()
+    if not str(target).startswith(str(_pdfs_dir)) or not target.is_file():
+        raise HTTPException(status_code=404, detail="PDF not found")
+    return FileResponse(str(target), media_type="application/pdf")
 
 
 if __name__ == "__main__":

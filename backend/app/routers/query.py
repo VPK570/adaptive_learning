@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from app.analytics import get_course_mastery
 from app.auth import get_current_user_from_request
+from app.config import settings
 from app.deps import get_engine, get_knowledge_state, get_rag
 from app.knowledge_state import KnowledgeStateManager
 from app.query_engine import QueryEngine
@@ -25,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "uploads" / "chat"
+UPLOAD_DIR = Path(settings.UPLOAD_DIR) / "chat"
 
 
 def _load_images(image_ids: list[str]) -> list[dict]:
@@ -48,13 +49,14 @@ def _load_images(image_ids: list[str]) -> list[dict]:
 
 @router.get("/health")
 async def health():
+    from app.config import settings
     from app.db import SurrealDBManager
-    from app.provider_router import router
+    from app.provider_router import router as llm_router
 
     surreal_ok = await SurrealDBManager.health_check()
-    provider_ok = await router.health_check()
+    providers = await llm_router.health_status()
 
-    deps_ok = [surreal_ok, provider_ok]
+    deps_ok = [surreal_ok, providers["llm"], providers["embeddings"]]
     status = "ok" if all(deps_ok) else "degraded"
 
     return {
@@ -62,8 +64,9 @@ async def health():
         "version": "1.0.0",
         "dependencies": {
             "surrealdb": "ok" if surreal_ok else "error",
-            "gemini": "ok" if provider_ok else "error"
-        }
+            f"llm ({settings.LLM_PROVIDER})": "ok" if providers["llm"] else "error",
+            f"embeddings ({settings.EMBEDDING_PROVIDER})": "ok" if providers["embeddings"] else "error",
+        },
     }
 
 
@@ -91,7 +94,7 @@ async def get_stats(course_code: str = "BAECE102", rag: RAGPipeline = Depends(ge
 async def get_chunks(
     course_code: str = "BAECE102",
     query: str = "",
-    top_k: int = 5,
+    top_k: int = Query(5, ge=1, le=20),
     rag: RAGPipeline = Depends(get_rag),
 ):
     course_code = validate_course_code(course_code)
@@ -177,6 +180,7 @@ async def query_ws(
                 history = await get_course_history(
                     data.get("course_code", ""),
                     data.get("session_id", "default"),
+                    user_id=user.get("email", "") or None,
                 )
                 image_data = None
                 image_ids = data.get("image_ids") or []
@@ -266,7 +270,7 @@ async def query_stream(
 
     from app.chat_history import add_message, get_course_history
 
-    history = await get_course_history(body.course_code, body.session_id)
+    history = await get_course_history(course_code, session_id, user_id=user_email or None)
 
     image_data = _load_images(body.image_ids)
 
@@ -333,7 +337,7 @@ async def query(
 
     from app.chat_history import add_message, get_course_history
 
-    history = await get_course_history(body.course_code, body.session_id)
+    history = await get_course_history(course_code, session_id, user_id=user_email or None)
 
     image_data = _load_images(body.image_ids)
 

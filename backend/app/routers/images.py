@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 
+from app.config import settings
 from app.validation import MAX_IMAGE_SIZE, sanitize_id
 
 TRANSPARENT_PIXEL = base64.b64decode(
@@ -16,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "uploads" / "chat"
+UPLOAD_DIR = Path(settings.UPLOAD_DIR) / "chat"
 
 JPEG_HEADER = b"\xff\xd8\xff"
 PNG_HEADER = b"\x89PNG"

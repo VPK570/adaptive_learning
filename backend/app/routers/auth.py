@@ -17,6 +17,7 @@ from app.auth import (
     hash_password,
     verify_password,
 )
+from app.config import settings
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -36,6 +37,12 @@ class TokenResponse(BaseModel):
 
 @router.post("/register", response_model=TokenResponse)
 async def register(body: RegisterRequest):
+    if not settings.ALLOW_SELF_REGISTRATION:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Self-registration is disabled. Contact an administrator.",
+        )
+
     role = body.role.lower().strip()
     if role not in VALID_ROLES:
         raise HTTPException(
@@ -74,6 +81,11 @@ async def login(form: OAuth2PasswordRequestForm = Depends()):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not user.get("is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is disabled. Contact an administrator.",
         )
 
     token = create_access_token({"sub": user["email"], "role": user.get("role", "student")})

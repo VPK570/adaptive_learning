@@ -78,17 +78,32 @@ async def get_user_by_email(email: str) -> Optional[dict[str, Any]]:
         "email": u.get("email"),
         "hashed_password": u.get("hashed_password"),
         "role": u.get("role"),
+        "name": u.get("name"),
+        "is_active": u.get("is_active", True),
         "created_at": str(u.get("created_at")) if u.get("created_at") else None,
     }
 
 
-async def _create_user(email: str, hashed_password: str, role: str) -> dict[str, Any]:
+async def _create_user(
+    email: str,
+    hashed_password: str,
+    role: str,
+    name: Optional[str] = None,
+    is_active: bool = True,
+) -> dict[str, Any]:
     db = await SurrealDBManager.get_db()
     user_id = str(uuid.uuid4())
-    name = email.split("@")[0]
+    display_name = (name or "").strip() or email.split("@")[0]
     result = await db.query(
-        "CREATE user CONTENT { user_id: $uid, email: $email, hashed_password: $pw, role: $role, name: $name }",
-        {"uid": user_id, "email": email.lower().strip(), "pw": hashed_password, "role": role, "name": name},
+        "CREATE user CONTENT { user_id: $uid, email: $email, hashed_password: $pw, role: $role, name: $name, is_active: $active }",
+        {
+            "uid": user_id,
+            "email": email.lower().strip(),
+            "pw": hashed_password,
+            "role": role,
+            "name": display_name,
+            "active": is_active,
+        },
     )
     return result[0]
 
