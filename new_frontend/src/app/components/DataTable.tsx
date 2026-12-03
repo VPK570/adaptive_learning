@@ -6,8 +6,13 @@ import styles from './DataTable.module.css';
 export default function DataTable({ 
   columns, 
   data, 
-  onViewAll,
+  onViewAll = undefined,
   viewAllLabel = 'View All'
+}: {
+  columns: { key: string; label: string; render?: (val: any, row: any) => React.ReactNode }[];
+  data: any[];
+  onViewAll?: () => void;
+  viewAllLabel?: string;
 }) {
   // columns: [{ key: 'name', label: 'Name' }, ...]
   

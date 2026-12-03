@@ -85,7 +85,7 @@ export default function FacultyAnalyticsPage() {
     );
   }
 
-  const qpd = analytics?.questions_per_day || {};
+  const qpd: Record<string, number> = analytics?.questions_per_day || {};
   const qpdEntries = Object.entries(qpd).sort(([a], [b]) => a.localeCompare(b));
   const periodDays = period === '7D' ? 7 : 30;
   const recentQpd = qpdEntries.slice(-periodDays);

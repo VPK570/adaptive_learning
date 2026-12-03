@@ -6,10 +6,18 @@ export default function StatTile({
   iconName, 
   value, 
   label, 
-  caption, 
-  trend, 
+  caption = undefined, 
+  trend = undefined, 
   accent = 'primary',
   iconPosition = 'left' // 'left' or 'right'
+}: {
+  iconName: string;
+  value: string | number;
+  label: string;
+  caption?: string;
+  trend?: string;
+  accent?: string;
+  iconPosition?: string;
 }) {
   const Icon = Icons[iconName] || Icons.HelpCircle;
 

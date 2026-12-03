@@ -17,7 +17,8 @@ const API_PREFIXES = [
   '/query-stream', '/chat/feedback',
 ];
 
-function isApi(pathname) {
+function isApi(pathname, accept) {
+  if (accept && accept.includes('text/html')) return false;
   return API_PREFIXES.some(p => pathname === p || pathname.startsWith(p));
 }
 
@@ -39,7 +40,7 @@ proxy.on('error', (err, req, res) => {
 
 createServer((req, res) => {
   const parsedUrl = new URL(req.url, 'http://localhost');
-  if (isApi(parsedUrl.pathname)) {
+  if (isApi(parsedUrl.pathname, req.headers['accept'])) {
     proxy.web(req, res, { target: BACKEND });
   } else {
     proxy.web(req, res, { target: `http://localhost:${NEXT_PORT}` });

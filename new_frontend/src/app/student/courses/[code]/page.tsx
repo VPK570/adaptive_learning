@@ -30,8 +30,8 @@ const CHIP_SUGGESTIONS = ['Explain further', 'Give a concrete example', 'Quiz me
 
 const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFeedback, isStreaming, onRegenerate, onChip }: {
   msg: ChatMessage;
-  feedbackLoading: Record<number, boolean>;
-  onFeedback: (msgId: number, helpful: boolean) => void;
+  feedbackLoading: Record<string | number, boolean>;
+  onFeedback: (msgId: string | number, helpful: boolean) => void;
   isStreaming?: boolean;
   onRegenerate?: () => void;
   onChip?: (text: string) => void;
@@ -42,6 +42,7 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
         {msg.images && msg.images.length > 0 && (
           <div className={styles.msgImages}>
             {msg.images.map(imgId => (
+              // eslint-disable-next-line @next/next/no-img-element
               <img key={imgId} src={`/chat-images/${imgId}`} alt="Uploaded" className={styles.msgImage} />
             ))}
           </div>
@@ -60,9 +61,11 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
             <span /><span /><span />
           </div>
         ) : (
-          <ReactMarkdown className={styles.msgText} remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>
-            {cite(msg.text)}
-          </ReactMarkdown>
+          <div className={styles.msgText}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>
+              {cite(msg.text)}
+            </ReactMarkdown>
+          </div>
         )}
         {msg.sources && msg.sources.length > 0 && (
           <div className={styles.sourcesBlock}>
@@ -125,7 +128,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   const [imageIds, setImageIds] = useState<string[]>([]);
   const [imagePreviews, setImagePreviews] = useState<{ id: string; url: string; name: string }[]>([]);
   const [uploading, setUploading] = useState(false);
-  const [feedbackLoading, setFeedbackLoading] = useState<Record<number, boolean>>({});
+  const [feedbackLoading, setFeedbackLoading] = useState<Record<string | number, boolean>>({});
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const wsRef = useRef<{ close: () => void; cancel: () => void; regenerate: () => void } | null>(null);
@@ -156,7 +159,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
       .catch(() => {})
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [code]);
+  }, [code, sessionId]);
 
   const { data: structuredTopics = [] } = useQuery({
     queryKey: ['topics', code],
@@ -252,7 +255,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     );
   }, [inputValue, streaming, course, code, sessionId, imageIds, bloomLevel, selectedDocs, selectedTopics]);
 
-  const handleFeedback = useCallback(async (msgId: number, helpful: boolean) => {
+  const handleFeedback = useCallback(async (msgId: string | number, helpful: boolean) => {
     const lastUser = [...messages].reverse().find(m => m.role === 'user');
     if (!lastUser || !course || feedbackLoading[msgId]) return;
     setFeedbackLoading(prev => ({ ...prev, [msgId]: true }));
@@ -261,7 +264,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
       showToast('Feedback recorded', 'success');
     } catch { /* silently fail */ }
     setFeedbackLoading(prev => ({ ...prev, [msgId]: false }));
-  }, [messages, course, code, feedbackLoading]);
+  }, [messages, course, code, feedbackLoading, showToast]);
 
   const handleRegenerate = useCallback(() => {
     if (streaming || !wsRef.current) return;
@@ -475,6 +478,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
               <div className={styles.previewRow}>
                 {imagePreviews.map(p => (
                   <div key={p.id} className={styles.previewChip}>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={p.url} alt={p.name} className={styles.previewThumb} />
                     <button className={styles.previewRemove} onClick={() => removeImage(p.id)}><X size={14} /></button>
                   </div>
@@ -497,7 +501,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
               </button>
               <button
                 className={`${styles.sendBtn} ${streaming ? styles.stopActive : (inputValue.trim() || imageIds.length > 0) ? styles.sendActive : ''}`}
-                onClick={streaming ? handleStop : handleSend}
+                onClick={streaming ? handleStop : () => handleSend()}
                 disabled={streaming ? false : (!inputValue.trim() && imageIds.length === 0) || (selectedDocs.length === 0 && selectedTopics.length === 0)}
                 aria-label={streaming ? 'Stop generating' : 'Send message'}
               >

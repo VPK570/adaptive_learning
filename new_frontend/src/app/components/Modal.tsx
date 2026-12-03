@@ -3,7 +3,13 @@ import React, { useEffect, useCallback, useRef } from 'react';
 import { X } from 'lucide-react';
 import styles from './Modal.module.css';
 
-export default function Modal({ isOpen, onClose, title, children, footer }) {
+export default function Modal({ isOpen, onClose, title, children, footer = undefined }: {
+  isOpen: boolean;
+  onClose: () => void;
+  title: string;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+}) {
   const modalRef = useRef(null);
   const previousFocusRef = useRef(null);
 

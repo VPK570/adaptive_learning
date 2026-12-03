@@ -17,6 +17,17 @@ export default function AppShell({
   onTabChange = undefined,
   breadcrumbs = undefined,
   onBack = undefined
+}: {
+  children: React.ReactNode;
+  navRole?: string;
+  activeNavKey?: string;
+  topBarVariant?: string;
+  user?: { name: string; initials?: string; role?: string };
+  tabs?: { key: string; label: string }[];
+  activeTab?: string;
+  onTabChange?: (key: string) => void;
+  breadcrumbs?: { label: string; href?: string }[];
+  onBack?: () => void;
 }) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const storeUser = useAuthStore((s) => s.user);

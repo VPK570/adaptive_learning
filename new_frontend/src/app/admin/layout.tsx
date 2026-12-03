@@ -15,7 +15,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       if (user.role === 'student') router.replace('/student/dashboard');
       else if (user.role === 'faculty') router.replace('/faculty/dashboard');
     }
-  }, [isAuthenticated, user]);
+  }, [isAuthenticated, user, router]);
 
   if (!isAuthenticated || (user?.role && user.role !== 'admin')) return null;
 

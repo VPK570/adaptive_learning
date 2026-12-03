@@ -29,6 +29,7 @@ export default function AvatarOrInitials({ name, avatarUrl, initials, role }: { 
   return (
     <div className={styles.avatarWrapper}>
       {avatarUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
         <img src={avatarUrl} alt={name} loading="lazy" className={styles.avatarImage} />
       ) : (
         <div className={styles.initialsCircle} style={{ backgroundColor: getBgColor(name) }}>

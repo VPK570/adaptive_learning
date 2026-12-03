@@ -2,7 +2,18 @@ import React, { useId } from 'react';
 import styles from './FormField.module.css';
 
 export default function FormField({ 
-  label, type = "text", value, onChange, placeholder, min, max, required, autoComplete, className = ""
+  label, type = "text", value, onChange, placeholder = undefined, min = undefined, max = undefined, required = false, autoComplete = undefined, className = ""
+}: {
+  label?: string;
+  type?: string;
+  value: string | number;
+  onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  placeholder?: string;
+  min?: string | number;
+  max?: string | number;
+  required?: boolean;
+  autoComplete?: string;
+  className?: string;
 }) {
   const fieldId = useId();
   return (

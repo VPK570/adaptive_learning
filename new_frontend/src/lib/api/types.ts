@@ -165,9 +165,10 @@ export interface QueryRequest {
 }
 
 export interface ChatMessage {
-  id: number;
+  id: string | number;
   role: 'user' | 'assistant';
   text?: string;
+  thinkingText?: string;
   content?: string;
   images?: string[];
   paragraphs?: string[];

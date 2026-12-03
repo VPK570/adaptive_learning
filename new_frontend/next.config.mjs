@@ -4,7 +4,7 @@ const BACKEND = process.env.API_PROXY_TARGET || 'http://localhost:8001';
 const nextConfig = {
   output: 'standalone',
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: false,
   },
   rewrites: async () => [
     { source: '/auth/:path*', destination: `${BACKEND}/auth/:path*` },

@@ -82,7 +82,7 @@ export default function QuestionPaperGenerator() {
     } finally {
       setGenerating(false);
     }
-  }, [courseName, totalMarks, difficultyFromBloom, sections]);
+  }, [courseName, totalMarks, difficultyFromBloom, sections, bloomLevels]);
 
   const allQuestions: { text: string; bloomTier: string; chunks: number }[] =
     paper ? paper.sections.flatMap(s =>
