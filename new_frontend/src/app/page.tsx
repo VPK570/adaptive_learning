@@ -195,7 +195,7 @@ export default function Home() {
 
         <footer className="auth-footer">
           <p className="auth-footer-text">
-            Don&apos;t have an account? <a href="/register" className="auth-link">Create an account</a>
+            Accounts are provisioned by your administrator.
           </p>
           <div className="trust-badge">
             <Shield size={12} />
