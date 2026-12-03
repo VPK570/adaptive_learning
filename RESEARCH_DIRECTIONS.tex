@@ -1,0 +1,728 @@
+\documentclass[12pt,journal]{IEEEtran}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=0.75in]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{placeins}
+
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=blue,
+  citecolor=black,pdftitle={VBOOKLM: Adaptive Learning Platform},
+  pdfauthor={Krishna VP}}
+
+\captionsetup{font={small},labelfont={bf},labelsep=period,skip=6pt}
+\setlength{\extrarowheight}{1pt}
+
+% ── TikZ Styles (grayscale) ─────────────────────────────────────────────────
+\tikzset{
+  pipeblock/.style={rectangle,rounded corners=2pt,draw=black,fill=gray!10,
+    text width=3.8cm,align=center,minimum height=0.85cm,font=\small\bfseries},
+  newpipeblock/.style={rectangle,rounded corners=2pt,draw=black,fill=gray!25,
+    text width=3.8cm,align=center,minimum height=0.85cm,font=\small\bfseries,
+    dashed},
+  stagenum/.style={circle,draw=black,fill=black,text=white,
+    font=\scriptsize\bfseries,minimum size=0.48cm,inner sep=0pt},
+  newstagenum/.style={circle,draw=black,fill=gray!50,text=white,
+    font=\scriptsize\bfseries,minimum size=0.48cm,inner sep=0pt},
+  smallblock/.style={rectangle,rounded corners=3pt,draw=black,fill=gray!10,
+    text width=3.0cm,align=center,minimum height=0.8cm,font=\scriptsize},
+  arrow/.style={-{Stealth[length=5pt]},thick},
+  dasharrow/.style={-{Stealth[length=5pt]},dashed},
+}
+
+\begin{document}
+
+\title{VBOOKLM: Adaptive Learning Platform --- \\Research Directions, Novel Contributions \& Patent Strategy}
+
+\author{Krishna~VP\\
+\textit{VIT Vellore, India}\\
+August 2026}
+
+\maketitle
+
+\begin{abstract}
+VBOOKLM is a course-bound AI tutoring platform that enforces academic integrity
+through a multimodal Retrieval-Augmented Generation pipeline grounded
+exclusively in faculty-uploaded course materials. The system implements
+mastery-adaptive Socratic pedagogy mapped to Bloom's Taxonomy with
+two-dimensional cognitive mastery tracking, three-layer hallucination
+prevention, and claim-level provenance verification. This document presents
+the current system status, two novel architectural directions---a
+Bloom-Evidence Safety Controller and a Claim-Level Provenance Graph---paper
+and patent submission strategies with venue analysis, and a phased
+implementation roadmap for experimental validation.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Adaptive learning, retrieval-augmented generation, Bloom's taxonomy, mastery
+tracking, hallucination prevention, educational AI
+\end{IEEEkeywords}
+
+\tableofcontents
+\newpage
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Introduction}
+% ══════════════════════════════════════════════════════════════════════════════
+
+\subsection{Platform Overview}
+
+VBOOKLM is a deployed, five-service Docker stack serving university students at
+VIT Vellore. The architecture comprises SurrealDB, a FastAPI backend, a Celery
+worker, Redis, and a Next.js~16 frontend. The platform ingests course PDFs,
+builds a retrieval index, and provides an intelligent tutor that answers student
+questions grounded exclusively in course materials.
+
+\subsection{Current Capabilities}
+
+Table~\ref{tab:capabilities} summarizes the system's current capabilities and
+their operational status.
+
+\begin{table}[t]
+\centering
+\caption{Current system capabilities.}
+\label{tab:capabilities}
+\renewcommand{\arraystretch}{1.45}
+\begin{tabularx}{\linewidth}{>{\bfseries}l X}
+\toprule
+Capability & Status \\
+\midrule
+RAG-based QA & BM25 + HNSW vector search with Reciprocal Rank Fusion \\
+2D Mastery Matrix & $M[\text{topic}][\text{bloom\_level}]$ with per-cell updates \\
+Hallucination Prevention & Gatekeeper + Verifier + Citation Enforcement \\
+Bloom's Gap Detection & Cross-cognitive-level accuracy drop detection \\
+Assessment Generation & Quiz, flashcard, exam paper tagged with Bloom's levels \\
+Learning Paths & ZPD-based recommendation via prerequisite DAG traversal \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Known Weaknesses}
+
+Several components are implemented but disabled or underperforming: the
+gatekeeper defaults to off, Bloom validation on quizzes is disabled, the Deep
+Knowledge Tracing model exists but is never called, chat feedback updates
+mastery with an invalid bloom level, and image chunks are stored but never
+searched during retrieval.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Novel Contributions}
+% ══════════════════════════════════════════════════════════════════════════════
+
+Two claims survive critical scrutiny against existing literature and form the
+basis for patent and paper submissions.
+
+\subsection{Two-Dimensional Cognitive Mastery Matrix}
+
+The system tracks mastery as $M[\text{topic\_id}][\text{bloom\_level}]$ where
+each cell is independently updated via an asymmetric exponential formula:
+correct responses increase mastery as $m \leftarrow m + \lambda(1 - m)$ while
+incorrect responses decay it as $m \leftarrow m - \lambda m$. This state drives
+all four adaptation layers simultaneously: query-level prompt modulation,
+Bloom's-tailored questioning, assessment generation targeting specific cognitive
+tiers, and ZPD-based learning path recommendation.
+
+No existing RAG-based educational system operationalizes Bloom's Taxonomy as a
+per-cell runtime mastery state controlling retrieval, response, assessment, and
+sequencing in a coupled loop. EMBIBE uses Bloom's as a classification dimension
+but not as a runtime state \cite{embibe2022}. RinKuzu describes a conceptual
+two-dimensional map but uses reinforcement learning agent selection, not
+per-cell mastery updates \cite{rinkuzu2026}. Anderson and Krathwohl's
+two-dimensional taxonomy \cite{anderson2001} is a theoretical framework never
+operationalized as a runtime control structure in any deployed RAG system.
+
+\subsection{Three-Layer Hallucination Prevention Architecture}
+
+Three distinct processing stages operate at different pipeline phases:
+(a)~a~pre-retrieval gatekeeper evaluating query relevance and enriching queries
+for vector search,
+(b)~a~post-generation verifier checking answer-groundedness against retrieved
+chunks, and
+(c)~a~sentence-level citation enforcement layer that parses individual claims
+via NLTK tokenization, validates each against source chunks, and strips
+unsupported claims when citation coverage falls below 80\%.
+
+Self-RAG \cite{selfrag2024} uses single-layer self-reflection. CRAG
+\cite{crag2024} focuses on retrieval quality. Chain-of-Verification
+\cite{cove2024} uses a single conceptual pass. The Citation-Enforced RAG paper
+\cite{citationrag2026} operates on fiscal documents with no gatekeeper layer.
+No system chains all three as distinct architectural layers with
+sentence-level stripping as the final enforcement.
+
+\subsection{Competitor Boundary Map}
+
+Table~\ref{tab:competitors} compares VBOOKLM's capabilities against existing
+commercial platforms.
+
+\begin{table}[t]
+\centering
+\caption{Competitor capabilities and differentiation boundaries.}
+\label{tab:competitors}
+\renewcommand{\arraystretch}{1.35}
+\footnotesize
+\begin{tabularx}{\linewidth}{>{\bfseries}l X}
+\toprule
+Product & Publicly Documented Capabilities \\
+\midrule
+Khanmigo & Recent problem history, prerequisite review, math verification \\
+EMBIBE & 74K+ concept knowledge graph, Bloom dimensions, deep knowledge tracing \\
+RinKuzu & Prerequisite graphs + Bloom's six levels for adaptive paths \\
+Coursera Coach & Mastery learning, adaptive feedback, course-aligned coaching \\
+Duolingo Max & Roleplay and video call features using GPT-4 \\
+\bottomrule
+\end{tabularx}
+\vspace{2pt}
+
+\noindent\textit{Gap:} None document a Bloom-by-concept evidence ledger gating
+retrieval, response, and next-item selection.
+\end{table}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Proposed Architecture}
+% ══════════════════════════════════════════════════════════════════════════════
+
+Two new architectural components extend the existing pipeline: a Bloom-Evidence
+Safety Controller that gates mastery updates on evidence quality, and a
+Claim-Level Provenance Graph that operates as a control structure for response
+approval.
+
+\subsection{Current vs.\ Proposed Pipeline}
+
+Fig.~\ref{fig:newpipe} shows the proposed 10-stage pipeline with three new
+stages inserted at positions 0, 4, and~8.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=1.05cm]
+
+  \node[newstagenum] (n0) {0};
+  \node[newpipeblock,right=0.4cm of n0] (s0)
+    {Bloom's Detector\\
+     \scriptsize Multi-signal classifier};
+
+  \node[stagenum,below=0.75cm of n0] (n1) {1};
+  \node[pipeblock,right=0.4cm of n1] (s1){Gatekeeper};
+
+  \node[stagenum,below=0.75cm of n1] (n2) {2};
+  \node[pipeblock,right=0.4cm of n2] (s2){Query Enhancement};
+
+  \node[stagenum,below=0.75cm of n2] (n3) {3};
+  \node[pipeblock,right=0.4cm of n3] (s3){Hybrid Retrieval};
+
+  \node[newstagenum,below=0.75cm of n3] (n4) {4};
+  \node[newpipeblock,right=0.4cm of n4] (s4)
+    {Query Decomposition\\
+     \scriptsize Sub-question expansion};
+
+  \node[stagenum,below=0.75cm of n4] (n5) {5};
+  \node[pipeblock,right=0.4cm of n5] (s5){Context Assembly};
+
+  \node[stagenum,below=0.75cm of n5] (n6) {6};
+  \node[pipeblock,right=0.4cm of n6] (s6){LLM Response};
+
+  \node[stagenum,below=0.75cm of n6] (n7) {7};
+  \node[pipeblock,right=0.4cm of n7] (s7){Verifier};
+
+  \node[newstagenum,below=0.75cm of n7] (n8) {8};
+  \node[newpipeblock,right=0.4cm of n8] (s8)
+    {Integrity Enforcer\\
+     \scriptsize Leakage scoring + redaction};
+
+  \node[stagenum,below=0.75cm of n8] (n9) {9};
+  \node[pipeblock,right=0.4cm of n9] (s9){Citation Validation};
+
+  \foreach \from/\to in {n0/n1,n1/n2,n2/n3,n3/n4,n4/n5,n5/n6,n6/n7,n7/n8,n8/n9}
+    \draw[arrow] (\from.south)--(\to.north);
+
+  \node[above=0.5cm of n0,font=\small\bfseries]{Student Query};
+  \draw[arrow] (n0.north)++(0,0.45)--(n0.north);
+  \node[below=0.5cm of n9,font=\small\bfseries]{Verified Response};
+  \draw[arrow] (n9.south)--++(0,-0.35);
+
+  % Legend
+  \node[pipeblock,right=3.6cm of s5,text width=3.0cm,
+        font=\scriptsize,minimum height=0.6cm] (leg1) {Existing stage};
+  \node[newpipeblock,below=0.4cm of leg1,text width=3.0cm,
+        font=\scriptsize,minimum height=0.6cm] (leg2) {New stage};
+  \node[above=0.15cm of leg1,font=\scriptsize\bfseries]{Legend};
+
+\end{tikzpicture}
+\caption{Proposed 10-stage pipeline. Dashed blocks indicate new stages
+inserted at positions 0, 4, and~8. Existing stages remain unchanged.}
+\label{fig:newpipe}
+\end{figure}
+
+\subsection{Bloom-Evidence Safety Controller}
+
+The core invention is a machine-readable evidence ledger connecting learner
+interactions to Bloom-level mastery transitions and controlling four downstream
+actions. Fig.~\ref{fig:evidence} shows the evidence flow.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=0.7cm]
+
+  \node[smallblock,text width=5.0cm] (int){Interaction\\
+    \scriptsize quiz / chat / flashcard / paper};
+
+  \node[smallblock,text width=5.0cm,below=0.9cm of int] (log)
+    {Evidence Logger\\
+     \scriptsize $e = (\text{id, topic, bloom, strength, source, chunks})$};
+
+  \node[smallblock,text width=5.0cm,below=0.9cm of log] (gate)
+    {Independence Gate\\
+     \scriptsize $\text{strength} \geq 0.5 \;\wedge\; \text{independent}$};
+
+  \node[smallblock,text width=5.0cm,below=0.9cm of gate] (trans)
+    {Transition Validator\\
+     \scriptsize $T[\text{current}][\text{next}] \geq \tau$};
+
+  \node[smallblock,text width=3.0cm,below left=0.9cm and 1.5cm of trans,
+        fill=black!5] (pass)
+    {\textbf{Gate passes}\\
+     \scriptsize Update mastery};
+
+  \node[smallblock,text width=3.0cm,below right=0.9cm and 1.5cm of trans,
+        fill=black!10] (block)
+    {\textbf{Gate blocks}\\
+     \scriptsize Skip or dampen};
+
+  \node[smallblock,text width=5.0cm,below=0.8cm of pass] (ctrl)
+    {Coupled Controller\\
+     \scriptsize retrieval \textbar{} policy \textbar{} abstention \textbar{} next-task};
+
+  \draw[arrow](int)--(log);
+  \draw[arrow](log)--(gate);
+  \draw[arrow](gate)--(trans);
+  \draw[arrow](trans.south)--++(0,-0.35)-|(pass.north);
+  \draw[arrow](trans.south)--++(0,-0.35)-|(block.north);
+  \draw[arrow](pass.south)--++(0,-0.35)-|(ctrl.north);
+
+\end{tikzpicture}
+\caption{Bloom-Evidence Safety Controller. Every interaction creates an
+evidence record; the independence gate and transition validator determine
+whether mastery is updated.}
+\label{fig:evidence}
+\end{figure}
+
+\subsection{Claim-Level Provenance Graph}
+
+The second invention decomposes tutor responses into atomic claims and uses a
+per-claim verification graph as a control structure. Fig.~\ref{fig:provenance}
+shows the claim verification flow.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=0.7cm]
+
+  \node[smallblock,text width=5.0cm] (resp){LLM Response\\
+     \scriptsize Full tutoring text};
+
+  \node[smallblock,text width=5.0cm,below=0.9cm of resp] (decomp)
+    {Claim Decomposer\\
+     \scriptsize LLM call: response $\to$ atomic claims};
+
+  \node[smallblock,text width=5.0cm,below=0.9cm of decomp] (verify)
+    {Per-Claim Verification\\
+     \scriptsize SUPPORTED / CONTRADICTED / UNSUPPORTED / OFF\_CORPUS};
+
+  \node[smallblock,text width=5.0cm,below=0.9cm of verify] (decide)
+    {Safety Action Controller\\
+     \scriptsize $\text{support\_ratio} \geq 0.6 \;\wedge\; \neg\,\text{contradiction}$};
+
+  \node[smallblock,text width=2.0cm,below left=0.9cm and 1.8cm of decide,
+        fill=black!5] (ok)
+    {\textbf{APPROVE}};
+
+  \node[smallblock,text width=2.0cm,below=0.9cm of decide,
+        fill=black!15] (rw)
+    {\textbf{REWRITE}};
+
+  \node[smallblock,text width=2.0cm,below right=0.9cm and 1.8cm of decide,
+        fill=black!10] (abst)
+    {\textbf{ABSTAIN}};
+
+  \draw[arrow](resp)--(decomp);
+  \draw[arrow](decomp)--(verify);
+  \draw[arrow](verify)--(decide);
+  \draw[arrow](decide.south)--++(0,-0.35)-|(ok.north);
+  \draw[arrow](decide.south)--++(0,-0.35)-|(rw.north);
+  \draw[arrow](decide.south)--++(0,-0.35)-|(abst.north);
+
+\end{tikzpicture}
+\caption{Claim-Level Provenance Graph. Each response is decomposed into atomic
+claims, verified against retrieved evidence, and approved, rewritten, or
+suppressed.}
+\label{fig:provenance}
+\end{figure}
+
+\subsection{Unified Flow Comparison}
+
+Table~\ref{tab:flow} compares the current and proposed pipeline flows.
+
+\begin{table}[t]
+\centering
+\caption{Current vs.\ proposed pipeline flow.}
+\label{tab:flow}
+\renewcommand{\arraystretch}{1.45}
+\footnotesize
+\begin{tabular}{>{\bfseries}p{1.6cm} p{5.6cm}}
+\toprule
+Current & Query $\to$ Gatekeeper $\to$ Enhancer $\to$ Retrieval $\to$ Build Prompt $\to$ LLM $\to$ Verifier $\to$ Citation $\to$ Return $\to$ Quiz save $\to$ Blind mastery update \\
+\midrule
+Proposed & Query $\to$ \textit{Bloom's Detector} $\to$ Gatekeeper $\to$ Enhancer $\to$ Retrieval $\to$ \textit{Decomposition} $\to$ Build Prompt $\to$ LLM $\to$ Verifier $\to$ \textit{Claim Verification} $\to$ \textit{Safety Action} $\to$ Citation $\to$ Return $\to$ Log evidence $\to$ Evidence-gated update $\to$ Transition check \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Paper Strategy}
+% ══════════════════════════════════════════════════════════════════════════════
+
+Two paper paths target different venues and audiences. The decision on
+single-vs-two-papers is deferred; both options are presented.
+
+\subsection{Path A: NLP Venue}
+
+\noindent\textbf{Core Contribution.} Claim-level provenance pipeline with
+safety action controller for hallucination prevention in educational RAG.
+
+\noindent\textbf{Title Options:}
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item Evidence-Grounded Claim Verification for Hallucination Prevention in Educational Retrieval-Augmented Generation
+  \item Three-Layer Grounding: A Defense-in-Depth Architecture for Trustworthy Educational RAG
+  \item Decompose, Verify, Abstain: Claim-Level Provenance as Control in Educational AI Tutoring
+\end{enumerate}
+
+\noindent\textbf{Central Claim:} Claim-level verification reduces harmful
+unsupported tutoring actions in educational RAG without degrading learning
+outcomes, at an acceptable cost in abstention rate and response latency.
+
+\noindent\textbf{Evaluation:} Ablation across five conditions (prompt-only,
+RAG-only, Bloom-only, safety-only, full controller) with 30--50 students over
+4--6 weeks. Metrics: learning gain, delayed retention, unsupported claim rate,
+false abstention rate, citation precision, response latency overhead.
+
+\begin{table}[t]
+\centering
+\caption{Target venues for NLP paper.}
+\label{tab:venues_nlp}
+\renewcommand{\arraystretch}{1.35}
+\begin{tabularx}{\linewidth}{>{\bfseries}l l X}
+\toprule
+Venue & Deadline & Fit \\
+\midrule
+ACL 2027 & Jan 2027 & Strongest NLP venue; RAG, QA, explainability \\
+EMNLP 2027 & May 2027 & Interactive systems, NLP applications \\
+AAAI 2028 & Mid-2027 & Broader AI audience \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Path B: Education Venue}
+
+\noindent\textbf{Core Contribution.} Bloom-level evidence gate filtering
+mastery updates based on independence, evidence strength, and transition
+validity.
+
+\noindent\textbf{Title Options:}
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+  \item Evidence-Calibrated Bloom Mastery Transitions in a Deployed RAG-Based Adaptive Tutor
+  \item Knowing What Students Know: Evidence-Gated Cognitive Mastery Tracking in Educational AI
+  \item From Tagging to Validation: Measuring Whether Bloom's Taxonomy Transfers Predict Independent Performance
+\end{enumerate}
+
+\noindent\textbf{Central Claim:} Evidence-gated Bloom mastery states are better
+predictors of independent student performance than ungated states, and the
+evidence gate reduces false mastery inflation from assisted or low-confidence
+interactions.
+
+\noindent\textbf{Evaluation:} Within-subjects crossover with 20--30 students
+over 4~weeks. Metrics: normalized gain, Cohen's~$d$, delayed retention, Brier
+score of mastery predictions, ``unearned'' Bloom transition frequency.
+
+\begin{table}[t]
+\centering
+\caption{Target venues for education paper.}
+\label{tab:venues_edu}
+\renewcommand{\arraystretch}{1.35}
+\begin{tabularx}{\linewidth}{>{\bfseries}l l X}
+\toprule
+Venue & Deadline & Fit \\
+\midrule
+AIED 2027 & Jan--Feb 2027 & Learner modeling, pedagogy, learning outcomes \\
+LAK 2027 & Sep--Oct 2026 & Learning analytics, learner-state logs \\
+ITiCSE 2027 & Jan 2027 & Computing education intervention \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Combined Strategy Recommendation}
+
+Submit Path~A to ACL 2027 via ARR (January deadline). If learning outcomes are
+strong, position as a main-track paper; if moderate, position as a systems paper
+in NLP Applications. Simultaneously prepare Path~B for AIED 2027. The two
+papers address different audiences and contribute different novelties, making
+dual submission viable.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Patent Claims}
+% ══════════════════════════════════════════════════════════════════════════════
+
+\subsection{Invention 1: Bloom-Evidence Safety Controller}
+
+\begin{IEEEproof}[Patent Claim 1 --- Patentability: High]
+A system comprising: (a)~a Bloom-by-concept evidence ledger storing
+per-interaction records with independence status, evidence strength, source
+chunk identifiers, and temporal metadata; (b)~an independence and reliability
+gate that filters mastery updates based on evidence quality; (c)~a Bloom
+transition validity matrix encoding pedagogically valid cognitive level
+transitions; and (d)~a controller that jointly uses the evidence state to
+determine retrieval depth, response policy, abstention behavior, and next-task
+selection.
+\end{IEEEproof}
+
+The patentable core is the specific interaction among data structures, models,
+and control actions---not Bloom's Taxonomy itself, not mastery tracking
+generically, not adaptive sequencing broadly.
+
+\subsection{Invention 2: Claim-Level Provenance Graph}
+
+\begin{IEEEproof}[Patent Claim 2 --- Patentability: Medium--High]
+A system comprising: (a)~a claim decomposition module that parses generated
+responses into atomic instructional claims; (b)~a per-claim verification
+pipeline checking each claim against retrieved evidence for entailment,
+contradiction, and off-corpus status; (c)~a provenance graph linking each claim
+to source chunks and Bloom action; and (d)~a safety action controller that uses
+the provenance graph to determine whether to approve, rewrite, or abstain from
+a response.
+\end{IEEEproof}
+
+The patentable distinction is that the graph is a \emph{control structure}: an
+unsupported claim prevents a particular pedagogical action or forces an
+abstention, rather than merely being displayed as a citation or confidence
+score.
+
+\subsection{Prior Art}
+
+Table~\ref{tab:priorart} lists relevant patents and their scope.
+
+\begin{table}[t]
+\centering
+\caption{Prior art patents and their scope.}
+\label{tab:priorart}
+\renewcommand{\arraystretch}{1.35}
+\begin{tabularx}{\linewidth}{>{\bfseries}l X}
+\toprule
+Patent & Scope \\
+\midrule
+US7089217B2 & Adaptive learning system and method (broad adaptive sequencing) \\
+US7052277B2 & System and method for adaptive learning (broad AI tutor) \\
+KR102258234B1 & Personalized and adaptive learning using AI tutor interface \\
+US10490092B2 & Personalized Mastery Learning Platforms (Age of Learning, 2019) \\
+\bottomrule
+\end{tabularx}
+\vspace{2pt}
+
+\noindent\textit{Note:} Self-RAG, CRAG, CoVe cover retrieval-time reflection
+but none claim claim-level decomposition as a control structure.
+\end{table}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section{Implementation Roadmap}
+% ══════════════════════════════════════════════════════════════════════════════
+
+\subsection{Phase Timeline}
+
+Fig.~\ref{fig:timeline} shows the six-phase implementation timeline spanning
+10 weeks.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.52cm,y=1.1cm]
+
+  % Grid
+  \foreach \w in {1,...,10}{
+    \draw[gray!40,very thin](\w,0.5)--(\w,-7.5);
+  }
+  \foreach \w/\lbl in {1/1,2/2,3/3,4/4,5/5,6/6,7/7,8/8,9/9,10/10}{
+    \node[font=\scriptsize,below] at (\w,-7.6) {W\lbl};
+  }
+
+  % Phase bars
+  \fill[black!10,rounded corners=2pt](0.6,-0.6) rectangle(2.4,-1.4);
+  \draw[black,rounded corners=2pt](0.6,-0.6) rectangle(2.4,-1.4);
+  \node[font=\scriptsize\bfseries] at (1.5,-1.0) {P1: Schema + Evidence};
+
+  \fill[black!15,rounded corners=2pt](1.6,-1.8) rectangle(3.4,-2.6);
+  \draw[black,rounded corners=2pt](1.6,-1.8) rectangle(3.4,-2.6);
+  \node[font=\scriptsize\bfseries] at (2.5,-2.2) {P2: Evidence Flow};
+
+  \fill[black!20,rounded corners=2pt](2.6,-3.0) rectangle(4.4,-3.8);
+  \draw[black,rounded corners=2pt](2.6,-3.0) rectangle(4.4,-3.8);
+  \node[font=\scriptsize\bfseries] at (3.5,-3.4) {P3: Claim Verification};
+
+  \fill[black!25,rounded corners=2pt](3.6,-4.2) rectangle(5.4,-5.0);
+  \draw[black,rounded corners=2pt](3.6,-4.2) rectangle(5.4,-5.0);
+  \node[font=\scriptsize\bfseries] at (4.5,-4.6) {P4: Safety Controller};
+
+  \fill[black!30,rounded corners=2pt](4.6,-5.4) rectangle(6.4,-6.2);
+  \draw[black,rounded corners=2pt](4.6,-5.4) rectangle(6.4,-6.2);
+  \node[font=\scriptsize\bfseries] at (5.5,-5.8) {P5: MVP};
+
+  \fill[black!35,rounded corners=2pt](5.6,-6.6) rectangle(9.4,-7.4);
+  \draw[black,rounded corners=2pt](5.6,-6.6) rectangle(9.4,-7.4);
+  \node[font=\scriptsize\bfseries] at (7.5,-7.0) {P6: Pilot (W6--7) + Full Study (W8--10)};
+
+  % Labels
+  \node[font=\scriptsize,left,text width=1.2cm,align=right] at (0.4,-1.0) {Foundation};
+  \node[font=\scriptsize,left,text width=1.2cm,align=right] at (0.4,-3.4) {Pipeline};
+  \node[font=\scriptsize,left,text width=1.2cm,align=right] at (0.4,-5.8) {Validation};
+
+\end{tikzpicture}
+\caption{Implementation timeline. Six phases span 10 weeks, with experimental
+validation in the final phase.}
+\label{fig:timeline}
+\end{figure}
+
+\subsection{File Change Summary}
+
+Table~\ref{tab:files} lists all files to create or modify.
+
+\begin{table}[t]
+\centering
+\caption{Files to create or modify across all phases.}
+\label{tab:files}
+\renewcommand{\arraystretch}{1.35}
+\footnotesize
+\begin{tabularx}{\linewidth}{>{\ttfamily\scriptsize}l >{\raggedright\arraybackslash}X}
+\toprule
+\textnormal{\textbf{File}} & \textbf{Action} \\
+\midrule
+app/config.py          & Add feature flags \\
+app/db.py              & Add evidence\_log, claim\_record tables \\
+app/evidence.py        & \textbf{Create.} EvidenceRecord, logging, independence gate \\
+app/bloom\_transitions.py & \textbf{Create.} Transition validity matrix \\
+app/knowledge\_state.py & Accept evidence param, add gate logic \\
+app/routers/quiz.py    & Pass evidence records on save \\
+app/routers/query.py   & Classify Bloom, log evidence on chat \\
+app/claim\_provenance.py & \textbf{Create.} Decomposition, per-claim verification \\
+app/verifier.py        & Add claim decomposition before verification \\
+app/citation.py        & Integrate claim-level results \\
+app/query\_engine.py   & Wire claim verification + safety actions \\
+app/safety\_controller.py & \textbf{Create.} Approve/rewrite/abstain logic \\
+app/learning\_path.py  & Use evidence quality in ZPD scoring \\
+app/analytics.py       & Add safety and provenance stats \\
+app/routers/analytics.py & Add /analytics/safety endpoint \\
+\bottomrule
+\end{tabularx}
+\vspace{2pt}
+
+\noindent\textit{16 files total: 4 new, 12 modified.}
+\end{table}
+
+% ══════════════════════════════════════════════════════════════════════════════
+\section*{Acknowledgment}
+% ══════════════════════════════════════════════════════════════════════════════
+
+This work was conducted at VIT Vellore. The author thanks the faculty and
+students who participated in the platform deployment.
+
+% ══════════════════════════════════════════════════════════════════════════════
+\begin{thebibliography}{20}
+% ══════════════════════════════════════════════════════════════════════════════
+
+\bibitem{anderson2001}
+L.~W. Anderson and D.~R. Krathwohl, \textit{A Taxonomy for Learning,
+Teaching, and Assessing: A Revision of Bloom's Taxonomy of Educational
+Objectives}. Longman, 2001.
+
+\bibitem{selfrag2024}
+A.~Asai et al., ``Self-RAG: Learning to Retrieve, Generate, and Critique
+through Self-Reflection,'' in \textit{Proc. ICLR}, 2024.
+
+\bibitem{bloom1968}
+B.~S. Bloom, ``Learning for Mastery,'' \textit{Evaluation Comment}, vol.~1,
+no.~2, 1968.
+
+\bibitem{corbett1995}
+A.~T. Corbett and J.~R. Anderson, ``Knowledge Tracing: Modeling the Acquisition
+of Procedural Knowledge,'' \textit{User Modeling and User-Adapted Interaction},
+vol.~4, no.~4, pp.~253--278, 1995.
+
+\bibitem{cove2024}
+S.~Dhuliawala et al., ``Chain-of-Verification Reduces Hallucination in Large
+Language Models,'' \textit{arXiv preprint arXiv:2309.11495}, 2024.
+
+\bibitem{feduc2026}
+Frontiers in Education, ``Retrieval-augmented generation for pedagogically
+aware educational AI: an expert-rated comparison,'' 2026.
+
+\bibitem{adaptiverag2024}
+S.~Jeong et al., ``Adaptive-RAG: Learning to Adapt Retrieval-Augmented Large
+Language Models through Question Complexity,'' in \textit{Proc. NAACL}, 2024.
+
+\bibitem{lewis2020}
+P.~Lewis et al., ``Retrieval-Augmented Generation for Knowledge-Intensive NLP
+Tasks,'' in \textit{Proc. NeurIPS}, 2020.
+
+\bibitem{nature2025}
+Nature Scientific Reports, ``AI tutoring outperforms in-class active learning:
+an RCT introducing a novel research-based design,'' 2025.
+
+\bibitem{rinkuzu2026}
+RinKuzu, ``Knowledge Graphs and Bloom's Taxonomy: A Complete Guide,'' 2026.
+[Online]. Available: \url{https://www.rinkuzu.app/blog/knowledge-graphs-adaptive-learning-pdfs}
+
+\bibitem{rugemalila2026}
+I.~E. Rugemalila et al., ``Curriculum-Aware Retrieval-Augmented Generation
+for Bilingual Tutoring in Low-Resource Swahili-English Secondary Schools,''
+\textit{Technologies}, vol.~14, no.~2, p.~129, 2026.
+
+\bibitem{scidirect2025}
+ScienceDirect, ``Retrieval-augmented generation for educational application:
+A systematic survey,'' 2025.
+
+\bibitem{citationrag2026}
+arxiv, ``Citation-Enforced RAG for Fiscal Document Intelligence,'' 2026.
+
+\bibitem{eikg2026}
+arxiv, ``Educational-industry knowledge graphs for curriculum and industry
+alignment,'' 2026.
+
+\bibitem{crag2024}
+S.~Yan et al., ``Corrective Retrieval Augmented Generation,'' \textit{arXiv
+preprint arXiv:2401.15884}, 2024.
+
+\bibitem{voxdev2026}
+VoxDev, ``How AI tutors improved learning in Nigeria,'' 2026.
+
+\bibitem{us7089217}
+US Patent 7\,089\,217, ``Adaptive learning system and method.''
+
+\bibitem{us7052277}
+US Patent 7\,052\,277, ``System and method for adaptive learning.''
+
+\bibitem{kr102258234}
+KR Patent 10\,225\,823, ``Personalized and adaptive learning using AI tutor
+interface.''
+
+\bibitem{embibe2022}
+EMBIBE, ``Solving The Hard Problem Of Tracking A Student's Mastery On Every
+Concept,'' 2022.
+
+\end{thebibliography}
+
+\end{document}
