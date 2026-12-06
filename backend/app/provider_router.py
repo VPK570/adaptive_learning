@@ -589,7 +589,7 @@ class ProviderRouter:
             )
         else:
             llm_ok = await self._check_endpoint(
-                f"{self._gemini_base}/v1/models",
+                f"{self._gemini_base}/models",
                 self._gemini_headers(self._gemini_keys.get_key() or ""),
                 "gemini",
             )
