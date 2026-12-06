@@ -95,7 +95,6 @@ docs/RAG_FIX_PLAN.md
 
 # Generated artifacts
 graphify-out/
-new_frontend/src/app/fonts/
 
 # LaTeX build artifacts
 *.aux
