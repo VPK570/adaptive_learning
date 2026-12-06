@@ -1,4 +1,4 @@
-surrealdb>=0.3.2
+surrealdb==2.0.0
 pypdf==5.1.0
 httpx==0.27.2
 fastapi==0.141.1
