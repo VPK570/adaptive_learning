@@ -96,6 +96,11 @@ docs/RAG_FIX_PLAN.md
 graphify-out/
 new_frontend/src/app/fonts/
 
+# LaTeX build artifacts
+*.aux
+*.out
+*.toc
+
 # Self-hosted GPU models and optional bind-mounted data
 models/
 data/
