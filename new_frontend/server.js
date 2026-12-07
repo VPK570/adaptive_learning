@@ -18,7 +18,7 @@ const API_PREFIXES = [
 ];
 
 function isApi(pathname, accept) {
-  if (accept && accept.includes('text/html')) return false;
+  if (accept && (accept.includes('text/html') || accept.includes('text/x-component'))) return false;
   return API_PREFIXES.some(p => pathname === p || pathname.startsWith(p));
 }
 
