@@ -40,7 +40,8 @@ proxy.on('error', (err, req, res) => {
 
 createServer((req, res) => {
   const parsedUrl = new URL(req.url, 'http://localhost');
-  if (isApi(parsedUrl.pathname, req.headers['accept'])) {
+  const isRsc = req.headers['rsc'] === '1' || parsedUrl.searchParams.has('_rsc');
+  if (!isRsc && isApi(parsedUrl.pathname, req.headers['accept'])) {
     proxy.web(req, res, { target: BACKEND });
   } else {
     proxy.web(req, res, { target: `http://localhost:${NEXT_PORT}` });
