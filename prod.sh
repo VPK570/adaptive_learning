@@ -84,7 +84,7 @@ info "Creating reverse proxy config..."
 cat > "$CADDYFILE" << 'CADDY'
 :8080 {
     @backend {
-        path /auth/* /health /query* /courses/* /curriculum* /chat-history* /ingest* /materials/* /flashcards* /quiz* /generate-paper* /chat-images* /analytics* /questions* /users/* /admin/* /api/* /tasks/* /scheduler/* /stats /chunks /docs* /openapi.json /redoc*
+        path /auth/* /health /query* /courses/* /curriculum* /chat-history* /ingest* /materials/* /flashcards* /quiz* /generate-paper* /chat-images* /analytics* /students* /pdfs/* /questions* /users/* /admin/* /api/* /tasks/* /scheduler/* /stats /chunks /docs* /openapi.json /redoc*
     }
     handle @backend {
         reverse_proxy localhost:8001

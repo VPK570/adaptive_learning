@@ -6,7 +6,7 @@ import { FileText, Send, BookOpen, Sparkles, Copy, ThumbsUp, Zap, ChevronDown, I
 import dynamic from 'next/dynamic';
 const ReactMarkdown = dynamic(() => import('react-markdown'), { ssr: false });
 import remarkGfm from 'remark-gfm';
-import rehypeRaw from 'rehype-raw';
+import { openAuthenticatedFile } from '@/lib/api/client';
 
 const BLOOM_LABELS = ['Remember', 'Understand', 'Apply', 'Analyze', 'Evaluate', 'Create'] as const;
 import AppShell from '@/app/components/AppShell';
@@ -19,19 +19,19 @@ import { useToast } from '@/app/components/ToastContext';
 import styles from './CourseDetail.module.css';
 
 function cite(text: string) {
-  const withCites = text.replace(
+  return text.replace(
     /\[(Source|Curriculum):([^\]]*)\]/g,
-    (_, type, rest) => `<cite class="citation-inline">${type}:${rest}</cite>`
+    (_, type, rest) => `**${type}:${rest}**`
   );
-  return withCites.replace(/<(\/?)(?!cite\b)[a-zA-Z][^>]*>/g, '');
 }
 
 const CHIP_SUGGESTIONS = ['Explain further', 'Give a concrete example', 'Quiz me on this'];
 
-const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFeedback, isStreaming, onRegenerate, onChip }: {
+const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFeedback, onOpenSource, isStreaming, onRegenerate, onChip }: {
   msg: ChatMessage;
   feedbackLoading: Record<string | number, boolean>;
   onFeedback: (msgId: string | number, helpful: boolean) => void;
+  onOpenSource: (path: string, page?: number) => void;
   isStreaming?: boolean;
   onRegenerate?: () => void;
   onChip?: (text: string) => void;
@@ -62,7 +62,7 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
           </div>
         ) : (
           <div className={styles.msgText}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeRaw]}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>
               {cite(msg.text)}
             </ReactMarkdown>
           </div>
@@ -72,9 +72,9 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
             <span className={styles.sourcesLabel}>Sources:</span>
             {msg.sources.map((s, i) => (
               s.file_url ? (
-                <a key={i} href={`${s.file_url}#page=${s.page}`} target="_blank" rel="noopener noreferrer" className={styles.sourceChip} style={{ textDecoration: 'none', cursor: 'pointer' }}>
+                <button key={i} type="button" className={styles.sourceChip} onClick={() => onOpenSource(s.file_url!, s.page)}>
                   <FileText size={12} /> {s.file || s.source_title}, p.{s.page}
-                </a>
+                </button>
               ) : (
                 <span key={i} className={styles.sourceChip}>
                   <FileText size={12} /> {s.file || s.source_title}, p.{s.page}
@@ -255,6 +255,10 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     );
   }, [inputValue, streaming, course, code, sessionId, imageIds, bloomLevel, selectedDocs, selectedTopics]);
 
+  const handleOpenSource = useCallback((path: string, page?: number) => {
+    openAuthenticatedFile(path, page).catch(() => showToast('Failed to open PDF', 'error'));
+  }, [showToast]);
+
   const handleFeedback = useCallback(async (msgId: string | number, helpful: boolean) => {
     const lastUser = [...messages].reverse().find(m => m.role === 'user');
     if (!lastUser || !course || feedbackLoading[msgId]) return;
@@ -370,15 +374,13 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
                     />
                     <span className={styles.sourceName}>{mat.name}</span>
                     {mat.file_url && (
-                      <a
-                        href={`${mat.file_url}#page=1`}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                      <button
+                        type="button"
                         className={styles.sourceLink}
-                        onClick={e => e.stopPropagation()}
+                        onClick={e => { e.preventDefault(); e.stopPropagation(); handleOpenSource(mat.file_url!, 1); }}
                       >
                         <ExternalLink size={14} />
-                      </a>
+                      </button>
                     )}
                   </label>
                 ))}
@@ -446,6 +448,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
             ) : (
               messages.map((msg, idx) => (
                 <ChatMessage key={msg.id} msg={msg} feedbackLoading={feedbackLoading} onFeedback={handleFeedback}
+                  onOpenSource={handleOpenSource}
                   isStreaming={streaming && idx === messages.length - 1 && msg.role === 'assistant'}
                   onRegenerate={idx === messages.length - 1 && msg.role === 'assistant' && !streaming ? handleRegenerate : undefined}
                   onChip={idx === messages.length - 1 && msg.role === 'assistant' && !streaming ? handleChip : undefined} />

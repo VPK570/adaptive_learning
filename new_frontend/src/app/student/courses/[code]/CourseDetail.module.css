@@ -390,9 +390,14 @@
   gap: 4px;
   background-color: var(--color-surface-container);
   padding: 4px 8px;
+  border: 0;
   border-radius: var(--radius-sm);
   font: var(--text-mono-md);
   color: var(--color-on-surface-variant);
+}
+
+button.sourceChip {
+  cursor: pointer;
 }
 
 .unverifiedBanner {
@@ -737,6 +742,9 @@
 .sourceLink {
   color: var(--color-on-surface-variant);
   padding: 2px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
   border-radius: var(--radius-DEFAULT);
   display: flex;
   align-items: center;

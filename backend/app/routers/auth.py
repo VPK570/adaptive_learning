@@ -10,7 +10,6 @@ from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, EmailStr
 
 from app.auth import (
-    VALID_ROLES,
     _create_user,
     create_access_token,
     get_user_by_email,
@@ -43,12 +42,7 @@ async def register(body: RegisterRequest):
             detail="Self-registration is disabled. Contact an administrator.",
         )
 
-    role = body.role.lower().strip()
-    if role not in VALID_ROLES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid role. Must be one of: {', '.join(sorted(VALID_ROLES))}",
-        )
+    role = "student"
 
     if len(body.password) < 8:
         raise HTTPException(

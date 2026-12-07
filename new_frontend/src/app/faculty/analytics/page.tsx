@@ -3,10 +3,12 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import AppShell from '@/app/components/AppShell';
-import { api } from '@/lib/api/client';
+import { api, downloadAuthenticatedFile } from '@/lib/api/client';
 import { coursesApi } from '@/lib/api/courses';
 import { BarChart3, AlertTriangle, Lightbulb, Sparkles, CheckCircle, Clock, Zap, BookOpen, Check, X } from 'lucide-react';
 import type { Analytics } from '@/lib/api/types';
+import { useSearchParams } from 'next/navigation';
+import { useToast } from '@/app/components/ToastContext';
 import styles from './Analytics.module.css';
 
 
@@ -30,6 +32,9 @@ function getDayLabel(dateStr: string): string {
 export default function FacultyAnalyticsPage() {
   const [selectedCourse, setSelectedCourse] = useState('');
   const [period, setPeriod] = useState<'7D' | '30D'>('7D');
+  const [downloading, setDownloading] = useState(false);
+  const { showToast } = useToast();
+  const courseParam = useSearchParams().get('course') || '';
 
   const { data: courses = [] } = useQuery({
     queryKey: ['courses'],
@@ -37,7 +42,19 @@ export default function FacultyAnalyticsPage() {
     staleTime: 30_000,
   });
 
-  const courseCode = selectedCourse || courses[0]?.course_code || '';
+  const courseCode = selectedCourse || courseParam || courses[0]?.course_code || '';
+
+  const handleDownloadReport = async () => {
+    if (!courseCode) return;
+    setDownloading(true);
+    try {
+      await downloadAuthenticatedFile(`/analytics/report/${encodeURIComponent(courseCode)}`, `analytics-${courseCode}.json`);
+    } catch {
+      showToast('Failed to download report', 'error');
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   const { data: analytics, isLoading: analyticsLoading, isError: analyticsError } = useQuery({
     queryKey: ['analytics', courseCode],
@@ -117,7 +134,7 @@ export default function FacultyAnalyticsPage() {
           </div>
           <div className={styles.courseSelect}>
             <select
-              value={selectedCourse}
+              value={courseCode}
               onChange={(e) => setSelectedCourse(e.target.value)}
             >
               {courses.map((c) => (
@@ -244,8 +261,8 @@ export default function FacultyAnalyticsPage() {
                 </p>
               )}
             </div>
-            <button className={styles.downloadBtn} onClick={() => window.open(`/api/analytics/report/${courseCode}`, '_blank')}>
-              Download Report
+            <button className={styles.downloadBtn} onClick={handleDownloadReport} disabled={!courseCode || downloading}>
+              {downloading ? 'Downloading...' : 'Download Report'}
             </button>
           </div>
         </div>

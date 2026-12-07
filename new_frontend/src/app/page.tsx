@@ -5,6 +5,10 @@ import { useRouter } from "next/navigation";
 import { GraduationCap, Mail, Lock, ArrowRight, Shield, Eye, EyeOff } from 'lucide-react';
 import { useAuthStore } from '@/lib/store/authStore';
 
+function safeRedirect(value: string | null): string | null {
+  return value && /^\/(?!\/|\\)/.test(value) ? value : null;
+}
+
 export default function Home() {
   const [activeTab, setActiveTab] = useState(0);
   const [email, setEmail] = useState('');
@@ -18,7 +22,7 @@ export default function Home() {
   useEffect(() => {
     if (isAuthenticated && user) {
       const params = new URLSearchParams(window.location.search);
-      const redirect = params.get('redirect');
+      const redirect = safeRedirect(params.get('redirect'));
       if (redirect) { router.replace(redirect); return; }
       if (user.role === 'faculty') router.replace('/faculty/dashboard');
       else if (user.role === 'admin') router.replace('/admin/dashboard');
@@ -68,7 +72,7 @@ export default function Home() {
 
       const { user } = useAuthStore.getState();
       const params = new URLSearchParams(window.location.search);
-      const redirect = params.get('redirect');
+      const redirect = safeRedirect(params.get('redirect'));
       if (redirect) { router.push(redirect); return; }
       const redirectRole = user?.role || selectedRole;
       if (redirectRole === 'faculty') {

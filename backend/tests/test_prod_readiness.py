@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from app.auth import create_access_token
 from app.config import Settings
@@ -110,6 +111,16 @@ class TestAuthAndEndpointHardening:
         resp = client.post("/auth/register", json={"email": "new@uni.edu", "password": "password123", "role": "admin"})
         assert resp.status_code == 403
 
+    def test_register_ignores_requested_role(self, monkeypatch):
+        import server
+        monkeypatch.setattr("app.routers.auth.settings.ALLOW_SELF_REGISTRATION", True)
+        client = TestClient(server.app)
+        with patch("app.routers.auth.get_user_by_email", new=AsyncMock(return_value=None)), \
+             patch("app.routers.auth._create_user", new=AsyncMock()):
+            resp = client.post("/auth/register", json={"email": "new@uni.edu", "password": "password123", "role": "admin"})
+        assert resp.status_code == 200
+        assert resp.json()["role"] == "student"
+
     def test_tasks_and_pdfs_require_auth(self):
         import server
         client = TestClient(server.app)
@@ -117,14 +128,33 @@ class TestAuthAndEndpointHardening:
         assert client.delete("/tasks/some-id").status_code == 401
         assert client.get("/pdfs/CS101/file.pdf").status_code == 401
 
+    def test_ws_requires_auth_first_frame(self):
+        import server
+        client = TestClient(server.app)
+        with client.websocket_connect("/query/ws") as ws:
+            ws.send_json({"type": "query", "data": {}})
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+        assert exc.value.code == 4001
+
+    def test_middleware_rejects_unknown_user(self):
+        import server
+        token = create_access_token({"sub": "gone@uni.edu", "role": "admin"})
+        client = TestClient(server.app)
+        with patch("server.get_user_by_email", new=AsyncMock(return_value=None)):
+            resp = client.get("/tasks/some-id", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 401
+
     def test_admin_create_user_requires_admin_role(self, monkeypatch):
         import server
         monkeypatch.setattr("app.auth.settings.JWT_SECRET", "test-secret-for-unit-tests-only-32chars")
         student_token = create_access_token({"sub": "stud@uni.edu", "role": "student"})
         client = TestClient(server.app)
-        resp = client.post(
-            "/admin/users",
-            headers={"Authorization": f"Bearer {student_token}"},
-            json={"email": "other@uni.edu", "password": "password123", "role": "admin"},
-        )
+        user = {"email": "stud@uni.edu", "role": "student", "is_active": True}
+        with patch("server.get_user_by_email", new=AsyncMock(return_value=user)):
+            resp = client.post(
+                "/admin/users",
+                headers={"Authorization": f"Bearer {student_token}"},
+                json={"email": "other@uni.edu", "password": "password123", "role": "admin"},
+            )
         assert resp.status_code == 403

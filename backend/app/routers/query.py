@@ -115,16 +115,25 @@ async def get_chunks(
 
 
 @router.websocket("/query/ws")
-async def query_ws(
-    websocket: WebSocket,
-    token: str = Query(""),
-):
-    from app.auth import decode_token
-    user = decode_token(token) if token else None
-    if not user:
-        await websocket.close(code=4001)
-        return
+async def query_ws(websocket: WebSocket):
+    from app.auth import decode_token, get_user_by_email
+
     await websocket.accept()
+    try:
+        first = await asyncio.wait_for(websocket.receive_json(), timeout=10.0)
+        token = first.get("token") if first.get("type") == "auth" else None
+        payload = decode_token(token) if isinstance(token, str) and len(token) <= 4096 else None
+        user = await get_user_by_email(payload.get("sub", "")) if payload else None
+        if not user or not user.get("is_active", True):
+            await websocket.close(code=4001)
+            return
+        await websocket.send_json({"type": "auth_ok"})
+    except Exception:
+        try:
+            await websocket.close(code=4001)
+        except Exception:
+            pass
+        return
 
     cancel_event = asyncio.Event()
     query_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
@@ -147,7 +156,21 @@ async def query_ws(
                             gen_task.cancel()
                         await query_queue.put(last_query_data)
                 elif t == "query":
-                    data = raw.get("data", {})
+                    try:
+                        req = QueryRequest.model_validate(raw.get("data", {}))
+                        data = {
+                            **req.model_dump(),
+                            "question": sanitize_text(req.question, MAX_QUESTION_LENGTH),
+                            "course_code": validate_course_code(req.course_code),
+                            "session_id": sanitize_id(req.session_id),
+                            "source_titles": [sanitize_text(t, 200) for t in req.source_titles[:20]],
+                            "topics": [sanitize_text(t, 200) for t in req.topics[:20]],
+                        }
+                        if not data["question"]:
+                            raise ValueError("Question is required")
+                    except (ValueError, TypeError) as e:
+                        await websocket.send_json({"type": "error", "content": f"Invalid query: {e}"})
+                        continue
                     last_query_data = data
                     cancel_event.set()
                     if gen_task is not None and not gen_task.done():
@@ -172,9 +195,7 @@ async def query_ws(
             full_response = ""
             metadata = {}
 
-            mastery = data.get("mastery")
-            if mastery is None:
-                mastery = await get_course_mastery(user.get("email", ""), data.get("course_code", ""))
+            mastery = await get_course_mastery(user.get("email", ""), data.get("course_code", ""))
 
             try:
                 history = await get_course_history(

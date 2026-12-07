@@ -11,7 +11,7 @@ const proxy = createProxyServer({ proxyTimeout: 120000, timeout: 120000 });
 
 const API_PREFIXES = [
   '/auth/', '/query/', '/chat/', '/chat-images', '/courses/', '/curriculum/',
-  '/flashcards', '/quiz', '/paper', '/analytics/', '/admin/', '/users/',
+  '/flashcards', '/quiz', '/paper', '/analytics/', '/students/', '/admin/', '/users/',
   '/scheduler/', '/tasks/', '/materials/', '/api/', '/ingest', '/chunks',
   '/health', '/generate-paper', '/questions', '/stats', '/chat-history',
   '/query-stream', '/chat/feedback',

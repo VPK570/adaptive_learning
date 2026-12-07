@@ -33,7 +33,7 @@ logging.basicConfig(
     force=True,
 )
 
-from app.auth import decode_token  # noqa: E402
+from app.auth import decode_token, get_user_by_email  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.curriculum import CurriculumManager  # noqa: E402
 from app.knowledge_state import KnowledgeStateManager  # noqa: E402
@@ -151,7 +151,10 @@ async def auth_middleware(request: Request, call_next):
 
     try:
         payload = decode_token(auth[len("Bearer "):])
-        request.state.user = {"email": payload.get("sub"), "role": payload.get("role", "student")}
+        user = await get_user_by_email(payload.get("sub", ""))
+        if not user or not user.get("is_active", True):
+            return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
+        request.state.user = user
     except Exception:
         return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
 

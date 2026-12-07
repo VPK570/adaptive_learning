@@ -366,8 +366,10 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
     }
 
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
-        resp = await ac.post("/quiz/save", json=payload, headers=headers)
+    user = {"email": "test@test.com", "role": "student", "is_active": True}
+    with patch("server.get_user_by_email", new=AsyncMock(return_value=user)):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post("/quiz/save", json=payload, headers=headers)
         assert resp.status_code == 200, f"expected 200, got {resp.status_code}: {resp.text}"
 
     db = await get_db()

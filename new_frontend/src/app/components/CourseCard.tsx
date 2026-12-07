@@ -20,7 +20,7 @@ export default function CourseCard({ course, variant = 'student' }) {
             <UploadCloud size={16} />
             <span>Upload Materials</span>
           </Link>
-          <Link href={`/faculty/analytics`} className={styles.ghostBtn}>
+          <Link href={`/faculty/analytics?course=${encodeURIComponent(course.code)}`} className={styles.ghostBtn}>
             <BarChart2 size={16} />
             <span>View Analytics</span>
           </Link>

@@ -10,10 +10,11 @@ export default function Modal({ isOpen, onClose, title, children, footer = undef
   children: React.ReactNode;
   footer?: React.ReactNode;
 }) {
-  const modalRef = useRef(null);
-  const previousFocusRef = useRef(null);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const handleKeyDown = useCallback(e => {
+  const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       onClose();
       return;
@@ -21,7 +22,7 @@ export default function Modal({ isOpen, onClose, title, children, footer = undef
     if (e.key === 'Tab') {
       const modal = modalRef.current;
       if (!modal) return;
-      const focusable = modal.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+      const focusable = modal.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
       if (focusable.length === 0) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
@@ -40,17 +41,34 @@ export default function Modal({ isOpen, onClose, title, children, footer = undef
   }, [onClose]);
 
   useEffect(() => {
-    if (isOpen) {
-      previousFocusRef.current = document.activeElement;
-      document.addEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = 'hidden';
-      setTimeout(() => modalRef.current?.querySelector('button')?.focus(), 100);
-    }
+    if (!isOpen) return;
+
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    document.body.style.overflow = 'hidden';
+    focusTimerRef.current = setTimeout(() => {
+      const modal = modalRef.current;
+      if (!modal) return;
+      const target = modal.querySelector<HTMLElement>('input, select, textarea') ||
+        modal.querySelector<HTMLElement>('button');
+      target?.focus();
+    }, 100);
+
     return () => {
-      document.removeEventListener('keydown', handleKeyDown);
+      if (focusTimerRef.current) {
+        clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
       document.body.style.overflow = '';
-      previousFocusRef.current?.focus();
+      const previous = previousFocusRef.current;
+      previousFocusRef.current = null;
+      previous?.focus();
     };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, handleKeyDown]);
 
   if (!isOpen) return null;

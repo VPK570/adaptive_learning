@@ -47,8 +47,9 @@ export const chatApi = {
   ): { close: () => void; cancel: () => void; regenerate: () => void } => {
     const token = useAuthStore.getState().token;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${window.location.host}/query/ws?token=${token}`;
+    const url = `${proto}//${window.location.host}/query/ws`;
     let ws = new WebSocket(url);
+    let authenticated = false;
     let closed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -65,13 +66,21 @@ export const chatApi = {
     };
 
     ws.onopen = () => {
-      send({ type: 'query', data: params });
+      if (!token) {
+        cleanup();
+        callbacks.onError(new Error('Not authenticated'));
+        return;
+      }
+      send({ type: 'auth', token });
     };
 
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
-        if (msg.type === 'thinking') { callbacks.onThinking(msg.content); }
+        if (msg.type === 'auth_ok') {
+          authenticated = true;
+          send({ type: 'query', data: params });
+        } else if (msg.type === 'thinking') { callbacks.onThinking(msg.content); }
         else if (msg.type === 'content') { callbacks.onContent(msg.content); }
         else if (msg.type === 'metadata') { callbacks.onMetadata(msg); }
         else if (msg.type === 'done') { callbacks.onDone(); }
@@ -90,7 +99,7 @@ export const chatApi = {
     return {
       close: cleanup,
       cancel: () => { send({ type: 'cancel' }); callbacks.onCancel(); },
-      regenerate: () => send({ type: 'regenerate' }),
+      regenerate: () => { if (authenticated) send({ type: 'regenerate' }); },
     };
   },
 };

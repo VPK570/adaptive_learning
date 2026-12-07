@@ -11,7 +11,7 @@ import dynamic from 'next/dynamic';
 const PaperPreview = dynamic(() => import('@/app/components/PaperPreview'), { ssr: false });
 import BloomPill from '@/app/components/BloomPill';
 import { paperApi } from '@/lib/api/paper';
-import type { GeneratedPaper, PaperQuestion } from '@/lib/api/types';
+import type { GeneratedPaper } from '@/lib/api/types';
 import styles from './Generate.module.css';
 
 const BLOOM_LEVEL_MAP: Record<string, number> = {
@@ -86,9 +86,9 @@ export default function QuestionPaperGenerator() {
 
   const allQuestions: { text: string; bloomTier: string; chunks: number }[] =
     paper ? paper.sections.flatMap(s =>
-      s.questions.map((q: PaperQuestion) => ({
+      s.questions.map(q => ({
         text: q.text,
-        bloomTier: Array.isArray(q.bloom) ? q.bloom[0] : q.bloom || 'Remember',
+        bloomTier: q.bloom[0] || 'Remember',
         chunks: 0,
       }))
     ) : [];
@@ -103,7 +103,7 @@ export default function QuestionPaperGenerator() {
         onBack={() => setStep('configure')}
       >
         <div className={styles.previewLayout}>
-          <PaperPreview courseTitle={paper.title} questions={allQuestions} />
+          <PaperPreview courseTitle={courseName} questions={allQuestions} />
         </div>
       </AppShell>
     );
