@@ -9,7 +9,7 @@
 	}
 
 	@api {
-		path /auth/* /query* /chat* /courses* /curriculum* /flashcards* /quiz* /paper* /analytics* /admin* /users* /scheduler* /tasks* /materials* /api/* /ingest /chunks /pdfs/* /health* /generate-paper /questions /stats
+		path /auth/* /query* /chat* /courses* /curriculum* /flashcards* /quiz* /paper* /analytics* /users* /scheduler* /tasks* /materials* /api/* /ingest /chunks /pdfs/* /health* /generate-paper /questions /stats
 	}
 
 	handle @api {
