@@ -279,23 +279,14 @@ class QueryEngine:
             search_queries = [query]
         logger.info("SEARCH_QUERIES: %s", search_queries)
 
-        all_chunks = []
-        seen_ids = set()
-        for sq in search_queries:
-            sq_chunks = await self.rag_pipeline.retrieve(
-                query=sq,
-                course_code=course_code,
-                top_k=top_k,
-                source_titles=source_titles,
-                topics=topics,
-            )
-            logger.info("RETRIEVE: query=%s got %d chunks", sq, len(sq_chunks))
-            for c in sq_chunks:
-                cid = c.get("chunk_id") or str(c.get("id", ""))
-                if cid and cid not in seen_ids:
-                    seen_ids.add(cid)
-                    all_chunks.append(c)
-
+        all_chunks = await self.rag_pipeline.retrieve_many(
+            search_queries,
+            course_code=course_code,
+            top_k=top_k,
+            source_titles=source_titles,
+            topics=topics,
+        )
+        logger.info("RETRIEVE: queries=%d got %d chunks", len(search_queries), len(all_chunks))
         chunks = all_chunks[: top_k * 2]
         logger.info("CHUNKS: total unique=%d", len(chunks))
         for i, c in enumerate(chunks):
@@ -403,22 +394,13 @@ class QueryEngine:
         else:
             search_queries = [query]
 
-        all_chunks = []
-        seen_ids = set()
-        for sq in search_queries:
-            sq_chunks = await self.rag_pipeline.retrieve(
-                query=sq,
-                course_code=course_code,
-                top_k=top_k,
-                source_titles=source_titles,
-                topics=topics,
-            )
-            for c in sq_chunks:
-                cid = c.get("chunk_id") or str(c.get("id", ""))
-                if cid and cid not in seen_ids:
-                    seen_ids.add(cid)
-                    all_chunks.append(c)
-
+        all_chunks = await self.rag_pipeline.retrieve_many(
+            search_queries,
+            course_code=course_code,
+            top_k=top_k,
+            source_titles=source_titles,
+            topics=topics,
+        )
         chunks = all_chunks[: top_k * 2]
 
         messages = build_tutor_prompt(

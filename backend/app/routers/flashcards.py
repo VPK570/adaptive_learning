@@ -74,14 +74,7 @@ async def generate_flashcards(
         enhanced = await generate_search_queries(topic, course_ctx, settings.QUERY_ENHANCER_NUM_QUERIES, model=settings.QUIZ_MODEL)
         search_queries = list(dict.fromkeys(enhanced + [topic]))
 
-    all_chunks = []
-    seen_ids = set()
-    for sq in search_queries:
-        for c in await rag.retrieve(query=sq, course_code=course_code, top_k=5):
-            cid = c.get("chunk_id") or str(c.get("id", ""))
-            if cid not in seen_ids:
-                seen_ids.add(cid)
-                all_chunks.append(c)
+    all_chunks = await rag.retrieve_many(search_queries, course_code=course_code, top_k=5)
 
     if not all_chunks:
         raise HTTPException(404, "No materials found to generate flashcards.")
