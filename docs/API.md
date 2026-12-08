@@ -415,6 +415,20 @@ Request body:
 
 Get platform-wide statistics. Requires admin role.
 
+**`GET /admin/metrics`**
+
+Get process-local HTTP metrics: request/error counts, latency percentiles, top path prefixes, and the 20 most recent 5xx responses. Requires admin role. Counters reset on backend restart.
+
+```json
+{
+  "uptime_seconds": 120.5,
+  "requests": {"total": 42, "by_status": {"2xx": 40, "3xx": 0, "4xx": 1, "5xx": 1}, "errors": 1, "error_rate": 0.0238},
+  "latency_ms": {"avg": 18.2, "p50": 12.0, "p95": 45.3},
+  "top_paths": [{"path": "/query", "count": 20}],
+  "recent_errors": [{"time": 1730000000.0, "method": "POST", "path": "/query/ask", "status": 500, "request_id": "a1b2c3d4", "duration_ms": 88.1}]
+}
+```
+
 **`GET /admin/users`**
 
 List all users. Requires admin role.

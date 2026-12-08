@@ -1,5 +1,6 @@
 import logging
 import sys
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,6 +19,7 @@ load_dotenv()
 sys.path.insert(0, str(Path(__file__).parent))
 
 from app.logging_middleware import request_id_var  # noqa: E402
+from app.metrics import metrics  # noqa: E402
 
 # Ensure every log record has request_id before any module logs
 _old_factory = logging.getLogRecordFactory()
@@ -159,6 +161,22 @@ async def auth_middleware(request: Request, call_next):
         return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
 
     return await call_next(request)
+
+
+@app.middleware("http")
+async def metrics_middleware(request: Request, call_next):
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        metrics.record(request.method, request.url.path, 500, (time.perf_counter() - start) * 1000,
+                       request_id_var.get()[:8])
+        raise
+    duration_ms = (time.perf_counter() - start) * 1000
+    metrics.record(request.method, request.url.path, response.status_code, duration_ms,
+                   request_id_var.get()[:8])
+    logger.info("%s %s %s %.1fms", request.method, request.url.path, response.status_code, duration_ms)
+    return response
 
 
 @app.get("/healthz")
