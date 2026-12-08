@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useCallback, use } from 'react';
 import { useRouter } from 'next/navigation';
-import { FileText, Send, BookOpen, Sparkles, Copy, ThumbsUp, Zap, ChevronDown, ImageIcon, X, Square, RefreshCw, ExternalLink } from 'lucide-react';
+import { FileText, Send, BookOpen, Sparkles, Copy, ThumbsUp, Zap, ChevronDown, ImageIcon, X, Square, RefreshCw, ExternalLink, MessageSquare, Plus, Trash2 } from 'lucide-react';
 import dynamic from 'next/dynamic';
 const ReactMarkdown = dynamic(() => import('react-markdown'), { ssr: false });
 import remarkGfm from 'remark-gfm';
@@ -26,6 +26,15 @@ function cite(text: string) {
 }
 
 const CHIP_SUGGESTIONS = ['Explain further', 'Give a concrete example', 'Quiz me on this'];
+
+function historyMessages(history: ChatMessage[]): ChatMessage[] {
+  return (Array.isArray(history) ? history : []).map((h, i) => ({
+    id: i + 1,
+    role: h.role,
+    text: h.role === 'user' ? (() => { try { const p = JSON.parse(h.content || ''); return p.text || ''; } catch {} return h.content || ''; })() : (h.content || h.text || ''),
+    images: h.role === 'user' ? (() => { try { const p = JSON.parse(h.content || ''); return p.images || []; } catch {} return []; })() : undefined,
+  }));
+}
 
 const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFeedback, onOpenSource, isStreaming, onRegenerate, onChip }: {
   msg: ChatMessage;
@@ -133,6 +142,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   const fileInputRef = useRef<HTMLInputElement>(null);
   const wsRef = useRef<{ close: () => void; cancel: () => void; regenerate: () => void } | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [selectedDocs, setSelectedDocs] = useState<string[]>([]);
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
 
@@ -155,14 +165,9 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         if (controller.signal.aborted) return;
         setCourse(courseData);
         setStudentMap(map);
+        setSessions(courseSessions);
         setActiveSessionId(sessionId);
-        const msgs = (Array.isArray(history) ? history : []).map((h, i) => ({
-          id: i + 1,
-          role: h.role,
-          text: h.role === 'user' ? (() => { try { const p = JSON.parse(h.content || ''); return p.text || ''; } catch {} return h.content || ''; })() : (h.content || h.text || ''),
-          images: h.role === 'user' ? (() => { try { const p = JSON.parse(h.content || ''); return p.images || []; } catch {} return []; })() : undefined,
-        }));
-        setMessages(msgs);
+        setMessages(historyMessages(history));
       })
       .catch(() => {})
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -178,6 +183,52 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  const refreshSessions = useCallback(async () => {
+    try { setSessions(await chatApi.listSessions(code)); } catch {}
+  }, [code]);
+
+  const openSession = useCallback(async (sessionId: string) => {
+    if (streaming) return;
+    setActiveSessionId(sessionId);
+    setLoading(true);
+    try {
+      setMessages(historyMessages(await chatApi.getHistory(code, sessionId)));
+    } catch {
+      setMessages([]);
+    }
+    setLoading(false);
+  }, [code, streaming]);
+
+  const handleNewSession = useCallback(async () => {
+    if (streaming) return;
+    try {
+      const created = await chatApi.createSession(code);
+      setActiveSessionId(created.session_id);
+      setMessages([]);
+    } catch {
+      showToast('Failed to start a new chat', 'error');
+    }
+  }, [code, streaming, showToast]);
+
+  const handleDeleteSession = useCallback(async (sessionId: string) => {
+    if (streaming || !window.confirm('Delete this conversation?')) return;
+    try {
+      await chatApi.deleteSession(code, sessionId);
+      const remaining = sessions.filter(s => s.session_id !== sessionId);
+      setSessions(remaining);
+      if (sessionId !== activeSessionId) return;
+      if (remaining.length > 0) {
+        await openSession(remaining[0].session_id);
+      } else {
+        const created = await chatApi.createSession(code);
+        setActiveSessionId(created.session_id);
+        setMessages([]);
+      }
+    } catch {
+      showToast('Failed to delete conversation', 'error');
+    }
+  }, [activeSessionId, code, openSession, sessions, showToast, streaming]);
 
   const handleImageSelect = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -251,6 +302,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         onDone: () => {
           setMessages(prev => prev.filter(m => m.id !== assistantId || m.text));
           setStreaming(false);
+          refreshSessions();
         },
         onCancel: () => {
           setMessages(prev => prev.filter(m => m.id !== assistantId || m.text));
@@ -261,7 +313,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         },
       },
     );
-  }, [inputValue, streaming, course, code, activeSessionId, imageIds, bloomLevel, selectedDocs, selectedTopics]);
+  }, [inputValue, streaming, course, code, activeSessionId, imageIds, bloomLevel, selectedDocs, selectedTopics, refreshSessions]);
 
   const handleOpenSource = useCallback((path: string, page?: number) => {
     openAuthenticatedFile(path, page).catch(() => showToast('Failed to open PDF', 'error'));
@@ -340,6 +392,36 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
               <Zap size={14} className={styles.zapIcon} />
               {nextTopicName ? `Next: ${nextTopicName}` : 'Next: Ask the AI assistant a question'}
             </p>
+          </div>
+
+          <div className={styles.sessionsBlock}>
+            <div className={styles.sessionsHeader}>
+              <h3 className={styles.materialsTitle}>
+                <MessageSquare size={16} />
+                <span>Conversations</span>
+              </h3>
+              <button className={styles.newChatBtn} onClick={handleNewSession} disabled={streaming} title="New chat" aria-label="New chat">
+                <Plus size={16} />
+              </button>
+            </div>
+            {sessions.length === 0 ? (
+              <p className={styles.sessionEmpty}>No conversations yet.</p>
+            ) : (
+              sessions.map(session => (
+                <div key={session.session_id} className={`${styles.sessionItem} ${session.session_id === activeSessionId ? styles.sessionActive : ''}`}>
+                  <button className={styles.sessionOpen} onClick={() => openSession(session.session_id)} disabled={streaming}>
+                    <span className={styles.sessionTitle}>{session.title}</span>
+                    <span className={styles.sessionMeta}>
+                      {session.message_count} message{session.message_count === 1 ? '' : 's'}
+                      {session.updated_at ? ` · ${new Date(session.updated_at).toLocaleDateString()}` : ''}
+                    </span>
+                  </button>
+                  <button className={styles.sessionDelete} onClick={() => handleDeleteSession(session.session_id)} disabled={streaming} title="Delete conversation" aria-label="Delete conversation">
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))
+            )}
           </div>
 
           <div className={styles.materialsList}>
