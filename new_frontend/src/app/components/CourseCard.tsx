@@ -33,7 +33,7 @@ export default function CourseCard({ course, variant = 'student' }) {
   return (
     <div className={styles.card}>
       <div className={styles.studentHeader}>
-        <div className={`${styles.dot} ${styles[course.color]}`} />
+        <div className={`${styles.dot} ${styles[course.color] || styles.primary}`} />
         <h3 className={styles.title}>{course.title}</h3>
       </div>
       <p className={styles.description}>{course.description}</p>

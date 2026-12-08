@@ -73,20 +73,6 @@
   gap: var(--space-3);
 }
 
-.addBtn {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--color-primary);
-  font: var(--text-label-md);
-  text-transform: uppercase;
-  transition: color var(--transition-fast);
-}
-
-.addBtn:hover {
-  color: var(--color-primary-fixed);
-}
-
 .sectionsList {
   display: flex;
   flex-direction: column;
@@ -122,7 +108,7 @@
 }
 
 .generateBtn:hover {
-  background-color: var(--color-primary-fixed);
+  background-color: var(--color-primary-hover);
 }
 
 .generateBtn:active {
