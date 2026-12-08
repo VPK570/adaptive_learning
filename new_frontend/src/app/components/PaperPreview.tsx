@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, RefreshCcw } from 'lucide-react';
+import { Download } from 'lucide-react';
 import BloomPill from './BloomPill';
 import Badge from './Badge';
 import styles from './PaperPreview.module.css';
@@ -10,11 +10,7 @@ export default function PaperPreview({ courseTitle, questions = [] }) {
       <div className={styles.actionBar}>
         <span className={styles.docTitle}>{courseTitle} - Question Paper</span>
         <div className={styles.actions}>
-          <button className={styles.actionBtn}>
-            <RefreshCcw size={16} />
-            <span>Regenerate All</span>
-          </button>
-          <button className={styles.primaryBtn}>
+          <button className={styles.primaryBtn} onClick={() => window.print()}>
             <Download size={16} />
             <span>Export PDF</span>
           </button>
@@ -44,10 +40,6 @@ export default function PaperPreview({ courseTitle, questions = [] }) {
                     </div>
                   </div>
                   <p className={styles.qText}>{q.text}</p>
-                  <div className={styles.qActions}>
-                    <button className={styles.textBtn}>Regenerate</button>
-                    <button className={styles.textBtn}>Edit</button>
-                  </div>
                 </div>
               ))}
             </div>

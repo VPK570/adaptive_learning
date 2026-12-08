@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { Menu, Search, Bell, History, ArrowLeft, Sun, Moon } from 'lucide-react';
+import { Menu, ArrowLeft, Sun, Moon } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import AvatarOrInitials from './AvatarOrInitials';
@@ -32,17 +32,6 @@ export default function TopBar({
           <Menu size={24} />
         </button>
 
-        {variant === 'search' && (
-          <div className={styles.searchPill}>
-            <Search size={18} className={styles.searchIcon} />
-            <input 
-              type="text" 
-              placeholder="Search resources..." 
-              className={styles.searchInput}
-            />
-          </div>
-        )}
-
         {variant === 'tabs' && tabs.length > 0 && (
           <nav className={styles.tabNav}>
             {tabs.map(tab => (
@@ -72,13 +61,6 @@ export default function TopBar({
       </div>
 
       <div className={styles.rightSection}>
-        <button className={styles.iconBtn} aria-label="History">
-          <History size={20} />
-        </button>
-        <button className={styles.iconBtn} aria-label="Notifications">
-          <Bell size={20} />
-          <span className={styles.unreadDot}></span>
-        </button>
         <button className={styles.iconBtn} onClick={toggleTheme} aria-label="Toggle theme">
           {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
         </button>

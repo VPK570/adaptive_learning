@@ -7,6 +7,8 @@ import { Upload, FileText, Trash2 } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import Dropzone from '@/app/components/Dropzone';
 import Badge from '@/app/components/Badge';
+import Modal from '@/app/components/Modal';
+import { useToast } from '@/app/components/ToastContext';
 import { ingestionApi } from '@/lib/api/ingestion';
 import { coursesApi } from '@/lib/api/courses';
 import { BookOpen, Layers } from 'lucide-react';
@@ -34,12 +36,14 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   const { code: courseCode } = use(params);
   const [uploadingFiles, setUploadingFiles] = useState<UploadFile[]>([]);
   const [deletingFilename, setDeletingFilename] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'materials' | 'curriculum'>('materials');
   const [selectedTopic, setSelectedTopic] = useState('');
   const [topicAnalysis, setTopicAnalysis] = useState<TopicAnalysis | null>(null);
   const [analysisDocId, setAnalysisDocId] = useState<number | null>(null);
 
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
 
   const { data: course, isLoading } = useQuery({
     queryKey: ['course', courseCode],
@@ -59,8 +63,10 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     staleTime: 30_000,
   });
 
-  const handleDeleteDoc = useCallback(async (name: string) => {
-    if (!confirm(`Delete "${name}"? This will remove all related chunks and embeddings.`)) return;
+  const handleDeleteDoc = useCallback(async () => {
+    if (!pendingDelete) return;
+    const name = pendingDelete;
+    setPendingDelete(null);
     setDeletingFilename(name);
     try {
       if (activeTab === 'materials') {
@@ -70,12 +76,13 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       }
       queryClient.invalidateQueries({ queryKey: ['stats', courseCode] });
       queryClient.invalidateQueries({ queryKey: ['topics', courseCode] });
+      showToast('Document deleted', 'success');
     } catch {
-      alert('Failed to delete document');
+      showToast('Failed to delete document', 'error');
     } finally {
       setDeletingFilename(null);
     }
-  }, [courseCode, activeTab, queryClient]);
+  }, [pendingDelete, courseCode, activeTab, queryClient, showToast]);
 
   const handleDrop = useCallback((newFiles: File[]) => {
     newFiles.forEach(file => {
@@ -199,7 +206,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     uploading: 'pulse', processing: 'pulse', error: 'solid',
   };
   const statusColor: Record<string, string> = {
-    uploading: 'primary', processing: 'primary', error: 'danger',
+    uploading: 'primary', processing: 'primary', error: 'error',
   };
   const statusLabel: Record<string, string> = {
     uploading: 'Uploading', processing: 'Processing...', error: 'Failed',
@@ -229,21 +236,14 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
         <div className={styles.layout}>
           <div className={styles.leftPanel}>
             {topics.length > 0 ? (
-              <div style={{ marginBottom: 'var(--space-4)', display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
-                <label style={{ font: 'var(--text-label-md)', color: 'var(--color-on-surface-variant)', whiteSpace: 'nowrap' }}>
+              <div className={styles.topicFilter}>
+                <label className={styles.topicLabel}>
                   Topic:
                 </label>
                 <select
+                  className={styles.topicSelect}
                   value={selectedTopic}
                   onChange={e => setSelectedTopic(e.target.value)}
-                  style={{
-                    flex: 1, padding: 'var(--space-2) var(--space-3)',
-                    font: 'var(--text-body-md)',
-                    background: 'var(--color-surface-container-high)',
-                    color: 'var(--color-on-surface)',
-                    border: '1px solid var(--color-outline-variant)',
-                    borderRadius: 8,
-                  }}
                 >
                   <option value="">-- Auto-detect / General --</option>
                   {topics.map(t => (
@@ -252,7 +252,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                 </select>
               </div>
             ) : (
-              <div style={{ marginBottom: 'var(--space-4)', padding: 'var(--space-3)', background: 'var(--color-surface-container-high)', borderRadius: 8, font: 'var(--text-body-sm)', color: 'var(--color-on-surface-variant)', textAlign: 'center' }}>
+              <div className={styles.topicHint}>
                 Upload a curriculum PDF to enable topic tagging for materials.
               </div>
             )}
@@ -306,7 +306,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                         </div>
                         <button
                           className={styles.deleteBtn}
-                          onClick={() => handleDeleteDoc(doc.name)}
+                          onClick={() => setPendingDelete(doc.name)}
                           disabled={deletingFilename === doc.name}
                         >
                           <Trash2 size={16} />
@@ -382,7 +382,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                         </div>
                         <button
                           className={styles.deleteBtn}
-                          onClick={() => handleDeleteDoc(doc.name)}
+                          onClick={() => setPendingDelete(doc.name)}
                           disabled={deletingFilename === doc.name}
                         >
                           <Trash2 size={16} />
@@ -434,6 +434,22 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
           </div>
         </div>
       </div>
+
+      <Modal
+        isOpen={pendingDelete !== null}
+        onClose={() => setPendingDelete(null)}
+        title="Delete document"
+        footer={
+          <>
+            <button className={styles.modalCancel} onClick={() => setPendingDelete(null)}>Cancel</button>
+            <button className={styles.modalConfirm} onClick={handleDeleteDoc}>Delete</button>
+          </>
+        }
+      >
+        <p className={styles.modalText}>
+          Delete &ldquo;{pendingDelete}&rdquo;? This will remove all related chunks and embeddings.
+        </p>
+      </Modal>
     </AppShell>
   );
 }

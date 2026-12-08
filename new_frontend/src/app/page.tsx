@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from "next/navigation";
 import { GraduationCap, Mail, Lock, ArrowRight, Shield, Eye, EyeOff } from 'lucide-react';
 import { useAuthStore } from '@/lib/store/authStore';
+import { useToast } from '@/app/components/ToastContext';
 
 function safeRedirect(value: string | null): string | null {
   return value && /^\/(?!\/|\\)/.test(value) ? value : null;
@@ -18,6 +19,7 @@ export default function Home() {
   const [isLoading, setIsLoading] = useState(false);
   const { isAuthenticated, user, login: storeLogin } = useAuthStore();
   const router = useRouter();
+  const { showToast } = useToast();
 
   useEffect(() => {
     if (isAuthenticated && user) {
@@ -146,7 +148,7 @@ export default function Home() {
           <div className="form-group">
             <div className="form-label-row">
               <label htmlFor="password" className="form-label">Password</label>
-              <button type="button" className="auth-link" onClick={() => alert('Password reset coming soon.')} style={{ background: 'none', border: 'none', cursor: 'pointer', font: 'inherit', fontSize: '12px' }}>Forgot?</button>
+              <button type="button" className="auth-link" onClick={() => showToast('Password reset is not available yet.', 'info')} style={{ background: 'none', border: 'none', cursor: 'pointer', font: 'inherit' }}>Forgot?</button>
             </div>
             <div className="input-wrapper">
               <span className="input-icon">

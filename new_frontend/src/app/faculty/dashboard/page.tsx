@@ -12,7 +12,6 @@ import { Plus } from 'lucide-react';
 import styles from './Faculty.module.css';
 
 export default function FacultyDashboard() {
-  const [activeTab, setActiveTab] = useState('dashboard');
   const [showAddModal, setShowAddModal] = useState(false);
   const queryClient = useQueryClient();
 
@@ -21,11 +20,6 @@ export default function FacultyDashboard() {
     queryFn: ({ signal }) => coursesApi.list(signal),
     staleTime: 30_000,
   });
-
-  const tabs = [
-    { key: 'dashboard', label: 'Dashboard' },
-    { key: 'courses', label: 'Courses' }
-  ];
 
   const courseCards = courses.map(c => ({
     id: c.course_code,
@@ -44,10 +38,6 @@ export default function FacultyDashboard() {
     <AppShell
       navRole="faculty"
       activeNavKey="dashboard"
-      topBarVariant="tabs"
-      tabs={tabs}
-      activeTab={activeTab}
-      onTabChange={setActiveTab}
     >
       <div className={styles.container}>
         <header className={styles.header}>
@@ -72,7 +62,9 @@ export default function FacultyDashboard() {
         <section className={styles.coursesSection}>
           <h2 className={styles.sectionTitle}>Active Courses</h2>
           {isLoading ? (
-            <p>Loading courses...</p>
+            <div className={styles.courseGrid}>
+              {[1,2,3].map(i => <div key={i} className={styles.skeletonCard} />)}
+            </div>
           ) : (
             <div className={styles.courseGrid}>
               {courseCards.map(course => (
