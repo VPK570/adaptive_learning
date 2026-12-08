@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect, useCallback, use } from 'react';
 import { useRouter } from 'next/navigation';
-import { FileText, Send, BookOpen, Sparkles, Copy, ThumbsUp, Zap, ChevronDown, ImageIcon, X, Square, RefreshCw, ExternalLink, MessageSquare, Plus, Trash2 } from 'lucide-react';
+import { FileText, Send, BookOpen, Sparkles, Copy, ThumbsUp, ThumbsDown, Zap, ChevronDown, ImageIcon, X, Square, RefreshCw, ExternalLink, MessageSquare, Plus, Trash2 } from 'lucide-react';
 import dynamic from 'next/dynamic';
 const ReactMarkdown = dynamic(() => import('react-markdown'), { ssr: false });
 import remarkGfm from 'remark-gfm';
@@ -29,10 +29,11 @@ const CHIP_SUGGESTIONS = ['Explain further', 'Give a concrete example', 'Quiz me
 
 function historyMessages(history: ChatMessage[]): ChatMessage[] {
   return (Array.isArray(history) ? history : []).map((h, i) => ({
-    id: i + 1,
+    id: h.id ?? i + 1,
     role: h.role,
     text: h.role === 'user' ? (() => { try { const p = JSON.parse(h.content || ''); return p.text || ''; } catch {} return h.content || ''; })() : (h.content || h.text || ''),
     images: h.role === 'user' ? (() => { try { const p = JSON.parse(h.content || ''); return p.images || []; } catch {} return []; })() : undefined,
+    helpful: h.helpful ?? null,
   }));
 }
 
@@ -105,8 +106,11 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
               </button>
             )}
             <button className={styles.msgActionBtn}><Copy size={14} /> Copy</button>
-            <button className={styles.msgActionBtn} onClick={() => onFeedback(msg.id, true)} disabled={feedbackLoading[msg.id]}>
+            <button className={`${styles.msgActionBtn} ${msg.helpful === true ? styles.msgActionActive : ''}`} onClick={() => onFeedback(msg.id, true)} disabled={feedbackLoading[msg.id]}>
               <ThumbsUp size={14} /> {feedbackLoading[msg.id] ? '...' : 'Helpful'}
+            </button>
+            <button className={`${styles.msgActionBtn} ${msg.helpful === false ? styles.msgActionActive : ''}`} onClick={() => onFeedback(msg.id, false)} disabled={feedbackLoading[msg.id]}>
+              <ThumbsDown size={14} /> {feedbackLoading[msg.id] ? '...' : 'Not helpful'}
             </button>
           </div>
         )}
@@ -299,8 +303,10 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
               : m
           ));
         },
-        onDone: () => {
-          setMessages(prev => prev.filter(m => m.id !== assistantId || m.text));
+        onDone: (messageId?: string) => {
+          setMessages(prev => prev
+            .filter(m => m.id !== assistantId || m.text)
+            .map(m => m.id === assistantId && messageId ? { ...m, id: messageId } : m));
           setStreaming(false);
           refreshSessions();
         },
@@ -320,15 +326,17 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   }, [showToast]);
 
   const handleFeedback = useCallback(async (msgId: string | number, helpful: boolean) => {
-    const lastUser = [...messages].reverse().find(m => m.role === 'user');
-    if (!lastUser || !course || feedbackLoading[msgId]) return;
+    if (feedbackLoading[msgId]) return;
     setFeedbackLoading(prev => ({ ...prev, [msgId]: true }));
     try {
-      await chatApi.feedback({ question: lastUser.text || '', course_code: code, helpful });
+      await chatApi.messageFeedback(msgId, helpful);
+      setMessages(prev => prev.map(m => m.id === msgId ? { ...m, helpful } : m));
       showToast('Feedback recorded', 'success');
-    } catch { /* silently fail */ }
+    } catch {
+      showToast('Failed to record feedback', 'error');
+    }
     setFeedbackLoading(prev => ({ ...prev, [msgId]: false }));
-  }, [messages, course, code, feedbackLoading, showToast]);
+  }, [feedbackLoading, showToast]);
 
   const handleRegenerate = useCallback(() => {
     if (streaming || !wsRef.current) return;

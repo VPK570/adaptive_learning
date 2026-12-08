@@ -370,7 +370,13 @@ Returns `{"status": "success"}`.
 
 Clear chat history for a session. Query params: `course_code`, `session_id`.
 
-Returns `{"status": "success"}`.
+Returns `{"status": "success"}`. History entries include `id`, `helpful` (null/true/false), and `topic`.
+
+**`POST /chat/message/{message_id}/feedback`**
+
+Record thumbs up/down for an assistant message. Body: `{"helpful": true}`. Only the owning user can rate their messages.
+
+Returns `{"status": "success", "helpful": true}`.
 
 ---
 
@@ -380,7 +386,7 @@ Returns `{"status": "success"}`.
 
 Get course analytics. Query param: `course_code` (default: `"BAECE102"`).
 
-Returns aggregated analytics (query counts, activity, etc.).
+Returns aggregated analytics (query counts, activity, etc.). Includes `feedback`: overall helpful percentage and `by_topic` breakdown of rated assistant answers.
 
 **`GET /analytics/unanswered`**
 

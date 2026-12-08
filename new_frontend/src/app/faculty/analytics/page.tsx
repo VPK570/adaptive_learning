@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import AppShell from '@/app/components/AppShell';
 import { api, downloadAuthenticatedFile } from '@/lib/api/client';
 import { coursesApi } from '@/lib/api/courses';
-import { BarChart3, AlertTriangle, Lightbulb, Sparkles, CheckCircle, Clock, Zap, BookOpen, Check, X } from 'lucide-react';
+import { BarChart3, AlertTriangle, Lightbulb, Sparkles, CheckCircle, Clock, Zap, BookOpen, Check, X, ThumbsUp } from 'lucide-react';
 import type { Analytics } from '@/lib/api/types';
 import { useSearchParams } from 'next/navigation';
 import { useToast } from '@/app/components/ToastContext';
@@ -114,6 +114,7 @@ export default function FacultyAnalyticsPage() {
   const topQuestions = analytics?.top_questions || [];
   const recentQuestions = analytics?.recent_questions || [];
   const topicCoverage = analytics?.topic_coverage || [];
+  const feedback = analytics?.feedback;
 
   const coveredTopics = topicCoverage.filter(t => t.status === 'covered');
   const missingTopics = topicCoverage.filter(t => t.status === 'missing');
@@ -311,6 +312,37 @@ export default function FacultyAnalyticsPage() {
               </div>
             )}
           </div>
+        </div>
+
+        <div className={styles.sectionCard}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', marginBottom: 'var(--space-6)' }}>
+            <ThumbsUp size={20} style={{ color: 'var(--color-secondary)' }} />
+            <h3 style={{ font: 'var(--text-headline-sm)', color: 'var(--color-on-surface)' }}>Answer Helpfulness</h3>
+            <span style={{ marginLeft: 'auto', font: 'var(--text-label-md)', color: 'var(--color-on-surface-variant)' }}>
+              {feedback?.total ? `${feedback.percent}% of ${feedback.total} rated` : 'No ratings yet'}
+            </span>
+          </div>
+          {feedback?.total ? (
+            <>
+              <div className={styles.coverageBar}>
+                <div className={styles.coverageFill} style={{ width: `${feedback.percent ?? 0}%` }} />
+              </div>
+              <div className={styles.coverageList}>
+                {feedback.by_topic.map(item => (
+                  <div key={item.topic} className={styles.coverageItem}>
+                    <span className={styles.coverageTopic}>{item.topic}</span>
+                    <span style={{ font: 'var(--text-label-md)', color: item.percent >= 70 ? 'var(--color-secondary)' : 'var(--color-error)', flexShrink: 0 }}>
+                      {item.percent}% helpful ({item.helpful}/{item.total})
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <p style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)', textAlign: 'center', padding: 'var(--space-10) 0' }}>
+              Student thumbs-up/down ratings will appear here by topic.
+            </p>
+          )}
         </div>
 
         {topicCoverage.length > 0 ? (

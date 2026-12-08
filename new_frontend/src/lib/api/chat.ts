@@ -35,6 +35,8 @@ export const chatApi = {
 
   feedback: (data: ChatFeedbackRequest) =>
     api.post<{ status: string; bloom_level?: number }>('/chat/feedback', data).then(r => r.data),
+  messageFeedback: (messageId: string | number, helpful: boolean) =>
+    api.post('/chat/message/' + encodeURIComponent(String(messageId)) + '/feedback', { helpful }).then(r => r.data),
 
   queryWebSocket: (
     params: {
@@ -47,7 +49,7 @@ export const chatApi = {
       onThinking: (text: string) => void;
       onContent: (text: string) => void;
       onMetadata: (meta: Record<string, unknown>) => void;
-      onDone: () => void;
+      onDone: (messageId?: string) => void;
       onCancel: () => void;
       onError: (err: Error) => void;
     },
@@ -90,7 +92,7 @@ export const chatApi = {
         } else if (msg.type === 'thinking') { callbacks.onThinking(msg.content); }
         else if (msg.type === 'content') { callbacks.onContent(msg.content); }
         else if (msg.type === 'metadata') { callbacks.onMetadata(msg); }
-        else if (msg.type === 'done') { callbacks.onDone(); }
+        else if (msg.type === 'done') { callbacks.onDone(msg.message_id); }
         else if (msg.type === 'error') { cleanup(); callbacks.onError(new Error(msg.content)); }
       } catch {}
     };

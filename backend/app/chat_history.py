@@ -20,18 +20,34 @@ async def get_course_history(course_code: str, session_id: str, user_id: str | N
             "session_id": r["session_id"],
             "role": r["message_role"],
             "content": r["content"],
+            "helpful": r.get("helpful"),
+            "topic": r.get("topic"),
             "timestamp": str(r.get("timestamp")) if r.get("timestamp") else None,
         }
         for r in rows
     ]
 
 
-async def add_message(course_code: str, session_id: str, role: str, content: str, user_id: str = ""):
+async def add_message(course_code: str, session_id: str, role: str, content: str, user_id: str = "", topic: str = "general") -> str | None:
     db = await get_db()
-    await db.query(
-        "CREATE chat_message CONTENT { course_code: $code, session_id: $sid, message_role: $role, content: $content, user_id: $uid }",
-        {"code": course_code, "sid": session_id, "role": role, "content": content, "uid": user_id},
+    result = await db.query(
+        "CREATE chat_message CONTENT { course_code: $code, session_id: $sid, message_role: $role, content: $content, user_id: $uid, topic: $topic } RETURN AFTER",
+        {"code": course_code, "sid": session_id, "role": role, "content": content, "uid": user_id, "topic": topic},
     )
+    if isinstance(result, list) and result:
+        return str(result[0].get("id"))
+    return None
+
+
+async def set_message_feedback(message_id: str, user_id: str, helpful: bool) -> bool:
+    db = await get_db()
+    raw_id = message_id.split(":", 1)[1] if ":" in message_id else message_id
+    result = await db.query(
+        "UPDATE type::record('chat_message', $id) MERGE { helpful: $helpful } "
+        "WHERE user_id = $uid AND message_role = 'assistant' RETURN AFTER",
+        {"id": raw_id, "uid": user_id, "helpful": helpful},
+    )
+    return bool(result)
 
 
 async def clear_course_history(course_code: str, session_id: str, user_id: str | None = None):

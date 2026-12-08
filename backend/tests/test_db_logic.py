@@ -400,3 +400,29 @@ async def test_list_course_sessions_groups_messages(surreal_db):
     assert by_id["sid-one"]["message_count"] == 2
     await clear_course_history(course_code, "sid-one", user_id=user)
     await clear_course_history(course_code, "sid-two", user_id=user)
+
+
+@pytest.mark.asyncio
+async def test_message_feedback_persists_and_stats(surreal_db):
+    from app.analytics import get_feedback_stats
+    from app.chat_history import add_message, clear_course_history, get_course_history, set_message_feedback
+
+    course_code = "FB101"
+    session_id = "feedback-session"
+    user = "student@test.com"
+    await add_message(course_code, session_id, "user", "Explain counters", user_id=user, topic="Counters")
+    assistant_id = await add_message(course_code, session_id, "assistant", "A counter counts.", user_id=user, topic="Counters")
+    assert assistant_id and assistant_id.startswith("chat_message:")
+
+    assert await set_message_feedback(assistant_id, user, False) is True
+    assert await set_message_feedback(assistant_id, "other@test.com", True) is False
+
+    history = await get_course_history(course_code, session_id, user_id=user)
+    assert history[-1]["helpful"] is False
+    assert history[-1]["topic"] == "Counters"
+
+    stats = await get_feedback_stats(course_code)
+    assert stats["total"] == 1
+    assert stats["helpful"] == 0
+    assert stats["by_topic"][0]["topic"] == "Counters"
+    await clear_course_history(course_code, session_id, user_id=user)
