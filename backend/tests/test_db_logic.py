@@ -379,3 +379,24 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
     )
     assert states, "expected at least one knowledge_state row"
     assert states[0]["total_attempts"] == 3, f"expected total_attempts == 3, got {states[0]['total_attempts']}"
+
+
+@pytest.mark.asyncio
+async def test_list_course_sessions_groups_messages(surreal_db):
+    from app.chat_history import add_message, clear_course_history, list_course_sessions
+
+    course_code = "SESS101"
+    user = "student@test.com"
+    await add_message(course_code, "sid-one", "user", '{"text":"Explain flip-flops","images":[]}', user_id=user)
+    await add_message(course_code, "sid-one", "assistant", "A flip-flop stores one bit.", user_id=user)
+    await add_message(course_code, "sid-two", "user", "What is a latch?", user_id=user)
+    await add_message(course_code, "sid-other", "user", "Not mine", user_id="other@test.com")
+
+    sessions = await list_course_sessions(course_code, user)
+
+    by_id = {s["session_id"]: s for s in sessions}
+    assert set(by_id) == {"sid-one", "sid-two"}
+    assert by_id["sid-one"]["title"] == "Explain flip-flops"
+    assert by_id["sid-one"]["message_count"] == 2
+    await clear_course_history(course_code, "sid-one", user_id=user)
+    await clear_course_history(course_code, "sid-two", user_id=user)

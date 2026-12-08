@@ -1,6 +1,6 @@
 import { api } from './client';
 import { useAuthStore } from '@/lib/store/authStore';
-import type { ChatMessage, QueryRequest, ChatFeedbackRequest } from './types';
+import type { ChatMessage, ChatSession, QueryRequest, ChatFeedbackRequest } from './types';
 
 function parseUserMessage(msg: ChatMessage): { text: string; images: string[] } {
   if (msg.role !== 'user' || !msg.content) return { text: msg.text || msg.content || '', images: [] };
@@ -12,6 +12,13 @@ function parseUserMessage(msg: ChatMessage): { text: string; images: string[] } 
 }
 
 export const chatApi = {
+  listSessions: (courseCode: string) =>
+    api.get<ChatSession[]>('/chat-sessions', { params: { course_code: courseCode } }).then(r => r.data),
+  createSession: (courseCode: string) =>
+    api.post<{ session_id: string; course_code: string }>('/chat-sessions', null, { params: { course_code: courseCode } }).then(r => r.data),
+  deleteSession: (courseCode: string, sessionId: string) =>
+    api.delete('/chat-sessions/' + sessionId, { params: { course_code: courseCode } }).then(r => r.data),
+
   uploadImage: (file: File, sessionId: string) => {
     const formData = new FormData();
     formData.append('file', file);
