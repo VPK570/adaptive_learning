@@ -1,6 +1,6 @@
-from typing import List
+from typing import List, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.validation import (
     MAX_COURSE_CODE_LENGTH,
@@ -43,13 +43,39 @@ class ChunkItem(BaseModel):
     score: float
 
 
+class PaperSectionSpec(BaseModel):
+    name: str = Field(..., max_length=MAX_TOPIC_LENGTH)
+    question_type: Literal["mcq", "short_answer", "long_answer"]
+    count: int = Field(..., ge=1, le=50)
+    marks_per_question: int = Field(..., ge=1, le=50)
+
+
 class PaperRequest(BaseModel):
     course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
-    total_marks: int = Field(100, ge=1, le=500)
+    total_marks: int = Field(0, ge=0, le=500)
+    duration_mins: int = Field(180, ge=10, le=360)
     difficulty: str = Field("Medium", max_length=20)
     topics: List[str] = []
+    topic_distribution: dict[str, int] = Field(default_factory=dict)
+    difficulty_distribution: dict[str, int] = Field(default_factory=dict)
+    sections: list[PaperSectionSpec] = Field(..., min_length=1, max_length=10)
     top_k: int = Field(10, ge=1, le=50)
     bloom_levels: list[int] | None = Field(None, min_length=1, max_length=6)
+
+    @model_validator(mode="after")
+    def _check_marks(self):
+        computed = sum(s.count * s.marks_per_question for s in self.sections)
+        if computed > 500:
+            raise ValueError("Section marks exceed the 500 mark limit")
+        if self.total_marks not in (0, computed):
+            raise ValueError(f"total_marks ({self.total_marks}) does not match sections ({computed})")
+        self.total_marks = computed
+        return self
+
+
+class PaperExportRequest(BaseModel):
+    format: Literal["pdf", "latex"]
+    paper: dict
 
 
 class CourseCreate(BaseModel):

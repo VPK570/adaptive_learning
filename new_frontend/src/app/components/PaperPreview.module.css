@@ -27,6 +27,30 @@
   gap: var(--space-4);
 }
 
+.secondaryBtn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-on-surface-variant);
+  font: var(--text-label-md);
+  text-transform: uppercase;
+  padding: 8px 16px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-DEFAULT);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.secondaryBtn:hover {
+  background-color: var(--color-surface-container);
+  color: var(--color-on-background);
+}
+
+.secondaryBtn:disabled,
+.primaryBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .primaryBtn {
   display: flex;
   align-items: center;
@@ -78,10 +102,74 @@
   font-weight: 400;
 }
 
+.paperMeta {
+  font: var(--text-body-md);
+  color: var(--color-on-surface-variant);
+  text-align: center;
+  margin-bottom: var(--space-8);
+}
+
+.sectionBlock {
+  margin-bottom: var(--space-8);
+}
+
+.sectionHeading {
+  font: var(--text-headline-md);
+  color: var(--color-on-background);
+  margin-bottom: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-outline-variant);
+}
+
+.sectionInstructions {
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+  margin-bottom: var(--space-4);
+}
+
 .questionList {
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
+  gap: var(--space-6);
+  margin-top: var(--space-4);
+}
+
+.qMarks {
+  font: var(--text-label-sm);
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
+}
+
+.options {
+  padding-left: 56px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font: var(--text-body-md);
+  color: var(--color-on-background);
+}
+
+.answerKey {
+  margin-top: var(--space-10);
+  padding-top: var(--space-8);
+  border-top: 2px solid var(--color-outline-variant);
+}
+
+.answerSection {
+  margin-bottom: var(--space-6);
+}
+
+.answerSectionTitle {
+  font: var(--text-headline-sm);
+  color: var(--color-on-surface-variant);
+  margin-bottom: var(--space-2);
+}
+
+.answerItem {
+  font: var(--text-body-md);
+  color: var(--color-on-background);
+  margin-bottom: var(--space-2);
+  line-height: 1.5;
 }
 
 .questionBlock {
@@ -128,7 +216,7 @@
   .paperContainer { background: white; border: none; }
   .documentWrapper { padding: 0; background: white; }
   .document { background: white; color: black; box-shadow: none; min-height: auto; }
-  .paperTitle, .paperSubtitle, .qText, .qNumber { color: black; }
-  .qText { color: black; }
+  .actionBar, .secondaryBtn { display: none; }
+  .paperTitle, .paperSubtitle, .paperMeta, .qText, .qNumber, .sectionHeading, .options, .answerItem { color: black; }
   @page { margin: 20mm; }
 }

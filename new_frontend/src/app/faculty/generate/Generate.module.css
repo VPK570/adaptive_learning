@@ -84,10 +84,41 @@
 }
 
 .sectionConfig {
-  padding-left: 0;
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.sectionControl {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: var(--text-label-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.sectionSelect,
+.sectionInput {
+  padding: 8px 10px;
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-DEFAULT);
+  background-color: var(--color-surface);
+  color: var(--color-on-surface);
+  font: var(--text-body-sm);
+}
+
+.sectionSelect {
+  min-width: 140px;
+}
+
+.sectionInput {
+  width: 84px;
 }
 
 .sectionMeta {
+  margin-left: auto;
+  padding-bottom: 8px;
   font: var(--text-mono-md);
   color: var(--color-on-surface-variant);
 }

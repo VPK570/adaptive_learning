@@ -251,14 +251,27 @@ Request body:
 ```json
 {
   "course_code": "BAECE102",
-  "total_marks": 100,
-  "difficulty": "Medium",
-  "topics": [],
+  "duration_mins": 180,
+  "difficulty": "Mixed",
+  "topics": ["Counters"],
+  "topic_distribution": {"Counters": 100},
+  "difficulty_distribution": {"easy": 30, "medium": 50, "hard": 20},
+  "sections": [
+    {"name": "Section A", "question_type": "mcq", "count": 10, "marks_per_question": 2},
+    {"name": "Section B", "question_type": "short_answer", "count": 6, "marks_per_question": 5},
+    {"name": "Section C", "question_type": "long_answer", "count": 5, "marks_per_question": 10}
+  ],
   "top_k": 10
 }
 ```
 
-Response: Generated paper object with sections and questions.
+`total_marks` is derived from the sections. The generated paper is validated against the blueprint (section types, question counts, marks, answer keys) before returning.
+
+Response: `{course_code, total_marks, duration_mins, sections: [{name, question_type, questions: [{question, options?, answer, marks, taxonomy, difficulty}]}]}`.
+
+**`POST /export-paper`**
+
+Export a generated paper. Body: `{"format": "pdf" | "latex", "paper": {...}}`. Returns the PDF or `.tex` file as an attachment.
 
 ---
 

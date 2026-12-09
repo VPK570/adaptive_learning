@@ -238,11 +238,22 @@ export interface Analytics {
 }
 
 // Paper
+export interface PaperSectionSpec {
+  name: string;
+  question_type: 'mcq' | 'short_answer' | 'long_answer';
+  count: number;
+  marks_per_question: number;
+}
+
 export interface PaperRequest {
   course_code: string;
   total_marks?: number;
+  duration_mins?: number;
   difficulty?: string;
   topics?: string[];
+  topic_distribution?: Record<string, number>;
+  difficulty_distribution?: Record<string, number>;
+  sections: PaperSectionSpec[];
   top_k?: number;
   bloom_levels?: number[];
 }
@@ -266,4 +277,6 @@ export interface PaperQuestion {
   text: string;
   marks: number;
   bloom: string[];
+  options?: string[];
+  answer?: string;
 }

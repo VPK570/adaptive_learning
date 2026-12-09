@@ -33,6 +33,7 @@ const nextConfig = {
     { source: '/pdfs/:path*', destination: `${BACKEND}/pdfs/:path*` },
     { source: '/health', destination: `${BACKEND}/health` },
     { source: '/generate-paper', destination: `${BACKEND}/generate-paper` },
+    { source: '/export-paper', destination: `${BACKEND}/export-paper` },
     { source: '/questions', destination: `${BACKEND}/questions` },
     { source: '/stats', destination: `${BACKEND}/stats` },
   ],
