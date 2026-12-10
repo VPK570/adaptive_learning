@@ -74,6 +74,110 @@
   color: var(--color-secondary);
 }
 
+.sessionsBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sessionsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.newChatBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--color-primary);
+  background: transparent;
+  border: 1px solid var(--color-outline-variant);
+  cursor: pointer;
+}
+
+.newChatBtn:hover:not(:disabled) {
+  background-color: var(--color-surface-container);
+}
+
+.newChatBtn:disabled,
+.sessionOpen:disabled,
+.sessionDelete:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sessionEmpty {
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.sessionItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+}
+
+.sessionItem:hover {
+  background-color: var(--color-surface-container);
+}
+
+.sessionActive {
+  background-color: color-mix(in srgb, var(--color-primary) 5%, transparent);
+  border-color: var(--color-outline-variant);
+}
+
+.sessionOpen {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2) var(--space-3);
+  text-align: left;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: inherit;
+}
+
+.sessionTitle {
+  font: var(--text-body-md);
+  color: var(--color-on-background);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sessionMeta {
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.sessionDelete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-on-surface-variant);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.sessionDelete:hover:not(:disabled) {
+  color: var(--color-error);
+  background-color: var(--color-surface-container-high);
+}
+
 .materialsList {
   display: flex;
   flex-direction: column;
