@@ -16,7 +16,7 @@ pydantic[email]
 slowapi
 nltk
 celery[redis]
-redis>=5.0
+redis>=8.2.0
 pytesseract
 pdf2image
 # py-fsrs — spaced repetition scheduler (requires Python <3.14 for now)
