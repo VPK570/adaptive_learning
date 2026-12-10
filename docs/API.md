@@ -218,13 +218,12 @@ Response: JSON array:
 
 **`POST /flashcards/saved/{set_id}/record`**
 
-Record a flashcard study session (known/total counts).
-
-Request body:
+Record a flashcard study session. `results` is optional; when provided, each card outcome updates the student's knowledge state at that card's Bloom level.
 ```json
 {
   "known_count": 4,
-  "total": 5
+  "total": 5,
+  "results": [true, true, false, true, true]
 }
 ```
 

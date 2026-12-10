@@ -134,6 +134,7 @@ export interface SavedFlashcardSet {
 export interface RecordFlashcardRequest {
   known_count: number;
   total: number;
+  results?: boolean[];
 }
 
 export interface RecordFlashcardResponse {
