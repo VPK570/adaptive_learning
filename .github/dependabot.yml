@@ -18,6 +18,10 @@ updates:
       frontend-minor:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # eslint-config-next 16 is incompatible with ESLint 10 (removed context.getFilename)
+      - dependency-name: "eslint"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
   - package-ecosystem: docker
@@ -30,11 +34,19 @@ updates:
     directory: /backend
     schedule:
       interval: weekly
+    ignore:
+      # Keep in sync with the CI python-version (3.11); bump both together
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: docker
     directory: /new_frontend
     schedule:
       interval: weekly
+    ignore:
+      # Stay on Node LTS lines (22); major bumps need a CI matrix change
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
