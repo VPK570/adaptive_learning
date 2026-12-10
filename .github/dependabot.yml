@@ -22,6 +22,9 @@ updates:
       # eslint-config-next 16 is incompatible with ESLint 10 (removed context.getFilename)
       - dependency-name: "eslint"
         update-types: ["version-update:semver-major"]
+      # typescript-eslint (bundled with eslint-config-next) does not support TS 7 yet
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
 
   - package-ecosystem: docker
