@@ -300,7 +300,7 @@
 .user {
   align-self: flex-end;
   background-color: var(--color-primary-container);
-  color: var(--color-on-background);
+  color: var(--color-on-primary-container);
 }
 
 .assistant {
@@ -732,7 +732,7 @@ button.sourceChip {
 }
 
 .sendActive:hover {
-  background-color: var(--color-primary-fixed);
+  background-color: var(--color-primary-hover);
 }
 
 .stopActive {
@@ -840,7 +840,7 @@ button.sourceChip {
   white-space: nowrap;
 }
 .selectAllLabel {
-  font: var(--text-label-sm);
+  font: var(--text-label-md);
   color: var(--color-on-surface-variant);
 }
 .sourceLink {
@@ -871,6 +871,7 @@ button.sourceChip {
   .layout {
     grid-template-columns: 1fr;
     height: auto;
+    margin: 0;
   }
 
   .materialsPanel {

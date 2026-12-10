@@ -222,7 +222,7 @@ export default function FlashcardsPage() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)' }}>
                   <div className={styles.formRow}>
                     <label>Select Course</label>
-                    <select className={styles.selectField} value={selectedCourse} onChange={e => setSelectedCourse(e.target.value)}>
+                    <select value={selectedCourse} onChange={e => setSelectedCourse(e.target.value)}>
                       {courses.map(c => (
                         <option key={c.course_code} value={c.course_code}>{c.course_code}: {c.course_name}</option>
                       ))}
@@ -230,7 +230,7 @@ export default function FlashcardsPage() {
                   </div>
                   <div className={styles.formRow}>
                     <label>Topic Focus</label>
-                    <input list="fc-topics" className={styles.selectField}
+                    <input list="fc-topics" className={styles.inputField}
                       value={topic}
                       onChange={e => handleTopicChange(e.target.value)}
                       placeholder="Type a topic or select from suggestions..."
@@ -251,7 +251,7 @@ export default function FlashcardsPage() {
                   </div>
                   <div className={styles.formRow}>
                     <label>Cognitive Level</label>
-                    <select className={styles.selectField} value={selectedBloomLevel} onChange={e => setSelectedBloomLevel(e.target.value)}>
+                    <select value={selectedBloomLevel} onChange={e => setSelectedBloomLevel(e.target.value)}>
                       <option value="1">Bloom&apos;s: Remember</option>
                       <option value="2">Bloom&apos;s: Understand</option>
                       <option value="3">Bloom&apos;s: Apply</option>
@@ -264,7 +264,7 @@ export default function FlashcardsPage() {
                 <button className={styles.genBtn} onClick={handleGenerate} disabled={loading}>
                   {loading ? 'Generating...' : 'Generate Smart Deck'}
                 </button>
-                {error && <p style={{ color: 'var(--color-error)', fontSize: 13, margin: 0 }}>{error}</p>}
+                {error && <p className={styles.errorText}>{error}</p>}
               </div>
               <div className={styles.historyPanel}>
                 <h3>Recent Study Sets</h3>
@@ -272,9 +272,9 @@ export default function FlashcardsPage() {
                   {savedSets.map(set => (
                     <div key={set.id} className={styles.historyCard}>
                       <span className={styles.historyCardCode}>{set.course_code}</span>
-                      <p style={{ font: 'var(--text-headline-sm)', fontSize: 14, margin: '4px 0' }}>{set.topic}</p>
+                      <p className={styles.historyTopic}>{set.topic}</p>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontSize: 11, color: 'var(--color-on-surface-variant)' }}>
+                        <span className={styles.historyCode}>
                           {set.times_studied ? `Studied ×${set.times_studied}` : 'Not studied yet'}
                           {set.best_recall != null ? ` · Best ${set.best_recall}%` : ''}
                         </span>
@@ -282,10 +282,10 @@ export default function FlashcardsPage() {
                           Study
                         </button>
                       </div>
-                      <p style={{ fontSize: 12, color: 'var(--color-on-surface-variant)', margin: '8px 0 0' }}>{new Date(set.created_at).toLocaleDateString()}</p>
+                      <p className={styles.historyDate}>{new Date(set.created_at).toLocaleDateString()}</p>
                     </div>
                   ))}
-                  {!savedSets.length && <p style={{ fontSize: 13, color: 'var(--color-on-surface-variant)' }}>No saved sets yet.</p>}
+                  {!savedSets.length && <p className={styles.emptyHint}>No saved sets yet.</p>}
                 </div>
               </div>
             </div>
@@ -299,7 +299,7 @@ export default function FlashcardsPage() {
                 Exit Session
               </button>
               <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                <span style={{ font: 'var(--text-mono-md)', fontSize: 13, color: 'var(--color-on-surface-variant)' }}>Card {currentIdx + 1} of {cards.length}</span>
+                <span className={styles.cardCounter}>Card {currentIdx + 1} of {cards.length}</span>
                 <div className={styles.progressBar}>
                   <div className={styles.progressFill} style={{ width: `${progress}%` }} />
                 </div>
@@ -311,7 +311,7 @@ export default function FlashcardsPage() {
                 <div className={styles.cardFront}>
                   <span className={styles.cardLabel}>Question</span>
                   <div className={styles.cardContent}>{cards[currentIdx].question}</div>
-                  <p style={{ marginTop: 32, color: 'var(--color-on-surface-variant)', opacity: 0.4, fontSize: 13, fontStyle: 'italic' }}>Click to reveal answer</p>
+                  <p className={styles.revealHint}>Click to reveal answer</p>
                 </div>
                 <div className={styles.cardBack}>
                   <span className={styles.cardLabel} style={{ color: 'var(--color-secondary)' }}>Answer</span>

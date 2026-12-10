@@ -36,11 +36,12 @@ function historyMessages(history: ChatMessage[]): ChatMessage[] {
   }));
 }
 
-const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFeedback, onOpenSource, isStreaming, onRegenerate, onChip }: {
+const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFeedback, onOpenSource, onCopy, isStreaming, onRegenerate, onChip }: {
   msg: ChatMessage;
   feedbackLoading: Record<string | number, boolean>;
   onFeedback: (msgId: string | number, helpful: boolean) => void;
   onOpenSource: (path: string, page?: number) => void;
+  onCopy: (text: string) => void;
   isStreaming?: boolean;
   onRegenerate?: () => void;
   onChip?: (text: string) => void;
@@ -104,7 +105,7 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
                 <RefreshCw size={14} /> Regenerate
               </button>
             )}
-            <button className={styles.msgActionBtn}><Copy size={14} /> Copy</button>
+            <button className={styles.msgActionBtn} onClick={() => onCopy(msg.text)}><Copy size={14} /> Copy</button>
             <button className={styles.msgActionBtn} onClick={() => onFeedback(msg.id, true)} disabled={feedbackLoading[msg.id]}>
               <ThumbsUp size={14} /> {feedbackLoading[msg.id] ? '...' : 'Helpful'}
             </button>
@@ -317,6 +318,12 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
 
   const handleOpenSource = useCallback((path: string, page?: number) => {
     openAuthenticatedFile(path, page).catch(() => showToast('Failed to open PDF', 'error'));
+  }, [showToast]);
+
+  const handleCopy = useCallback((text: string) => {
+    navigator.clipboard.writeText(text)
+      .then(() => showToast('Copied to clipboard', 'success'))
+      .catch(() => showToast('Failed to copy', 'error'));
   }, [showToast]);
 
   const handleFeedback = useCallback(async (msgId: string | number, helpful: boolean) => {
@@ -538,7 +545,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
             ) : (
               messages.map((msg, idx) => (
                 <ChatMessage key={msg.id} msg={msg} feedbackLoading={feedbackLoading} onFeedback={handleFeedback}
-                  onOpenSource={handleOpenSource}
+                  onOpenSource={handleOpenSource} onCopy={handleCopy}
                   isStreaming={streaming && idx === messages.length - 1 && msg.role === 'assistant'}
                   onRegenerate={idx === messages.length - 1 && msg.role === 'assistant' && !streaming ? handleRegenerate : undefined}
                   onChip={idx === messages.length - 1 && msg.role === 'assistant' && !streaming ? handleChip : undefined} />

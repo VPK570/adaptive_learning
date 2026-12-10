@@ -7,6 +7,7 @@ import DataTable from '@/app/components/DataTable';
 import Badge from '@/app/components/Badge';
 import AvatarOrInitials from '@/app/components/AvatarOrInitials';
 import Modal from '@/app/components/Modal';
+import FormField from '@/app/components/FormField';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { adminApi, type AdminUser } from '@/lib/api/admin';
 import { useAuthStore } from '@/lib/store/authStore';
@@ -96,16 +97,7 @@ export default function AdminDashboard() {
           type="button"
           onClick={() => toggleStatusMutation.mutate(row)}
           disabled={row.email === _user?.email}
-          style={{
-            padding: '4px 10px',
-            borderRadius: 'var(--radius-sm)',
-            border: '1px solid var(--color-outline-variant)',
-            background: 'transparent',
-            color: 'var(--color-on-surface)',
-            cursor: row.email === _user?.email ? 'not-allowed' : 'pointer',
-            fontSize: '0.8rem',
-            opacity: row.email === _user?.email ? 0.5 : 1,
-          }}
+          className={styles.actionBtn}
         >
           {row.status === 'active' ? 'Disable' : 'Enable'}
         </button>
@@ -157,8 +149,8 @@ export default function AdminDashboard() {
           <>
             <section className={styles.statsRow}>
               {loading ? (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 'var(--space-4)' }}>
-                  {[1,2,3,4].map(i => <div key={i} style={{ height: 100, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container)', animation: 'pulse 1.5s infinite' }} />)}
+                <div className={styles.skeletonGrid}>
+                  {[1,2,3,4].map(i => <div key={i} className={styles.skeletonTile} />)}
                 </div>
               ) : (
                 statTiles.map((s, i) => (
@@ -188,15 +180,7 @@ export default function AdminDashboard() {
               <button
                 type="button"
                 onClick={() => setShowCreateModal(true)}
-                style={{
-                  padding: '8px 16px',
-                  borderRadius: 'var(--radius-md)',
-                  border: 'none',
-                  background: 'var(--color-primary)',
-                  color: 'var(--color-on-primary)',
-                  cursor: 'pointer',
-                  fontWeight: 500,
-                }}
+                className={styles.btnPrimary}
               >
                 + Provision User
               </button>
@@ -216,59 +200,48 @@ export default function AdminDashboard() {
             setCreateError('');
             createMutation.mutate();
           }}
-          style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}
+          className={styles.formStack}
         >
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span>Email</span>
-            <input
-              type="email"
-              required
-              value={newEmail}
-              onChange={(e) => setNewEmail(e.target.value)}
-              placeholder="user@university.edu"
-              style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-outline-variant)' }}
-            />
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span>Name (optional)</span>
-            <input
-              type="text"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="Full Name"
-              style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-outline-variant)' }}
-            />
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span>Role</span>
+          <FormField
+            type="email"
+            required
+            label="Email"
+            value={newEmail}
+            onChange={(e) => setNewEmail(e.target.value)}
+            placeholder="user@university.edu"
+          />
+          <FormField
+            label="Name (optional)"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="Full Name"
+          />
+          <div className={styles.field}>
+            <label className={styles.label} htmlFor="new-role">Role</label>
             <select
+              id="new-role"
               value={newRole}
               onChange={(e) => setNewRole(e.target.value as 'student' | 'faculty' | 'admin')}
-              style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-outline-variant)' }}
             >
               <option value="student">Student</option>
               <option value="faculty">Faculty</option>
               <option value="admin">Admin</option>
             </select>
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span>Initial Password (min 8 chars)</span>
-            <input
-              type="password"
-              required
-              minLength={8}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="••••••••"
-              style={{ padding: '8px 12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-outline-variant)' }}
-            />
-          </label>
-          {createError && <div style={{ color: 'var(--color-error)', fontSize: '0.85rem' }}>{createError}</div>}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--space-2)', marginTop: 'var(--space-2)' }}>
-            <button type="button" onClick={() => setShowCreateModal(false)} style={{ padding: '8px 14px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-outline-variant)', background: 'transparent', cursor: 'pointer' }}>
+          </div>
+          <FormField
+            type="password"
+            required
+            label="Initial Password (min 8 chars)"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            placeholder="••••••••"
+          />
+          {createError && <div className={styles.formError}>{createError}</div>}
+          <div className={styles.modalActions}>
+            <button type="button" onClick={() => setShowCreateModal(false)} className={styles.btnSecondary}>
               Cancel
             </button>
-            <button type="submit" disabled={createMutation.isPending} style={{ padding: '8px 16px', borderRadius: 'var(--radius-sm)', border: 'none', background: 'var(--color-primary)', color: 'var(--color-on-primary)', cursor: 'pointer' }}>
+            <button type="submit" disabled={createMutation.isPending} className={styles.btnPrimary}>
               {createMutation.isPending ? 'Creating...' : 'Create User'}
             </button>
           </div>

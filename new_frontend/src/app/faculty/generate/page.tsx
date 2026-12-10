@@ -2,7 +2,7 @@
 
 import React, { useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { Wand2, Plus, Settings, FileText, Loader } from 'lucide-react';
+import { Wand2, Settings, FileText, Loader } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import FormField from '@/app/components/FormField';
 import CheckboxCard from '@/app/components/CheckboxCard';
@@ -158,7 +158,7 @@ export default function QuestionPaperGenerator() {
             <section className={styles.formSection}>
               <div className={styles.sectionHeader}>
                 <h2 className={styles.sectionTitle}><FileText size={18} /> Sections</h2>
-                <button className={styles.addBtn}><Plus size={16} /> Add Section</button>
+
               </div>
               <div className={styles.sectionsList}>
                 {sections.map(section => (

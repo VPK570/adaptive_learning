@@ -46,28 +46,6 @@
   font: var(--text-body-md);
 }
 
-.actionCell {
-  text-align: right;
-  width: 48px;
-}
-
-.actionBtn {
-  color: var(--color-outline);
-  opacity: 0;
-  transition: opacity var(--transition-fast), color var(--transition-fast);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.tr:hover .actionBtn {
-  opacity: 1;
-}
-
-.actionBtn:hover {
-  color: var(--color-on-surface);
-}
-
 .footer {
   padding: var(--space-4);
   display: flex;
@@ -83,5 +61,5 @@
 }
 
 .viewAllBtn:hover {
-  color: var(--color-primary-fixed);
+  color: var(--color-primary-hover);
 }

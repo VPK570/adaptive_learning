@@ -77,13 +77,13 @@ export default function LearningProgress() {
           <div className={styles.topicsColumn}>
             <h2 className={styles.sectionTitle}>Weak Topics</h2>
             {loading ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-                {[1,2,3].map(i => <div key={i} style={{ height: 48, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container)', animation: 'pulse 1.5s infinite' }} />)}
+              <div className={styles.skeletonList}>
+                {[1,2,3].map(i => <div key={i} className={styles.skeletonRow} />)}
               </div>
             ) : (
               <div className={styles.topicsList}>
                 {weakTopics.length === 0 ? (
-                  <p>No weak topics identified yet. Ask questions in your courses.</p>
+                  <p className={styles.emptyText}>No weak topics identified yet. Ask questions in your courses.</p>
                 ) : (
                   weakTopics.map((topic, i) => (
                     <div key={i} className={styles.topicItem}>
@@ -94,25 +94,18 @@ export default function LearningProgress() {
               </div>
             )}
           </div>
-
-          <div className={styles.heatmapColumn}>
-            <h2 className={styles.sectionTitle}>Study Activity</h2>
-            <div className={styles.heatmapCard}>
-              <p>Study activity tracking coming soon.</p>
-            </div>
-          </div>
         </section>
 
         <section className={styles.revisionSection}>
           <h2 className={styles.sectionTitle}>Recommended for Revision</h2>
           {loading ? (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 'var(--space-3)' }}>
-              {[1,2,3].map(i => <div key={i} style={{ height: 80, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container)', animation: 'pulse 1.5s infinite' }} />)}
+            <div className={styles.skeletonCards}>
+              {[1,2,3].map(i => <div key={i} className={styles.skeletonCard} />)}
             </div>
           ) : (
             <div className={styles.revisionGrid}>
               {revisionItems.length === 0 ? (
-                <p>No revision suggestions yet.</p>
+                <p className={styles.emptyText}>No revision suggestions yet.</p>
               ) : (
                 revisionItems.map((item, i) => (
                   <div key={i} className={styles.revisionCard}>

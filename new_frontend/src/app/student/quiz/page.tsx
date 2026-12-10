@@ -378,10 +378,7 @@ export default function QuizPage() {
               <div className={styles.questionCard}>
                 <div className={styles.questionTags}>
                   <span style={{ background: 'color-mix(in srgb, var(--color-primary) 10%, transparent)', color: 'var(--color-primary)' }}>
-                    BLOOM: ANALYZE
-                  </span>
-                  <span style={{ background: 'color-mix(in srgb, var(--color-secondary) 10%, transparent)', color: 'var(--color-secondary)' }}>
-                    DIFFICULTY: MEDIUM
+                    BLOOM: {(BLOOM_LEVELS.find(b => b.level === q.bloom_level)?.label || 'UNSPECIFIED').toUpperCase()}
                   </span>
                 </div>
                 <h4 style={{ font: 'var(--text-headline-md)', marginBottom: 'var(--space-8)', lineHeight: 1.6 }}>{q.question}</h4>

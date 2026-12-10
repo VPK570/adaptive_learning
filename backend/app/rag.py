@@ -23,6 +23,37 @@ def rerank_order(docs: list[dict[str, Any]], results: list[dict[str, Any]], k: i
     return [doc for _, doc in ranked[:k]]
 
 
+def rrf_fuse(rankings: list[list[dict[str, Any]]], rrf_k: int = 60) -> list[dict[str, Any]]:
+    scores: dict[str, float] = {}
+    docs: dict[str, dict[str, Any]] = {}
+    for ranking in rankings:
+        for rank, doc in enumerate(ranking):
+            doc_id = str(doc.get("id") or doc.get("chunk_id") or "")
+            if not doc_id:
+                continue
+            docs.setdefault(doc_id, doc)
+            scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (rrf_k + rank + 1)
+    return [docs[doc_id] for doc_id in sorted(scores, key=scores.get, reverse=True)]
+
+
+def diversify_by_source(docs: list[dict[str, Any]], k: int, max_per_source: int = 2) -> list[dict[str, Any]]:
+    selected: list[dict[str, Any]] = []
+    overflow: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+    for doc in docs:
+        source = doc.get("source_title") or ""
+        if counts.get(source, 0) < max_per_source:
+            selected.append(doc)
+            counts[source] = counts.get(source, 0) + 1
+        else:
+            overflow.append(doc)
+    for doc in overflow:
+        if len(selected) >= k:
+            break
+        selected.append(doc)
+    return selected[:k]
+
+
 def calculate_file_hash(filepath: str) -> str:
     sha256_hash = hashlib.sha256()
     with open(filepath, "rb") as f:
@@ -438,6 +469,28 @@ class RAGPipeline:
             for hit in vector_hits:
                 hit["distance"] = 1.0 - hit.get("similarity", 0.0)
 
+            # B. BM25 Search (Text)
+            bm25_query = """
+                SELECT *, search::score(1) AS bm25_score
+                FROM text_chunk
+                WHERE course_code = $course AND text @1@ $qtext
+            """
+            b_params = {"course": course_code, "qtext": query}
+            if topic:
+                bm25_query += " AND topic = $topic"
+                b_params["topic"] = topic
+            if source_titles:
+                bm25_query += " AND source_title IN $sources"
+                b_params["sources"] = source_titles
+            if topics:
+                bm25_query += " AND topic IN $topics_list"
+                b_params["topics_list"] = topics
+            bm25_query += f" ORDER BY bm25_score DESC LIMIT {fetch_k}"
+
+            bm25_hits = await db.query(bm25_query, b_params)
+            if not isinstance(bm25_hits, list):
+                bm25_hits = []
+
             # C. Vector Search (Curriculum)
             curr_hits = []
             if content_type is None:
@@ -467,37 +520,20 @@ class RAGPipeline:
                     hit["source_type"] = "curriculum"
 
             # D. Reciprocal Rank Fusion (RRF)
-            rrf_k = self.rrf_k
-            scores = {}
-            doc_map = {}
-
-            for rank, doc in enumerate(vector_hits):
-                doc_id = str(doc["id"])
-                doc_map[doc_id] = doc
-                scores[doc_id] = scores.get(doc_id, 0) + 1.0 / (rrf_k + rank + 1)
-
-            for rank, doc in enumerate(curr_hits):
-                doc_id = str(doc["id"])
-                if doc_id not in doc_map:
-                    doc_map[doc_id] = doc
-                scores[doc_id] = scores.get(doc_id, 0) + 1.0 / (rrf_k + rank + 1)
-
-            sorted_ids = sorted(scores.keys(), key=lambda x: scores[x], reverse=True)
-            text_results = [doc_map[doc_id] for doc_id in sorted_ids[:fetch_k]]
+            text_results = rrf_fuse([vector_hits, bm25_hits, curr_hits], self.rrf_k)[:fetch_k]
             for doc in text_results:
                 doc["chunk_id"] = str(doc["id"])
 
             if settings.RERANK_ENABLED and len(text_results) > 1:
                 try:
                     documents = [(doc.get("text") or "")[:6000] for doc in text_results]
-                    results = await client.rerank(query, documents, top_n=k)
+                    results = await client.rerank(query, documents, top_n=fetch_k)
                     if results:
-                        text_results = rerank_order(text_results, results, k)
-                    else:
-                        text_results = text_results[:k]
+                        text_results = rerank_order(text_results, results, fetch_k)
                 except Exception as e:
                     logger.warning("Rerank failed (%s) — keeping RRF order", e)
-                    text_results = text_results[:k]
+
+            text_results = diversify_by_source(text_results, k)
 
         return text_results
 

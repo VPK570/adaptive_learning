@@ -3,12 +3,13 @@
 }
 
 .header {
-  margin-bottom: var(--space-10);
+  margin-bottom: var(--space-8);
 }
 
-.header h2 {
-  font: var(--text-headline-lg);
+.header h1 {
+  font: var(--text-display-sm);
   color: var(--color-on-surface);
+  letter-spacing: -0.02em;
   margin: 0 0 var(--space-2);
 }
 
@@ -62,7 +63,6 @@
   letter-spacing: var(--tracking-label-md);
 }
 
-.selectField,
 .inputField {
   background-color: var(--color-surface-container-high);
   border: 1px solid var(--color-outline-variant);
@@ -75,9 +75,48 @@
   width: 100%;
 }
 
-.selectField:focus,
 .inputField:focus {
   border-color: var(--color-primary);
+}
+
+.errorText {
+  color: var(--color-error);
+  font: var(--text-body-sm);
+  margin: 0;
+}
+
+.historyTopic {
+  font: var(--text-label-lg);
+  margin: 4px 0;
+}
+
+.historyCode {
+  font: var(--text-label-md);
+  color: var(--color-on-surface-variant);
+}
+
+.historyDate {
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+  margin: 8px 0 0;
+}
+
+.emptyHint {
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.cardCounter {
+  font: var(--text-mono-md);
+  color: var(--color-on-surface-variant);
+}
+
+.revealHint {
+  margin-top: var(--space-8);
+  color: var(--color-on-surface-variant);
+  opacity: 0.6;
+  font: var(--text-body-sm);
+  font-style: italic;
 }
 
 .counter {
