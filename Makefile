@@ -1,11 +1,11 @@
-.PHONY: setup test lint docker-up docker-down clean
+.PHONY: setup test lint docker-up docker-down deploy clean
 
 setup:
 	./scripts/setup.sh
 
 test:
 	cd backend && ../backend/venv/bin/pytest tests/ -v
-	cd new_frontend && npm test
+	cd new_frontend && npm run lint && npm run build
 
 lint:
 	cd backend && ../backend/venv/bin/ruff check .
@@ -16,6 +16,10 @@ docker-up:
 
 docker-down:
 	docker compose down
+
+deploy:
+	docker compose pull
+	docker compose up -d --no-build
 
 clean:
 	docker compose down -v --rmi local

@@ -1,4 +1,4 @@
-"""Pytest configuration — ChromaDB and SurrealDB."""
+"""Pytest configuration — hermetic setup (SurrealDB, mocked embeddings)."""
 
 import os
 import sys
@@ -15,7 +15,12 @@ if dotenv_path.exists():
 
 os.environ["SURREAL_NS"] = "test_ns"
 os.environ["SURREAL_DB"] = "test_db"
+# Tests must be hermetic: fixed embedding dim (no startup provider probe),
+# in-memory rate-limit storage (no Redis), regardless of local .env
+os.environ["EMBEDDING_DIM"] = "1536"
+os.environ["RATE_LIMIT_STORAGE_URI"] = "memory://"
 
+import pytest
 import pytest_asyncio
 
 from app.db import SurrealDBManager
@@ -23,6 +28,22 @@ from app.db import SurrealDBManager
 _CLEANUP_TABLES = ("course", "text_chunk", "image_chunk", "chat_message", "flashcard_set",
                    "quiz", "query_log", "knowledge_state", "topic_prerequisite",
                    "question_log", "document", "curriculum_chunk", "course_topic", "user")
+
+
+@pytest.fixture(autouse=True)
+def stub_embeddings(monkeypatch):
+    """Never hit external embedding providers from tests."""
+    from unittest.mock import AsyncMock
+
+    from app.provider_router import router
+
+    dim = int(os.environ["EMBEDDING_DIM"])
+    monkeypatch.setattr(router, "embed_text", AsyncMock(return_value=[0.1] * dim))
+    monkeypatch.setattr(
+        router,
+        "embed_text_batch",
+        AsyncMock(side_effect=lambda texts: [[0.1] * dim for _ in texts]),
+    )
 
 
 @pytest_asyncio.fixture(scope="function")
