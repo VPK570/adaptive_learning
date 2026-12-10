@@ -10,7 +10,7 @@ pytest==8.4.2
 pytest-asyncio==1.4.0
 tiktoken
 passlib[bcrypt]
-bcrypt>=3.1.0,<4.1
+bcrypt>=5.1.0,<5.2
 python-jose[cryptography]
 pydantic[email]
 slowapi
