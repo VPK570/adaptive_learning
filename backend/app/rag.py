@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 from typing import Any
@@ -434,108 +435,163 @@ class RAGPipeline:
         k = top_k or self.top_k
         fetch_k = max(k, settings.RERANK_CANDIDATES) if settings.RERANK_ENABLED else k
         db = await get_db()
+        query_embedding = await client.embed_text(query)
 
-        text_results = []
+        # 1. Hybrid Search (Text + Images)
+        vector_sql = bm25_sql = curr_sql = image_sql = None
+        vector_params: dict[str, Any] = {"query_vec": query_embedding, "course": course_code}
+        bm25_params: dict[str, Any] = {"course": course_code, "qtext": query}
+        curr_params: dict[str, Any] = {"query_vec": query_embedding, "course": course_code}
+        image_params: dict[str, Any] = {"query_vec": query_embedding, "course": course_code}
 
-        # 1. Hybrid Search (Text)
-        if content_type is None or content_type == "text":
-            query_embedding = await client.embed_text(query)
-
-            # A. Vector Search
-            vector_query = f"""
-                SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity 
-                FROM text_chunk 
-                WHERE course_code = $course 
+        if content_type in (None, "text"):
+            vector_sql = f"""
+                SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity
+                FROM text_chunk
+                WHERE course_code = $course
                 AND embedding <|{fetch_k}, {self.ef_search}|> $query_vec
             """
-            v_params = {"query_vec": query_embedding, "course": course_code}
-            if topic:
-                vector_query += " AND topic = $topic"
-                v_params["topic"] = topic
-            if source_titles:
-                vector_query += " AND source_title IN $sources"
-                v_params["sources"] = source_titles
-            if topics:
-                vector_query += " AND topic IN $topics_list"
-                v_params["topics_list"] = topics
-
-            vector_hits = await db.query(vector_query, v_params)
-            if not isinstance(vector_hits, list):
-                vector_hits = []
-
-            # Apply similarity threshold
-            vector_hits = [h for h in vector_hits if h.get("similarity", 0) >= settings.RAG_MIN_SIMILARITY]
-
-            for hit in vector_hits:
-                hit["distance"] = 1.0 - hit.get("similarity", 0.0)
-
-            # B. BM25 Search (Text)
-            bm25_query = """
+            bm25_sql = """
                 SELECT *, search::score(1) AS bm25_score
                 FROM text_chunk
                 WHERE course_code = $course AND text @1@ $qtext
             """
-            b_params = {"course": course_code, "qtext": query}
             if topic:
-                bm25_query += " AND topic = $topic"
-                b_params["topic"] = topic
+                vector_sql += " AND topic = $topic"
+                vector_params["topic"] = topic
+                bm25_sql += " AND topic = $topic"
+                bm25_params["topic"] = topic
             if source_titles:
-                bm25_query += " AND source_title IN $sources"
-                b_params["sources"] = source_titles
+                vector_sql += " AND source_title IN $sources"
+                vector_params["sources"] = source_titles
+                bm25_sql += " AND source_title IN $sources"
+                bm25_params["sources"] = source_titles
             if topics:
-                bm25_query += " AND topic IN $topics_list"
-                b_params["topics_list"] = topics
-            bm25_query += f" ORDER BY bm25_score DESC LIMIT {fetch_k}"
+                vector_sql += " AND topic IN $topics_list"
+                vector_params["topics_list"] = topics
+                bm25_sql += " AND topic IN $topics_list"
+                bm25_params["topics_list"] = topics
+            bm25_sql += f" ORDER BY bm25_score DESC LIMIT {fetch_k}"
 
-            bm25_hits = await db.query(bm25_query, b_params)
-            if not isinstance(bm25_hits, list):
-                bm25_hits = []
+        if content_type is None:
+            curr_sql = f"""
+                SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity
+                FROM curriculum_chunk
+                WHERE course_code = $course
+                AND embedding <|{fetch_k}, {self.ef_search}|> $query_vec
+            """
+            if topic:
+                curr_sql += " AND topic = $topic"
+                curr_params["topic"] = topic
+            if source_titles:
+                curr_sql += " AND source_title IN $sources"
+                curr_params["sources"] = source_titles
+            if topics:
+                curr_sql += " AND topic IN $topics_list"
+                curr_params["topics_list"] = topics
 
-            # C. Vector Search (Curriculum)
-            curr_hits = []
-            if content_type is None:
-                curr_query = f"""
-                    SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity 
-                    FROM curriculum_chunk 
-                    WHERE course_code = $course 
-                    AND embedding <|{fetch_k}, {self.ef_search}|> $query_vec
-                """
-                c_params = {"query_vec": query_embedding, "course": course_code}
-                if topic:
-                    curr_query += " AND topic = $topic"
-                    c_params["topic"] = topic
-                if source_titles:
-                    curr_query += " AND source_title IN $sources"
-                    c_params["sources"] = source_titles
-                if topics:
-                    curr_query += " AND topic IN $topics_list"
-                    c_params["topics_list"] = topics
+        if content_type in (None, "image"):
+            image_sql = f"""
+                SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity
+                FROM image_chunk
+                WHERE course_code = $course
+                AND embedding <|{fetch_k}, {self.ef_search}|> $query_vec
+            """
+            if topic:
+                image_sql += " AND topic = $topic"
+                image_params["topic"] = topic
+            if source_titles:
+                image_sql += " AND source_title IN $sources"
+                image_params["sources"] = source_titles
+            if topics:
+                image_sql += " AND topic IN $topics_list"
+                image_params["topics_list"] = topics
 
-                curr_hits = await db.query(curr_query, c_params)
-                if not isinstance(curr_hits, list):
-                    curr_hits = []
-                curr_hits = [h for h in curr_hits if h.get("similarity", 0) >= settings.RAG_MIN_SIMILARITY]
-                for hit in curr_hits:
-                    hit["distance"] = 1.0 - hit.get("similarity", 0.0)
-                    hit["source_type"] = "curriculum"
+        async def run(sql: str | None, params: dict[str, Any]) -> list[dict[str, Any]]:
+            if sql is None:
+                return []
+            rows = await db.query(sql, params)
+            return rows if isinstance(rows, list) else []
 
-            # D. Reciprocal Rank Fusion (RRF)
-            text_results = rrf_fuse([vector_hits, bm25_hits, curr_hits], self.rrf_k)[:fetch_k]
-            for doc in text_results:
-                doc["chunk_id"] = str(doc["id"])
+        vector_hits, bm25_hits, curr_hits, image_hits = await asyncio.gather(
+            run(vector_sql, vector_params),
+            run(bm25_sql, bm25_params),
+            run(curr_sql, curr_params),
+            run(image_sql, image_params),
+        )
 
-            if settings.RERANK_ENABLED and len(text_results) > 1:
-                try:
-                    documents = [(doc.get("text") or "")[:6000] for doc in text_results]
-                    results = await client.rerank(query, documents, top_n=fetch_k)
-                    if results:
-                        text_results = rerank_order(text_results, results, fetch_k)
-                except Exception as e:
-                    logger.warning("Rerank failed (%s) — keeping RRF order", e)
+        vector_hits = [h for h in vector_hits if h.get("similarity", 0) >= settings.RAG_MIN_SIMILARITY]
+        for hit in vector_hits:
+            hit["distance"] = 1.0 - hit.get("similarity", 0.0)
 
-            text_results = diversify_by_source(text_results, k)
+        curr_hits = [h for h in curr_hits if h.get("similarity", 0) >= settings.RAG_MIN_SIMILARITY]
+        for hit in curr_hits:
+            hit["distance"] = 1.0 - hit.get("similarity", 0.0)
+            hit["source_type"] = "curriculum"
 
-        return text_results
+        image_hits = [h for h in image_hits if h.get("similarity", 0) >= settings.RAG_MIN_SIMILARITY]
+        for hit in image_hits:
+            hit["distance"] = 1.0 - hit.get("similarity", 0.0)
+            hit["has_image"] = True
+
+        # 2. Reciprocal Rank Fusion (RRF)
+        rankings = []
+        if content_type in (None, "text"):
+            rankings += [vector_hits, bm25_hits]
+        if content_type is None:
+            rankings.append(curr_hits)
+        if content_type in (None, "image"):
+            rankings.append(image_hits)
+
+        text_results = rrf_fuse(rankings, self.rrf_k)[:fetch_k]
+        for doc in text_results:
+            doc["chunk_id"] = str(doc["id"])
+
+        if settings.RERANK_ENABLED and len(text_results) > 1:
+            try:
+                documents = [(doc.get("text") or "")[:6000] for doc in text_results]
+                results = await client.rerank(query, documents, top_n=fetch_k)
+                if results:
+                    text_results = rerank_order(text_results, results, fetch_k)
+            except Exception as e:
+                logger.warning("Rerank failed (%s) — keeping RRF order", e)
+
+        return diversify_by_source(text_results, k)
+
+    async def retrieve_many(
+        self,
+        queries: list[str],
+        course_code: str,
+        top_k: int | None = None,
+        topic: str | None = None,
+        content_type: str | None = None,
+        source_titles: list[str] | None = None,
+        topics: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Retrieve for several queries concurrently, deduping by chunk id."""
+        if not queries:
+            return []
+        batches = await asyncio.gather(*(
+            self.retrieve(
+                query=q,
+                course_code=course_code,
+                top_k=top_k,
+                topic=topic,
+                content_type=content_type,
+                source_titles=source_titles,
+                topics=topics,
+            )
+            for q in queries
+        ))
+        merged = []
+        seen_ids = set()
+        for batch in batches:
+            for chunk in batch:
+                cid = chunk.get("chunk_id") or str(chunk.get("id", ""))
+                if cid and cid not in seen_ids:
+                    seen_ids.add(cid)
+                    merged.append(chunk)
+        return merged
 
     async def get_course_stats(self, course_code: str) -> dict[str, Any]:
         db = await get_db()
