@@ -242,23 +242,25 @@ async def query_ws(websocket: WebSocket):
                         metadata = chunk
 
                 if not cancel_event.is_set():
-                    await websocket.send_json({"type": "done"})
+                    message_id = None
                     if full_response:
                         try:
                             cc = data.get("course_code", "")
                             sid = data.get("session_id", "default")
                             uid = user.get("email", "")
                             q = data.get("question", "")
+                            topic = (data.get("topics") or [metadata.get("topic") or "general"])[0]
                             db = await get_db()
                             await db.query(
                                 "CREATE query_log CONTENT { course_code: $cc, question: $q, response_preview: $r, cited_sources: $s, user_id: $uid, out_of_scope: false, timestamp: time::now() }",
                                 {"cc": cc, "q": q, "r": full_response[:200], "s": metadata.get("cited_sources", []), "uid": uid},
                             )
                             user_content = json.dumps({"text": q, "images": image_ids})
-                            await add_message(cc, sid, "user", user_content, user_id=uid)
-                            await add_message(cc, sid, "assistant", full_response, user_id=uid)
+                            await add_message(cc, sid, "user", user_content, user_id=uid, topic=str(topic)[:200])
+                            message_id = await add_message(cc, sid, "assistant", full_response, user_id=uid, topic=str(topic)[:200])
                         except Exception as e:
                             logger.error("Failed to persist query_log for course=%s: %s", data.get("course_code"), e)
+                    await websocket.send_json({"type": "done", "message_id": message_id})
             except asyncio.CancelledError:
                 pass
             except Exception as e:

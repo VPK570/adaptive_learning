@@ -3,6 +3,7 @@
 Handles both text and image chunks in the context window.
 """
 import logging
+from collections import Counter
 from typing import Any, AsyncGenerator, Dict
 
 logger = logging.getLogger(__name__)
@@ -344,11 +345,14 @@ class QueryEngine:
         actually_cited = extract_cited_sources(full_response, chunks)
         actually_cited = await resolve_cited_file_urls(actually_cited, course_code)
         logger.info("CITED: %d sources=%s", len(actually_cited), actually_cited)
+        chunk_topics = [c.get("topic") for c in chunks if c.get("topic") and c.get("topic") != "uncategorized"]
+        top_topic = Counter(chunk_topics).most_common(1)[0][0] if chunk_topics else "general"
 
         yield {
             "type": "metadata",
             "verified": is_valid,
             "verification_reason": reason if not is_valid else "",
+            "topic": top_topic,
             "cited_sources": actually_cited,
             "chunks_retrieved": len(chunks),
             "text_chunks": len([c for c in chunks if c.get("content_type") != "image"]),

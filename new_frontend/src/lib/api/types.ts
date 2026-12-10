@@ -184,6 +184,7 @@ export interface ChatMessage {
   sources?: { file?: string; page?: number; source_title?: string; file_url?: string }[];
   verified?: boolean;
   verificationReason?: string;
+  helpful?: boolean | null;
 }
 
 // Structured Topics (from course_topic)
@@ -242,6 +243,12 @@ export interface Analytics {
   suggested_revision?: string[];
   topic_coverage?: TopicCoverageItem[];
   bloom_mastery?: Record<number, number>;
+  feedback?: {
+    total: number;
+    helpful: number;
+    percent: number | null;
+    by_topic: { topic: string; total: number; helpful: number; percent: number }[];
+  };
   recent_questions?: { id: string; course_code: string; question: string; timestamp: string | null; out_of_scope: boolean }[];
 }
 

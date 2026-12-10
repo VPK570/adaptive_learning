@@ -537,6 +537,10 @@ button.sourceChip {
   color: var(--color-on-surface);
 }
 
+.msgActionActive {
+  color: var(--color-primary);
+}
+
 /* ── Bloom's Level Selector ─────────────────────────────────── */
 .bloomSelector {
   position: relative;
