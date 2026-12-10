@@ -17,22 +17,21 @@ function getSystemTheme(): Theme {
 const ThemeContext = createContext<ThemeContextValue>({ theme: 'dark', toggleTheme: () => {} });
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setTheme] = useState<Theme>(getSystemTheme);
+  const [theme, setTheme] = useState<Theme>('dark');
 
   useEffect(() => {
-    const mql = window.matchMedia('(prefers-color-scheme: light)');
-    const handler = (e: MediaQueryListEvent) => {
-      const next: Theme = e.matches ? 'light' : 'dark';
-      setTheme(next);
-      document.documentElement.classList.toggle('light', next === 'light');
-    };
-    mql.addEventListener('change', handler);
-    return () => mql.removeEventListener('change', handler);
+    const stored = localStorage.getItem('theme');
+    const initial: Theme = stored === 'light' || stored === 'dark' ? stored : getSystemTheme();
+    // ponytail: sync with localStorage after mount; the head script already applied the class
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setTheme(initial);
+    document.documentElement.classList.toggle('light', initial === 'light');
   }, []);
 
   const toggleTheme = useCallback(() => {
     setTheme(prev => {
       const next: Theme = prev === 'dark' ? 'light' : 'dark';
+      localStorage.setItem('theme', next);
       document.documentElement.classList.toggle('light', next === 'light');
       return next;
     });

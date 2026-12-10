@@ -27,8 +27,11 @@ export default function RootLayout({ children }) {
       <head>
         <script dangerouslySetInnerHTML={{ __html: `
           (function() {
-            var m = window.matchMedia('(prefers-color-scheme: light)');
-            document.documentElement.classList.toggle('light', m.matches);
+            try {
+              var stored = localStorage.getItem('theme');
+              var light = stored ? stored === 'light' : window.matchMedia('(prefers-color-scheme: light)').matches;
+              document.documentElement.classList.toggle('light', light);
+            } catch (e) {}
           })();
         ` }} />
       </head>

@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
-import { LayoutDashboard, Bot, ClipboardCheck, Layers, Activity, BarChart2, LogOut } from 'lucide-react';
+import { LayoutDashboard, ClipboardCheck, Layers, Activity, BarChart2, LogOut } from 'lucide-react';
 import { useAuthStore } from '@/lib/store/authStore';
+import Modal from './Modal';
 import styles from './Sidebar.module.css';
 
 export default function Sidebar({ navRole, activeNavKey, isOpen, onClose }) {
   const logout = useAuthStore(s => s.logout);
+  const [confirmLogout, setConfirmLogout] = useState(false);
 
   const navItems = [];
   if (navRole === 'student') {
@@ -62,7 +64,7 @@ export default function Sidebar({ navRole, activeNavKey, isOpen, onClose }) {
         <div className={styles.footerBlock}>
           <ul className={styles.navList}>
             <li className={styles.navItem}>
-              <button onClick={() => { if (window.confirm('Are you sure you want to log out?')) logout(); }} className={styles.navLink} style={{ width: '100%', background: 'none', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 'var(--space-3)', padding: 'var(--space-3) var(--space-4)', borderRadius: 'var(--radius-md)', color: 'var(--color-error)', font: 'inherit', fontSize: 'inherit' }}>
+              <button onClick={() => setConfirmLogout(true)} className={styles.logoutBtn}>
                 <LogOut size={20} className={styles.navIcon} />
                 <span>Logout</span>
               </button>
@@ -70,6 +72,20 @@ export default function Sidebar({ navRole, activeNavKey, isOpen, onClose }) {
           </ul>
         </div>
       </aside>
+
+      <Modal
+        isOpen={confirmLogout}
+        onClose={() => setConfirmLogout(false)}
+        title="Log out"
+        footer={
+          <>
+            <button className={styles.modalCancel} onClick={() => setConfirmLogout(false)}>Cancel</button>
+            <button className={styles.modalConfirm} onClick={() => { setConfirmLogout(false); logout(); }}>Log out</button>
+          </>
+        }
+      >
+        <p className={styles.modalText}>Are you sure you want to log out?</p>
+      </Modal>
     </>
   );
 }

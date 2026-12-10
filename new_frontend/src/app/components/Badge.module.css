@@ -19,7 +19,7 @@
 
 .solid.secondary { background-color: var(--color-secondary); color: var(--color-on-secondary); }
 .solid.primary { background-color: var(--color-primary); color: var(--color-on-primary); }
-.solid.error { background-color: var(--color-error); color: var(--color-on-background); } /* Fallback */
+.solid.error { background-color: var(--color-error); color: var(--color-on-error); }
 
 /* outline-pill (Revision tags) */
 .outline-pill {
@@ -30,12 +30,6 @@
   color: var(--color-on-surface-variant);
   font: var(--text-body-md);
   transition: border-color var(--transition-fast), color var(--transition-fast);
-  cursor: pointer;
-}
-
-.outline-pill:hover {
-  border-color: var(--color-outline);
-  color: var(--color-on-background);
 }
 
 /* mono-chip */
@@ -52,7 +46,7 @@
   padding: 4px 8px;
   border-radius: var(--radius-sm);
   background-color: var(--color-primary-container);
-  color: var(--color-on-background);
+  color: var(--color-on-primary-container);
   font: var(--text-label-md);
   text-transform: uppercase;
   animation: pulse-anim 2s infinite ease-in-out;
@@ -75,5 +69,6 @@
 }
 
 .role.admin { color: var(--color-role-admin); }
-.role.professor { color: var(--color-role-professor); }
+.role.professor,
+.role.faculty { color: var(--color-role-professor); }
 .role.student { color: var(--color-role-student); }

@@ -9,9 +9,9 @@ from app.curriculum import CurriculumManager
 @pytest_asyncio.fixture
 async def mock_client():
     with patch("app.curriculum.client") as mock:
-        mock.embed_text = AsyncMock(return_value=[0.1] * 2048)
-        mock.embed_text_batch = AsyncMock(side_effect=lambda texts: [[0.1] * 2048 for _ in texts])
-        with patch("app.provider_router.router.embed_text", new=AsyncMock(return_value=[0.1] * 2048)):
+        mock.embed_text = AsyncMock(return_value=[0.1] * 1536)
+        mock.embed_text_batch = AsyncMock(side_effect=lambda texts: [[0.1] * 1536 for _ in texts])
+        with patch("app.provider_router.router.embed_text", new=AsyncMock(return_value=[0.1] * 1536)):
             with patch("app.provider_router.router.chat_with_schema", new=AsyncMock(return_value={
                 "topics": [
                     {"topic_name": "Introduction to AI", "subtopics": ["AI basics"], "prerequisites": [], "bloom_level": "Remember", "learning_objectives": []},
@@ -400,6 +400,7 @@ async def test_list_course_sessions_groups_messages(surreal_db):
     assert by_id["sid-one"]["message_count"] == 2
     await clear_course_history(course_code, "sid-one", user_id=user)
     await clear_course_history(course_code, "sid-two", user_id=user)
+
 
 
 @pytest.mark.asyncio

@@ -28,40 +28,6 @@
   color: var(--color-on-surface);
 }
 
-.searchPill {
-  display: flex;
-  align-items: center;
-  background-color: var(--color-surface-container-highest);
-  border-radius: var(--radius-full);
-  padding: 8px 16px;
-  width: 100%;
-  max-width: 360px;
-  border: 1px solid transparent;
-  transition: border-color var(--transition-fast);
-}
-
-.searchPill:focus-within {
-  border-color: var(--color-primary);
-}
-
-.searchIcon {
-  color: var(--color-outline);
-  margin-right: 8px;
-}
-
-.searchInput {
-  flex: 1;
-  background: transparent;
-  border: none;
-  outline: none;
-  color: var(--color-on-background);
-  font: var(--text-body-md);
-}
-
-.searchInput::placeholder {
-  color: var(--color-outline);
-}
-
 .tabNav {
   display: flex;
   gap: var(--space-6);
@@ -150,16 +116,6 @@
 .iconBtn:hover {
   background-color: var(--color-surface-container);
   color: var(--color-on-surface);
-}
-
-.unreadDot {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: var(--color-error);
 }
 
 .avatarContainer {

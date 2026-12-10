@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import AppShell from '@/app/components/AppShell';
+import StatTile from '@/app/components/StatTile';
 import { api, downloadAuthenticatedFile } from '@/lib/api/client';
 import { coursesApi } from '@/lib/api/courses';
 import { BarChart3, AlertTriangle, Lightbulb, Sparkles, CheckCircle, Clock, Zap, BookOpen, Check, X, ThumbsUp } from 'lucide-react';
@@ -126,10 +127,8 @@ export default function FacultyAnalyticsPage() {
       <div className={styles.container}>
         <div className={styles.pageHeader}>
           <div>
-            <h1 style={{ font: 'var(--text-headline-lg)', color: 'var(--color-on-surface)', marginBottom: 'var(--space-2)' }}>
-              Faculty Analytics
-            </h1>
-            <p style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)' }}>
+            <h1 className={styles.pageTitle}>Faculty Analytics</h1>
+            <p className={styles.pageSubtitle}>
               Deep insights into student engagement and conceptual gaps.
             </p>
           </div>
@@ -148,47 +147,30 @@ export default function FacultyAnalyticsPage() {
         </div>
 
         <div className={styles.statGrid}>
-          <div className={styles.statTile}>
-            <div className={`${styles.statIcon} ${styles.statIconPrimary}`}>
-              <BarChart3 size={20} />
-            </div>
-            <span style={{ font: 'var(--text-label-md)', letterSpacing: '0.01em', color: 'var(--color-on-surface-variant)', textTransform: 'uppercase' }}>
-              Total Questions
-            </span>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
-              <span className={styles.statValue}>{totalQuestions.toLocaleString()}</span>
-              {totalQuestions > 0 && (
-                <span className={styles.statChange}>+{Math.round((qpdEntries.length > 0 ? recentQpd.reduce((a, [, c]) => a + c, 0) / recentQpd.length : 0) / Math.max(totalQuestions, 1) * 100)}% vs LW</span>
-              )}
-            </div>
-          </div>
+          <StatTile
+            iconName="BarChart3"
+            value={totalQuestions.toLocaleString()}
+            label="Total Questions"
+            caption={totalQuestions > 0 ? `+${Math.round((qpdEntries.length > 0 ? recentQpd.reduce((a, [, c]) => a + c, 0) / recentQpd.length : 0) / Math.max(totalQuestions, 1) * 100)}% vs LW` : undefined}
+            accent="primary"
+          />
           {(weakTopics.length > 0 || suggestedRevision.length > 0) && (
-            <div className={styles.statTile}>
-              <div className={`${styles.statIcon} ${styles.statIconError}`}>
-                <AlertTriangle size={20} />
-              </div>
-              <span style={{ font: 'var(--text-label-md)', letterSpacing: '0.01em', color: 'var(--color-on-surface-variant)', textTransform: 'uppercase' }}>
-                Weak Topics
-              </span>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
-                <span className={styles.statValue}>{String(weakTopics.length).padStart(2, '0')}</span>
-                <span className={styles.statChange}>High priority</span>
-              </div>
-            </div>
+            <StatTile
+              iconName="AlertTriangle"
+              value={String(weakTopics.length).padStart(2, '0')}
+              label="Weak Topics"
+              caption="High priority"
+              accent="error"
+            />
           )}
           {(suggestedRevision.length > 0 || weakTopics.length > 0) && (
-            <div className={styles.statTile}>
-              <div className={`${styles.statIcon} ${styles.statIconSecondary}`}>
-                <Lightbulb size={20} />
-              </div>
-              <span style={{ font: 'var(--text-label-md)', letterSpacing: '0.01em', color: 'var(--color-on-surface-variant)', textTransform: 'uppercase' }}>
-                Suggested Revisions
-              </span>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 'var(--space-2)', marginTop: 'var(--space-1)' }}>
-                <span className={styles.statValue}>{String(suggestedRevision.length).padStart(2, '0')}</span>
-                <span className={styles.statChange}>Based on trends</span>
-              </div>
-            </div>
+            <StatTile
+              iconName="Lightbulb"
+              value={String(suggestedRevision.length).padStart(2, '0')}
+              label="Suggested Revisions"
+              caption="Based on trends"
+              accent="secondary"
+            />
           )}
         </div>
 
