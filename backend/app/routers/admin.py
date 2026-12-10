@@ -101,6 +101,12 @@ async def update_user(user_id: str, body: AdminUpdateUserRequest):
     return _serialize_user(existing[0])
 
 
+@router.get("/admin/metrics")
+async def platform_metrics():
+    from app.metrics import metrics
+    return metrics.snapshot()
+
+
 @router.get("/admin/stats")
 async def platform_stats():
     db = await SurrealDBManager.get_db()
