@@ -22,7 +22,7 @@ A RAG-based adaptive learning platform for curriculum content, quiz generation, 
 | Embeddings | OpenRouter (NVIDIA Nemotron) |
 | Auth | JWT + bcrypt |
 | Background | Celery + Redis |
-| Containers | Docker Compose (5 services) |
+| Containers | Docker Compose (surrealdb, redis, backend, worker, beat, frontend, caddy) |
 
 ## Prerequisites
 
@@ -174,7 +174,7 @@ npm run dev
 ├── docs/
 │   ├── API.md             # Full API reference
 │   └── ARCHITECTURE.md    # System design
-├── docker-compose.yml     # 5-service orchestration
+├── docker-compose.yml     # Service orchestration
 ├── Makefile               # Common commands
 └── scripts/setup.sh       # Idempotent setup script
 ```
@@ -202,11 +202,53 @@ See [`docs/API.md`](docs/API.md) for the full reference.
 
 ```bash
 make setup          # One-time setup (env, deps)
-make docker-up      # Build & start all 5 services
+make docker-up      # Build & start the full stack
 make docker-down    # Stop all services
-make test           # Run backend + frontend tests
+make test           # Run backend tests + frontend lint/build
 make lint           # Lint backend (ruff) + frontend (eslint)
+make deploy         # Pull published images & restart (server-side)
 make clean          # Stop containers, remove venv/node_modules
+```
+
+## CI/CD
+
+GitHub Actions (public repo — free minutes). Two workflows:
+
+| Workflow | Trigger | Runs |
+|----------|---------|------|
+| `.github/workflows/ci.yml` | PRs + push to `main` | Backend: `ruff` + `pytest` against an in-memory SurrealDB container. Frontend: `eslint` + production build (strict type check). |
+| `.github/workflows/publish.yml` | push to `main` | Builds and pushes both images to GHCR, tagged `latest` + `sha-<short>`. |
+
+Images:
+- `ghcr.io/vpk570/adaptive_learning-backend` (also used by `worker` and `beat`)
+- `ghcr.io/vpk570/adaptive_learning-frontend`
+
+**One-time repo setup:** protect `main` (require PR + `backend`/`frontend` checks, squash merges) and enable CodeQL default setup in Settings → Code security.
+
+### Deploying (pull-based)
+
+On the server:
+
+```bash
+make deploy          # docker compose pull && docker compose up -d --no-build
+```
+
+Auto-pull: add a cron entry or systemd timer running `make deploy`. To roll back, pin a previously published image tag:
+
+```bash
+TAG=sha-abc1234 make deploy
+```
+
+Both `backend` and `frontend` define compose healthchecks; verify with `docker compose ps`. If the GHCR packages are private, run `docker login ghcr.io` with a `read:packages` token first.
+
+### E2E tests (manual)
+
+The Playwright suite (`new_frontend/e2e`) is intentionally not wired into CI. To run it locally, start the stack via the local development flow (`surrealdb` + `redis` in Docker, backend on `:8001`, frontend `npm run dev`), set `ALLOW_SELF_REGISTRATION=true` and `EMBEDDING_DIM=1536` in `backend/.env`, then:
+
+```bash
+cd new_frontend
+npx playwright install chromium
+npx playwright test
 ```
 
 ## Environment Variables

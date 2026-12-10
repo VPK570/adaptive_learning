@@ -19,7 +19,7 @@ export default function RegisterPage() {
           <p className="auth-subtitle">Self-registration is disabled</p>
         </header>
 
-        <p style={{ textAlign: 'center', color: 'var(--color-on-surface-variant)', fontSize: '0.95rem', lineHeight: 1.6, margin: 'var(--space-4) 0 var(--space-6)' }}>
+        <p style={{ textAlign: 'center', color: 'var(--color-on-surface-variant)', font: 'var(--text-body-md)', lineHeight: 1.6, margin: 'var(--space-4) 0 var(--space-6)' }}>
           Accounts for students, faculty, and administrators are provisioned by your institution&apos;s administrator. Please contact your admin to receive your login credentials.
         </p>
 

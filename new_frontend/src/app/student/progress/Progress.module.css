@@ -36,7 +36,7 @@
 
 .middleRow {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: var(--space-6);
 }
 
@@ -78,43 +78,35 @@
   color: var(--color-on-surface-variant);
 }
 
-.heatmapColumn {
+.skeletonList {
   display: flex;
   flex-direction: column;
+  gap: var(--space-3);
 }
 
-.heatmapCard {
-  background-color: var(--color-surface-container-low);
-  border: 1px solid var(--color-outline-variant);
+.skeletonRow {
+  height: 48px;
   border-radius: var(--radius-md);
-  padding: var(--space-6);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
+  background: var(--color-surface-container);
+  animation: pulse 1.5s infinite;
 }
 
-.heatmapStats {
-  display: flex;
-  gap: var(--space-8);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-outline-variant);
+.skeletonCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--space-3);
 }
 
-.heatmapStat {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
+.skeletonCard {
+  height: 80px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container);
+  animation: pulse 1.5s infinite;
 }
 
-.heatmapValue {
-  font: var(--text-headline-md);
-  color: var(--color-on-background);
-}
-
-.heatmapLabel {
-  font: var(--text-label-md);
+.emptyText {
+  font: var(--text-body-md);
   color: var(--color-on-surface-variant);
-  text-transform: uppercase;
 }
 
 .revisionSection {

@@ -9,9 +9,9 @@ from app.curriculum import CurriculumManager
 @pytest_asyncio.fixture
 async def mock_client():
     with patch("app.curriculum.client") as mock:
-        mock.embed_text = AsyncMock(return_value=[0.1] * 2048)
-        mock.embed_text_batch = AsyncMock(side_effect=lambda texts: [[0.1] * 2048 for _ in texts])
-        with patch("app.provider_router.router.embed_text", new=AsyncMock(return_value=[0.1] * 2048)):
+        mock.embed_text = AsyncMock(return_value=[0.1] * 1536)
+        mock.embed_text_batch = AsyncMock(side_effect=lambda texts: [[0.1] * 1536 for _ in texts])
+        with patch("app.provider_router.router.embed_text", new=AsyncMock(return_value=[0.1] * 1536)):
             with patch("app.provider_router.router.chat_with_schema", new=AsyncMock(return_value={
                 "topics": [
                     {"topic_name": "Introduction to AI", "subtopics": ["AI basics"], "prerequisites": [], "bloom_level": "Remember", "learning_objectives": []},
@@ -379,3 +379,24 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
     )
     assert states, "expected at least one knowledge_state row"
     assert states[0]["total_attempts"] == 3, f"expected total_attempts == 3, got {states[0]['total_attempts']}"
+
+
+@pytest.mark.asyncio
+async def test_list_course_sessions_groups_messages(surreal_db):
+    from app.chat_history import add_message, clear_course_history, list_course_sessions
+
+    course_code = "SESS101"
+    user = "student@test.com"
+    await add_message(course_code, "sid-one", "user", '{"text":"Explain flip-flops","images":[]}', user_id=user)
+    await add_message(course_code, "sid-one", "assistant", "A flip-flop stores one bit.", user_id=user)
+    await add_message(course_code, "sid-two", "user", "What is a latch?", user_id=user)
+    await add_message(course_code, "sid-other", "user", "Not mine", user_id="other@test.com")
+
+    sessions = await list_course_sessions(course_code, user)
+
+    by_id = {s["session_id"]: s for s in sessions}
+    assert set(by_id) == {"sid-one", "sid-two"}
+    assert by_id["sid-one"]["title"] == "Explain flip-flops"
+    assert by_id["sid-one"]["message_count"] == 2
+    await clear_course_history(course_code, "sid-one", user_id=user)
+    await clear_course_history(course_code, "sid-two", user_id=user)

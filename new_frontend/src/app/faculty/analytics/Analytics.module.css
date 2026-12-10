@@ -26,8 +26,19 @@
   }
 }
 
+.pageTitle {
+  font: var(--text-display-sm);
+  color: var(--color-on-surface);
+  letter-spacing: -0.02em;
+  margin-bottom: var(--space-2);
+}
+
+.pageSubtitle {
+  font: var(--text-body-md);
+  color: var(--color-on-surface-variant);
+}
+
 .courseSelect {
-  position: relative;
   width: 100%;
 }
 
@@ -37,85 +48,11 @@
   }
 }
 
-.courseSelect select {
-  width: 100%;
-  appearance: none;
-  background: var(--color-surface-container);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-md);
-  padding: var(--space-3) var(--space-4);
-  font: var(--text-body-md);
-  color: var(--color-on-surface);
-  outline: none;
-  cursor: pointer;
-}
-
-.courseSelect select:focus {
-  border-color: var(--color-primary);
-}
-
-.courseSelect::after {
-  content: '';
-  position: absolute;
-  right: var(--space-3);
-  top: 50%;
-  transform: translateY(-50%);
-  width: 0;
-  height: 0;
-  border-left: 5px solid transparent;
-  border-right: 5px solid transparent;
-  border-top: 6px solid var(--color-on-surface-variant);
-  pointer-events: none;
-}
-
 .statGrid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: var(--gutter);
   margin-bottom: var(--space-10);
-}
-
-@media (min-width: 768px) {
-  .statGrid {
-    grid-template-columns: repeat(3, 1fr);
-  }
-}
-
-.statTile {
-  background: var(--color-surface-container-low);
-  border: 1px solid var(--color-outline-variant);
-  padding: var(--space-6);
-  border-radius: var(--radius-md);
-  transition: border-color 0.2s;
-}
-
-.statTile:hover {
-  border-color: var(--color-primary);
-}
-
-.statIcon {
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-md);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: var(--space-4);
-}
-.statIconPrimary { background: color-mix(in srgb, var(--color-primary) 10%, transparent); color: var(--color-primary); }
-.statIconError { background: color-mix(in srgb, var(--color-error) 20%, transparent); color: var(--color-error); }
-.statIconSecondary { background: color-mix(in srgb, var(--color-secondary) 10%, transparent); color: var(--color-secondary); }
-
-.statValue {
-  font: var(--text-headline-xl);
-  color: var(--color-on-surface);
-}
-
-.statChange {
-  font: var(--text-label-md);
-  letter-spacing: 0.01em;
-  color: var(--color-on-surface-variant);
-  opacity: 0.6;
 }
 
 .bentoGrid {
@@ -398,6 +335,9 @@
 .liveDot::after {
   content: '';
   position: absolute;
+  top: 50%;
+  left: 0;
+  transform: translateY(-50%);
   width: 8px;
   height: 8px;
   border-radius: 50%;

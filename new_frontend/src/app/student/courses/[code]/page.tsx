@@ -13,7 +13,7 @@ import AppShell from '@/app/components/AppShell';
 import ProgressBar from '@/app/components/ProgressBar';
 import { coursesApi } from '@/lib/api/courses';
 import { chatApi } from '@/lib/api/chat';
-import type { Course, ChatMessage, StudentCourseMap } from '@/lib/api/types';
+import type { Course, ChatMessage, ChatSession, StudentCourseMap } from '@/lib/api/types';
 import { useQuery } from '@tanstack/react-query';
 import { useToast } from '@/app/components/ToastContext';
 import styles from './CourseDetail.module.css';
@@ -27,11 +27,12 @@ function cite(text: string) {
 
 const CHIP_SUGGESTIONS = ['Explain further', 'Give a concrete example', 'Quiz me on this'];
 
-const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFeedback, onOpenSource, isStreaming, onRegenerate, onChip }: {
+const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFeedback, onOpenSource, onCopy, isStreaming, onRegenerate, onChip }: {
   msg: ChatMessage;
   feedbackLoading: Record<string | number, boolean>;
   onFeedback: (msgId: string | number, helpful: boolean) => void;
   onOpenSource: (path: string, page?: number) => void;
+  onCopy: (text: string) => void;
   isStreaming?: boolean;
   onRegenerate?: () => void;
   onChip?: (text: string) => void;
@@ -95,7 +96,7 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
                 <RefreshCw size={14} /> Regenerate
               </button>
             )}
-            <button className={styles.msgActionBtn}><Copy size={14} /> Copy</button>
+            <button className={styles.msgActionBtn} onClick={() => onCopy(msg.text)}><Copy size={14} /> Copy</button>
             <button className={styles.msgActionBtn} onClick={() => onFeedback(msg.id, true)} disabled={feedbackLoading[msg.id]}>
               <ThumbsUp size={14} /> {feedbackLoading[msg.id] ? '...' : 'Helpful'}
             </button>
@@ -132,7 +133,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const wsRef = useRef<{ close: () => void; cancel: () => void; regenerate: () => void } | null>(null);
-  const sessionId = `course_${code}`;
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [selectedDocs, setSelectedDocs] = useState<string[]>([]);
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
 
@@ -141,13 +142,21 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     const controller = new AbortController();
     Promise.all([
       coursesApi.get(code),
-      chatApi.getHistory(code, sessionId).catch(() => [] as ChatMessage[]),
+      chatApi.listSessions(code).catch(() => [] as ChatSession[]),
       coursesApi.getStudentMap(code).catch(() => null),
     ])
-      .then(([courseData, history, map]) => {
+      .then(async ([courseData, courseSessions, map]) => {
+        if (controller.signal.aborted) return;
+        let sessionId = courseSessions[0]?.session_id;
+        if (!sessionId) {
+          sessionId = (await chatApi.createSession(code)).session_id;
+        }
+        if (controller.signal.aborted) return;
+        const history = await chatApi.getHistory(code, sessionId).catch(() => [] as ChatMessage[]);
         if (controller.signal.aborted) return;
         setCourse(courseData);
         setStudentMap(map);
+        setActiveSessionId(sessionId);
         const msgs = (Array.isArray(history) ? history : []).map((h, i) => ({
           id: i + 1,
           role: h.role,
@@ -159,7 +168,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
       .catch(() => {})
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [code, sessionId]);
+  }, [code]);
 
   const { data: structuredTopics = [] } = useQuery({
     queryKey: ['topics', code],
@@ -173,10 +182,10 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
 
   const handleImageSelect = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !activeSessionId) return;
     setUploading(true);
     try {
-      const imageId = await chatApi.uploadImage(file, sessionId);
+      const imageId = await chatApi.uploadImage(file, activeSessionId);
       setImageIds(prev => [...prev, imageId]);
       setImagePreviews(prev => [...prev, { id: imageId, url: URL.createObjectURL(file), name: file.name }]);
     } catch (err) {
@@ -184,7 +193,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     }
     setUploading(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
-  }, [sessionId]);
+  }, [activeSessionId]);
 
   const removeImage = useCallback((id: string) => {
     setImageIds(prev => prev.filter(i => i !== id));
@@ -197,7 +206,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
 
   const handleSend = useCallback((overrideText?: string) => {
     const userText = overrideText ?? inputValue;
-    if ((!userText.trim() && imageIds.length === 0) || streaming || !course) return;
+    if ((!userText.trim() && imageIds.length === 0) || streaming || !course || !activeSessionId) return;
     if (selectedDocs.length === 0 && selectedTopics.length === 0) return;
     const userMsg: ChatMessage = { id: crypto.randomUUID(), role: 'user', text: userText, images: [...imageIds] };
     setMessages(prev => [...prev, userMsg]);
@@ -212,7 +221,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     wsRef.current?.close();
     wsRef.current = chatApi.queryWebSocket(
       {
-        question: userText, course_code: code, session_id: sessionId,
+        question: userText, course_code: code, session_id: activeSessionId,
         bloom_level: bloomLevel, image_ids: imageIds.length > 0 ? imageIds : undefined,
         source_titles: selectedDocs.length > 0 ? selectedDocs : undefined,
         topics: selectedTopics.length > 0 ? selectedTopics : undefined,
@@ -253,10 +262,16 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         },
       },
     );
-  }, [inputValue, streaming, course, code, sessionId, imageIds, bloomLevel, selectedDocs, selectedTopics]);
+  }, [inputValue, streaming, course, code, activeSessionId, imageIds, bloomLevel, selectedDocs, selectedTopics]);
 
   const handleOpenSource = useCallback((path: string, page?: number) => {
     openAuthenticatedFile(path, page).catch(() => showToast('Failed to open PDF', 'error'));
+  }, [showToast]);
+
+  const handleCopy = useCallback((text: string) => {
+    navigator.clipboard.writeText(text)
+      .then(() => showToast('Copied to clipboard', 'success'))
+      .catch(() => showToast('Failed to copy', 'error'));
   }, [showToast]);
 
   const handleFeedback = useCallback(async (msgId: string | number, helpful: boolean) => {
@@ -448,7 +463,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
             ) : (
               messages.map((msg, idx) => (
                 <ChatMessage key={msg.id} msg={msg} feedbackLoading={feedbackLoading} onFeedback={handleFeedback}
-                  onOpenSource={handleOpenSource}
+                  onOpenSource={handleOpenSource} onCopy={handleCopy}
                   isStreaming={streaming && idx === messages.length - 1 && msg.role === 'assistant'}
                   onRegenerate={idx === messages.length - 1 && msg.role === 'assistant' && !streaming ? handleRegenerate : undefined}
                   onChip={idx === messages.length - 1 && msg.role === 'assistant' && !streaming ? handleChip : undefined} />

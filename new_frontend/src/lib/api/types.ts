@@ -164,6 +164,14 @@ export interface QueryRequest {
   topics?: string[];
 }
 
+export interface ChatSession {
+  session_id: string;
+  title: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+  message_count: number;
+}
+
 export interface ChatMessage {
   id: string | number;
   role: 'user' | 'assistant';

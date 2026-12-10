@@ -11,5 +11,5 @@
 .apply { background-color: color-mix(in srgb, var(--color-tertiary) 10%, transparent); color: var(--color-tertiary); }
 .analyze { background-color: color-mix(in srgb, var(--color-role-professor) 10%, transparent); color: var(--color-role-professor); }
 .evaluate { background-color: color-mix(in srgb, var(--color-role-student) 10%, transparent); color: var(--color-role-student); }
-.create { background-color: color-mix(in srgb, var(--color-tertiary-container) 10%, transparent); color: var(--color-tertiary-container); }
+.create { background-color: color-mix(in srgb, var(--color-tertiary) 10%, transparent); color: var(--color-tertiary); }
 .default { background-color: var(--color-surface-container-high); color: var(--color-on-surface-variant); }

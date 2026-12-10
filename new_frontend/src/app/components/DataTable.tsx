@@ -1,6 +1,5 @@
 import React from 'react';
-import { MoreHorizontal, Edit, Edit2, Pencil } from 'lucide-react';
-import Badge from './Badge';
+
 import styles from './DataTable.module.css';
 
 export default function DataTable({ 
@@ -25,13 +24,12 @@ export default function DataTable({
               {columns.map(col => (
                 <th key={col.key} className={styles.th}>{col.label}</th>
               ))}
-              <th className={styles.th}></th> {/* For trailing actions */}
             </tr>
           </thead>
           <tbody>
             {data.length === 0 ? (
               <tr>
-                <td colSpan={columns.length + 1} style={{ textAlign: 'center', padding: 'var(--space-10)', color: 'var(--color-on-surface-variant)', font: 'var(--text-body-md)' }}>
+                <td colSpan={columns.length} style={{ textAlign: 'center', padding: 'var(--space-10)', color: 'var(--color-on-surface-variant)', font: 'var(--text-body-md)' }}>
                   No data yet.
                 </td>
               </tr>
@@ -43,11 +41,6 @@ export default function DataTable({
                       {col.render ? col.render(row[col.key], row) : row[col.key]}
                     </td>
                   ))}
-                  <td className={`${styles.td} ${styles.actionCell}`}>
-                    <button className={styles.actionBtn}>
-                      <Pencil size={16} />
-                    </button>
-                  </td>
                 </tr>
               ))
             )}
