@@ -1,10 +1,46 @@
+import uuid
+
 from fastapi import APIRouter, Depends
 
 from app.auth import get_current_user_from_request
-from app.chat_history import add_message, clear_course_history, get_course_history
+from app.chat_history import add_message, clear_course_history, get_course_history, list_course_sessions
 from app.validation import MAX_QUESTION_LENGTH, sanitize_id, sanitize_text, validate_course_code
 
 router = APIRouter()
+
+
+@router.get("/chat-sessions")
+async def get_sessions(
+    course_code: str,
+    user: dict = Depends(get_current_user_from_request),
+):
+    course_code = validate_course_code(course_code)
+    user_email = user.get("email", "")
+    if not user_email:
+        return []
+    return await list_course_sessions(course_code, user_email)
+
+
+@router.post("/chat-sessions", status_code=201)
+async def create_session(
+    course_code: str,
+    user: dict = Depends(get_current_user_from_request),
+):
+    course_code = validate_course_code(course_code)
+    return {"session_id": uuid.uuid4().hex, "course_code": course_code}
+
+
+@router.delete("/chat-sessions/{session_id}")
+async def delete_session(
+    session_id: str,
+    course_code: str,
+    user: dict = Depends(get_current_user_from_request),
+):
+    course_code = validate_course_code(course_code)
+    session_id = sanitize_id(session_id)
+    user_email = user.get("email", "")
+    await clear_course_history(course_code, session_id, user_id=user_email or None)
+    return {"status": "success"}
 
 
 @router.get("/chat-history")

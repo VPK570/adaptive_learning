@@ -334,6 +334,26 @@ Response:
 
 ---
 
+### Chat Sessions
+
+**`GET /chat-sessions`**
+
+List the current user's chat sessions for a course, newest first. Query param: `course_code`. Sessions are derived from stored messages, so they survive browser/device changes.
+
+```json
+[{"session_id": "a1b2c3...", "title": "Explain flip-flops", "created_at": "...", "updated_at": "...", "message_count": 4}]
+```
+
+**`POST /chat-sessions`**
+
+Create a server-generated session id. Query param: `course_code`. Returns `{"session_id": "...", "course_code": "..."}`. The session appears in the list after its first message.
+
+**`DELETE /chat-sessions/{session_id}`**
+
+Delete all messages in the session. Query param: `course_code`.
+
+---
+
 ### Chat History
 
 **`GET /chat-history`**

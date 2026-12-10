@@ -11,6 +11,8 @@ const nextConfig = {
     { source: '/query/:path*', destination: `${BACKEND}/query/:path*` },
     { source: '/chat/:path*', destination: `${BACKEND}/chat/:path*` },
     { source: '/chat-history', destination: `${BACKEND}/chat-history` },
+    { source: '/chat-sessions/:path*', destination: `${BACKEND}/chat-sessions/:path*` },
+    { source: '/chat-sessions', destination: `${BACKEND}/chat-sessions` },
     { source: '/chat-images', destination: `${BACKEND}/chat-images` },
     { source: '/chat-images/:path*', destination: `${BACKEND}/chat-images/:path*` },
     { source: '/query-stream', destination: `${BACKEND}/query-stream` },
