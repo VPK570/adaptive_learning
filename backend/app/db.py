@@ -186,6 +186,8 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS session_id ON TABLE chat_message TYPE string;
             DEFINE FIELD IF NOT EXISTS message_role ON TABLE chat_message TYPE string;
             DEFINE FIELD IF NOT EXISTS content ON TABLE chat_message TYPE string;
+            DEFINE FIELD IF NOT EXISTS topic ON TABLE chat_message TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS helpful ON TABLE chat_message TYPE option<bool>;
             DEFINE FIELD IF NOT EXISTS timestamp ON TABLE chat_message TYPE datetime DEFAULT time::now();
             DEFINE INDEX IF NOT EXISTS chat_course_session_idx ON TABLE chat_message FIELDS course_code, session_id;
 

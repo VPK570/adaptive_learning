@@ -49,7 +49,7 @@ class KnowledgeStateManager:
             "bloom_breakdown": {s.get("bloom_level", 0): s.get("mastery_score", 0.0) for s in topic_states},
         }
 
-    async def update_state(self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool):
+    async def update_state(self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool, source: str = "quiz"):
         db = await get_db()
         existing = await self.get_state(student_id, course_code, topic_id, bloom_level)
 
@@ -103,7 +103,7 @@ class KnowledgeStateManager:
                 {"data": data},
             )
 
-        await self._log_question(student_id, course_code, topic_id, bloom_level, is_correct)
+        await self._log_question(student_id, course_code, topic_id, bloom_level, is_correct, source)
 
     async def _log_question(self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool, source: str = "quiz"):
         db = await get_db()

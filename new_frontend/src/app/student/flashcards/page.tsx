@@ -25,7 +25,7 @@ export default function FlashcardsPage() {
   const [cards, setCards] = useState<Flashcard[]>([]);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
-  const [knownCount, setKnownCount] = useState(0);
+  const [cardResults, setCardResults] = useState<boolean[]>([]);
   const [activeSetId, setActiveSetId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -83,8 +83,11 @@ export default function FlashcardsPage() {
     return () => clearInterval(timerRef.current);
   }, [phase]);
 
+  const knownCount = cardResults.filter(Boolean).length;
+
   const handleKnown = (known: boolean) => {
-    if (known) setKnownCount(c => c + 1);
+    if (cardResults.length !== currentIdx) return;
+    setCardResults(prev => [...prev, known]);
     if (currentIdx < cards.length - 1) {
       setCurrentIdx(i => i + 1);
       setIsFlipped(false);
@@ -133,7 +136,7 @@ export default function FlashcardsPage() {
       setCards(result);
       setCurrentIdx(0);
       setIsFlipped(false);
-      setKnownCount(0);
+      setCardResults([]);
       setElapsed(0);
       setActiveSetId(null);
       setPhase('studying');
@@ -163,7 +166,7 @@ export default function FlashcardsPage() {
     setCards([]);
     setCurrentIdx(0);
     setIsFlipped(false);
-    setKnownCount(0);
+    setCardResults([]);
     setElapsed(0);
     setActiveSetId(null);
   };
@@ -171,7 +174,7 @@ export default function FlashcardsPage() {
   const restart = () => {
     setCurrentIdx(0);
     setIsFlipped(false);
-    setKnownCount(0);
+    setCardResults([]);
     setElapsed(0);
     setPhase('studying');
   };
@@ -181,7 +184,7 @@ export default function FlashcardsPage() {
     setCards(set.cards);
     setCurrentIdx(0);
     setIsFlipped(false);
-    setKnownCount(0);
+    setCardResults([]);
     setElapsed(0);
     setActiveSetId(set.id);
     setPhase('studying');
@@ -191,7 +194,7 @@ export default function FlashcardsPage() {
     if (!activeSetId || !cards.length) return;
     setRecording(true);
     try {
-      await flashcardsApi.record(activeSetId, { known_count: knownCount, total: cards.length });
+      await flashcardsApi.record(activeSetId, { known_count: knownCount, total: cards.length, results: cardResults });
       queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
       showToast('Progress recorded!', 'success');
     } catch {

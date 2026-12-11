@@ -51,6 +51,7 @@ services:
       start_period: 20s
 
   backend:
+    image: ghcr.io/vpk570/adaptive_learning-backend:${TAG:-latest}
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -88,6 +89,7 @@ services:
       - ./backend/uploads:/app/uploads
 
   worker:
+    image: ghcr.io/vpk570/adaptive_learning-backend:${TAG:-latest}
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -118,6 +120,7 @@ services:
       - ./backend/uploads:/app/uploads
 
   beat:
+    image: ghcr.io/vpk570/adaptive_learning-backend:${TAG:-latest}
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -138,6 +141,7 @@ services:
         condition: service_healthy
 
   frontend:
+    image: ghcr.io/vpk570/adaptive_learning-frontend:${TAG:-latest}
     build:
       context: ./new_frontend
       dockerfile: Dockerfile
@@ -150,6 +154,12 @@ services:
     logging: *default-logging
     environment:
       - API_PROXY_TARGET=http://backend:8001
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     depends_on:
       backend:
         condition: service_healthy

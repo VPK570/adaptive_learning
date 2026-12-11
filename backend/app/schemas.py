@@ -107,6 +107,7 @@ class SaveFlashcardRequest(BaseModel):
 class RecordFlashcardRequest(BaseModel):
     known_count: int = Field(..., ge=0)
     total: int = Field(..., ge=1)
+    results: list[bool] | None = None
 
 
 class ChatFeedbackRequest(BaseModel):

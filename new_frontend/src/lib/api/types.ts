@@ -134,6 +134,7 @@ export interface SavedFlashcardSet {
 export interface RecordFlashcardRequest {
   known_count: number;
   total: number;
+  results?: boolean[];
 }
 
 export interface RecordFlashcardResponse {
@@ -164,6 +165,14 @@ export interface QueryRequest {
   topics?: string[];
 }
 
+export interface ChatSession {
+  session_id: string;
+  title: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+  message_count: number;
+}
+
 export interface ChatMessage {
   id: string | number;
   role: 'user' | 'assistant';
@@ -176,6 +185,7 @@ export interface ChatMessage {
   sources?: { file?: string; page?: number; source_title?: string; file_url?: string }[];
   verified?: boolean;
   verificationReason?: string;
+  helpful?: boolean | null;
 }
 
 // Structured Topics (from course_topic)
@@ -234,6 +244,12 @@ export interface Analytics {
   suggested_revision?: string[];
   topic_coverage?: TopicCoverageItem[];
   bloom_mastery?: Record<number, number>;
+  feedback?: {
+    total: number;
+    helpful: number;
+    percent: number | null;
+    by_topic: { topic: string; total: number; helpful: number; percent: number }[];
+  };
   recent_questions?: { id: string; course_code: string; question: string; timestamp: string | null; out_of_scope: boolean }[];
 }
 

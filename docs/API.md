@@ -218,13 +218,12 @@ Response: JSON array:
 
 **`POST /flashcards/saved/{set_id}/record`**
 
-Record a flashcard study session (known/total counts).
-
-Request body:
+Record a flashcard study session. `results` is optional; when provided, each card outcome updates the student's knowledge state at that card's Bloom level.
 ```json
 {
   "known_count": 4,
-  "total": 5
+  "total": 5,
+  "results": [true, true, false, true, true]
 }
 ```
 
@@ -347,6 +346,26 @@ Response:
 
 ---
 
+### Chat Sessions
+
+**`GET /chat-sessions`**
+
+List the current user's chat sessions for a course, newest first. Query param: `course_code`. Sessions are derived from stored messages, so they survive browser/device changes.
+
+```json
+[{"session_id": "a1b2c3...", "title": "Explain flip-flops", "created_at": "...", "updated_at": "...", "message_count": 4}]
+```
+
+**`POST /chat-sessions`**
+
+Create a server-generated session id. Query param: `course_code`. Returns `{"session_id": "...", "course_code": "..."}`. The session appears in the list after its first message.
+
+**`DELETE /chat-sessions/{session_id}`**
+
+Delete all messages in the session. Query param: `course_code`.
+
+---
+
 ### Chat History
 
 **`GET /chat-history`**
@@ -363,7 +382,13 @@ Returns `{"status": "success"}`.
 
 Clear chat history for a session. Query params: `course_code`, `session_id`.
 
-Returns `{"status": "success"}`.
+Returns `{"status": "success"}`. History entries include `id`, `helpful` (null/true/false), and `topic`.
+
+**`POST /chat/message/{message_id}/feedback`**
+
+Record thumbs up/down for an assistant message. Body: `{"helpful": true}`. Only the owning user can rate their messages.
+
+Returns `{"status": "success", "helpful": true}`.
 
 ---
 
@@ -373,7 +398,7 @@ Returns `{"status": "success"}`.
 
 Get course analytics. Query param: `course_code` (default: `"BAECE102"`).
 
-Returns aggregated analytics (query counts, activity, etc.).
+Returns aggregated analytics (query counts, activity, etc.). Includes `feedback`: overall helpful percentage and `by_topic` breakdown of rated assistant answers.
 
 **`GET /analytics/unanswered`**
 
@@ -427,6 +452,20 @@ Request body:
 **`GET /admin/stats`**
 
 Get platform-wide statistics. Requires admin role.
+
+**`GET /admin/metrics`**
+
+Get process-local HTTP metrics: request/error counts, latency percentiles, top path prefixes, and the 20 most recent 5xx responses. Requires admin role. Counters reset on backend restart.
+
+```json
+{
+  "uptime_seconds": 120.5,
+  "requests": {"total": 42, "by_status": {"2xx": 40, "3xx": 0, "4xx": 1, "5xx": 1}, "errors": 1, "error_rate": 0.0238},
+  "latency_ms": {"avg": 18.2, "p50": 12.0, "p95": 45.3},
+  "top_paths": [{"path": "/query", "count": 20}],
+  "recent_errors": [{"time": 1730000000.0, "method": "POST", "path": "/query/ask", "status": 500, "request_id": "a1b2c3d4", "duration_ms": 88.1}]
+}
+```
 
 **`GET /admin/users`**
 

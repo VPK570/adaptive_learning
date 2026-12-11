@@ -8,7 +8,7 @@ from app.config import settings
 from app.courses import get_all_courses_data
 from app.db import get_db
 from app.deps import get_rag
-from app.knowledge_state import BLOOM_LABELS
+from app.knowledge_state import BLOOM_LABELS, KnowledgeStateManager
 from app.provider_router import router as client
 from app.query_enhancer import generate_search_queries
 from app.rag import RAGPipeline
@@ -18,6 +18,19 @@ from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _card_outcomes(cards: list[dict], results: list[bool]) -> list[tuple[int, bool]]:
+    if len(cards) != len(results):
+        raise ValueError("results must match the saved card count")
+    outcomes = []
+    for card, known in zip(cards, results):
+        try:
+            bloom = int(card.get("bloom_level") or 1)
+        except (TypeError, ValueError):
+            bloom = 1
+        outcomes.append((min(6, max(1, bloom)), bool(known)))
+    return outcomes
 
 
 def safe_json_parse(response_str: str):
@@ -74,14 +87,7 @@ async def generate_flashcards(
         enhanced = await generate_search_queries(topic, course_ctx, settings.QUERY_ENHANCER_NUM_QUERIES, model=settings.QUIZ_MODEL)
         search_queries = list(dict.fromkeys(enhanced + [topic]))
 
-    all_chunks = []
-    seen_ids = set()
-    for sq in search_queries:
-        for c in await rag.retrieve(query=sq, course_code=course_code, top_k=5):
-            cid = c.get("chunk_id") or str(c.get("id", ""))
-            if cid not in seen_ids:
-                seen_ids.add(cid)
-                all_chunks.append(c)
+    all_chunks = await rag.retrieve_many(search_queries, course_code=course_code, top_k=5)
 
     if not all_chunks:
         raise HTTPException(404, "No materials found to generate flashcards.")
@@ -168,14 +174,30 @@ async def record_flashcard_study(
     ) or []
     if not rows:
         raise HTTPException(404, "Flashcard set not found or not owned by you")
-    recall = round(body.known_count / body.total * 100)
+    if body.results is not None and len(body.results) != body.total:
+        raise HTTPException(400, "results must match total")
+    known_count = sum(body.results) if body.results is not None else body.known_count
+    recall = round(known_count / body.total * 100)
     current = rows[0]
+    outcomes = None
+    if body.results is not None:
+        try:
+            outcomes = _card_outcomes(current.get("cards") or [], body.results)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     times = (current.get("times_studied") or 0) + 1
     best = max(current.get("best_recall") or 0, recall)
     await db.query(
         "UPDATE flashcard_set SET times_studied = $ts, best_recall = $br, last_recall = $lr WHERE id = type::record($id) AND user_id = $uid",
         {"id": set_id, "uid": user["email"], "ts": times, "br": best, "lr": recall},
     )
+    if outcomes:
+        ks = KnowledgeStateManager()
+        topic = current.get("topic") or "general"
+        for bloom_level, is_correct in outcomes:
+            await ks.update_state(
+                user["email"], current["course_code"], topic, bloom_level, is_correct, source="flashcard"
+            )
     return {"id": set_id, "times_studied": times, "best_recall": best, "last_recall": recall, "status": "recorded"}
 
 

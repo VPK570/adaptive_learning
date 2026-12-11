@@ -21,6 +21,9 @@ import pypdf
 
 logger = logging.getLogger(__name__)
 
+PDF_MAGIC = b"%PDF-"
+PDF_MIME_TYPES = {"application/pdf", "application/octet-stream"}
+
 JPEG_MAGIC = b"\xFF\xD8\xFF"
 PNG_MAGIC = b"\x89\x50\x4E\x47"
 GIF_MAGIC = b"\x47\x49\x46\x38"
@@ -34,6 +37,33 @@ MIME_TYPES = {
     b"\x47\x49\x46\x38": "image/gif",
     b"\x42\x4D": "image/bmp",
 }
+
+
+class PDFValidationError(ValueError):
+    def __init__(self, message: str, status_code: int = 400):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def validate_pdf_bytes(content: bytes, content_type: str | None = None) -> None:
+    """Reject non-PDF, malformed, password-protected, and empty PDFs."""
+    if content_type:
+        mime = content_type.split(";", 1)[0].strip().lower()
+        if mime and mime not in PDF_MIME_TYPES:
+            raise PDFValidationError("Only PDF files are supported", 415)
+    if not content.startswith(PDF_MAGIC):
+        raise PDFValidationError("Invalid PDF file")
+    try:
+        reader = pypdf.PdfReader(io.BytesIO(content))
+        if reader.is_encrypted:
+            raise PDFValidationError("Password-protected PDFs are not supported")
+        if len(reader.pages) == 0:
+            raise PDFValidationError("PDF contains no pages")
+    except PDFValidationError:
+        raise
+    except Exception as exc:
+        logger.warning("Rejected invalid PDF: %s", exc)
+        raise PDFValidationError("Invalid or corrupted PDF file") from exc
 
 
 def detect_mime(data: bytes) -> str | None:

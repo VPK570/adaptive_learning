@@ -252,6 +252,7 @@ async def get_analytics(course_code: str):
     recent = sorted(course_logs, key=lambda x: x.get("timestamp") or "", reverse=True)[:10]
 
     insights = await _compute_topic_insights(course_code, course_logs)
+    feedback = await get_feedback_stats(course_code)
 
     return {
         "top_questions": [{"question": q, "count": c} for q, c in top_questions],
@@ -259,6 +260,7 @@ async def get_analytics(course_code: str):
         "weak_topics": insights["weak_topics"],
         "suggested_revision": insights["suggested_revision"],
         "topic_coverage": insights["topic_coverage"],
+        "feedback": feedback,
         "recent_questions": [
             {
                 "id": str(r["id"]),
@@ -269,6 +271,37 @@ async def get_analytics(course_code: str):
             }
             for r in recent
         ],
+    }
+
+
+async def get_feedback_stats(course_code: str) -> dict:
+    db = await SurrealDBManager.get_db()
+    rows = await db.query(
+        "SELECT topic, helpful FROM chat_message "
+        "WHERE course_code = $code AND message_role = 'assistant' AND helpful != NONE",
+        {"code": course_code},
+    )
+    by_topic: dict[str, dict] = {}
+    for row in rows or []:
+        topic = row.get("topic") or "general"
+        stats = by_topic.setdefault(topic, {"topic": topic, "total": 0, "helpful": 0})
+        stats["total"] += 1
+        if row.get("helpful"):
+            stats["helpful"] += 1
+
+    topics = []
+    for stats in by_topic.values():
+        stats["percent"] = round(stats["helpful"] * 100 / stats["total"], 1) if stats["total"] else 0.0
+        topics.append(stats)
+    topics.sort(key=lambda s: s["percent"])
+
+    total = sum(s["total"] for s in topics)
+    helpful = sum(s["helpful"] for s in topics)
+    return {
+        "total": total,
+        "helpful": helpful,
+        "percent": round(helpful * 100 / total, 1) if total else None,
+        "by_topic": topics,
     }
 
 

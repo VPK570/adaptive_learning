@@ -3,6 +3,7 @@
 Handles both text and image chunks in the context window.
 """
 import logging
+from collections import Counter
 from typing import Any, AsyncGenerator, Dict
 
 logger = logging.getLogger(__name__)
@@ -279,23 +280,14 @@ class QueryEngine:
             search_queries = [query]
         logger.info("SEARCH_QUERIES: %s", search_queries)
 
-        all_chunks = []
-        seen_ids = set()
-        for sq in search_queries:
-            sq_chunks = await self.rag_pipeline.retrieve(
-                query=sq,
-                course_code=course_code,
-                top_k=top_k,
-                source_titles=source_titles,
-                topics=topics,
-            )
-            logger.info("RETRIEVE: query=%s got %d chunks", sq, len(sq_chunks))
-            for c in sq_chunks:
-                cid = c.get("chunk_id") or str(c.get("id", ""))
-                if cid and cid not in seen_ids:
-                    seen_ids.add(cid)
-                    all_chunks.append(c)
-
+        all_chunks = await self.rag_pipeline.retrieve_many(
+            search_queries,
+            course_code=course_code,
+            top_k=top_k,
+            source_titles=source_titles,
+            topics=topics,
+        )
+        logger.info("RETRIEVE: queries=%d got %d chunks", len(search_queries), len(all_chunks))
         chunks = all_chunks[: top_k * 2]
         logger.info("CHUNKS: total unique=%d", len(chunks))
         for i, c in enumerate(chunks):
@@ -353,11 +345,14 @@ class QueryEngine:
         actually_cited = extract_cited_sources(full_response, chunks)
         actually_cited = await resolve_cited_file_urls(actually_cited, course_code)
         logger.info("CITED: %d sources=%s", len(actually_cited), actually_cited)
+        chunk_topics = [c.get("topic") for c in chunks if c.get("topic") and c.get("topic") != "uncategorized"]
+        top_topic = Counter(chunk_topics).most_common(1)[0][0] if chunk_topics else "general"
 
         yield {
             "type": "metadata",
             "verified": is_valid,
             "verification_reason": reason if not is_valid else "",
+            "topic": top_topic,
             "cited_sources": actually_cited,
             "chunks_retrieved": len(chunks),
             "text_chunks": len([c for c in chunks if c.get("content_type") != "image"]),
@@ -403,22 +398,13 @@ class QueryEngine:
         else:
             search_queries = [query]
 
-        all_chunks = []
-        seen_ids = set()
-        for sq in search_queries:
-            sq_chunks = await self.rag_pipeline.retrieve(
-                query=sq,
-                course_code=course_code,
-                top_k=top_k,
-                source_titles=source_titles,
-                topics=topics,
-            )
-            for c in sq_chunks:
-                cid = c.get("chunk_id") or str(c.get("id", ""))
-                if cid and cid not in seen_ids:
-                    seen_ids.add(cid)
-                    all_chunks.append(c)
-
+        all_chunks = await self.rag_pipeline.retrieve_many(
+            search_queries,
+            course_code=course_code,
+            top_k=top_k,
+            source_titles=source_titles,
+            topics=topics,
+        )
         chunks = all_chunks[: top_k * 2]
 
         messages = build_tutor_prompt(
