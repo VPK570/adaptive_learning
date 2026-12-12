@@ -46,7 +46,7 @@ services:
 
   embed:
     container_name: embed
-    image: ghcr.io/ggml-org/llama.cpp:server-b11240
+    image: ghcr.io/ggml-org/llama.cpp:server
     restart: unless-stopped
     volumes:
       - ./models:/models
@@ -81,6 +81,16 @@ services:
       retries: 5
       start_period: 600s
 
+  storage-init:
+    image: ghcr.io/vpk570/adaptive_learning-backend:${TAG:-latest}
+    user: "0:0"
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c", "chown -R appuser:appuser /app/storage /app/uploads"]
+    command: []
+    volumes:
+      - ./backend/storage:/app/storage
+      - ./backend/uploads:/app/uploads
+
   backend:
     environment:
       LLM_PROVIDER: self_hosted
@@ -102,6 +112,8 @@ services:
         condition: service_healthy
       embed:
         condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
 
   worker:
     environment:
@@ -124,3 +136,5 @@ services:
         condition: service_healthy
       embed:
         condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
