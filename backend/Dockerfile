@@ -28,6 +28,10 @@ RUN pip install --upgrade pip \
 ENV NLTK_DATA=/usr/local/share/nltk_data
 RUN python -c "import nltk; nltk.download('punkt', download_dir='/usr/local/share/nltk_data'); nltk.download('punkt_tab', download_dir='/usr/local/share/nltk_data')"
 
+# Pre-download tiktoken BPE data so chunking works offline
+ENV TIKTOKEN_CACHE_DIR=/usr/local/share/tiktoken
+RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+
 # Copy the current directory contents into the container at /app
 COPY . .
 

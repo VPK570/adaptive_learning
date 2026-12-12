@@ -109,7 +109,9 @@ services:
     restart: unless-stopped
     mem_limit: 4g
     logging: *default-logging
-    command: celery -A app.tasks worker --loglevel=info
+    healthcheck:
+      disable: true
+    command: celery -A app.tasks worker --loglevel=info --concurrency=4
     depends_on:
       redis:
         condition: service_healthy
@@ -135,6 +137,8 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     logging: *default-logging
+    healthcheck:
+      disable: true
     command: celery -A app.tasks beat --loglevel=info
     depends_on:
       redis:
