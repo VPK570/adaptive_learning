@@ -21,6 +21,18 @@ interface UploadFile {
   size: string;
   progress: number;
   taskId?: string;
+  stage?: string;
+}
+
+function progressLabel(p: { stage?: string; images_done?: number; images_total?: number }): string {
+  switch (p.stage) {
+    case 'extracting': return 'Extracting…';
+    case 'classifying': return 'Classifying topics…';
+    case 'text': return 'Embedding text…';
+    case 'images': return `Embedding images ${p.images_done ?? 0}/${p.images_total ?? 0}`;
+    case 'finalizing': return 'Finalizing…';
+    default: return 'Processing…';
+  }
 }
 
 interface TopicAnalysis {
@@ -35,6 +47,8 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   const router = useRouter();
   const { code: courseCode } = use(params);
   const [uploadingFiles, setUploadingFiles] = useState<UploadFile[]>([]);
+  const [batchTotal, setBatchTotal] = useState(0);
+  const [batchDone, setBatchDone] = useState(0);
   const [deletingFilename, setDeletingFilename] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'materials' | 'curriculum'>('materials');
@@ -85,6 +99,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   }, [pendingDelete, courseCode, activeTab, queryClient, showToast]);
 
   const handleDrop = useCallback((newFiles: File[]) => {
+    setBatchTotal(prev => prev + newFiles.length);
     newFiles.forEach(file => {
       const fileId = Date.now() + Math.random();
       const entry: UploadFile = {
@@ -108,26 +123,46 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       )
         .then((data: { task_id: string; status: string }) => {
           setUploadingFiles(prev => prev.map(f =>
-            f.id === fileId ? { ...f, status: 'processing', progress: 100, taskId: data.task_id } : f
+            f.id === fileId ? { ...f, status: 'processing', progress: 0, stage: 'Queued…', taskId: data.task_id } : f
           ));
           // Poll for task completion
+          let settled = false;
           const poll = setInterval(async () => {
+            if (settled) return;
             try {
               const result = await ingestionApi.pollTask(data.task_id);
-              if (result.status === 'SUCCESS' && result.result?.topic_analysis) {
+              if (settled) return;
+              if (result.progress) {
+                const stage = progressLabel(result.progress);
+                setUploadingFiles(prev => prev.map(f =>
+                  f.id === fileId ? { ...f, progress: result.progress.percent ?? 0, stage } : f
+                ));
+              }
+              if (result.status === 'SUCCESS') {
+                settled = true;
                 clearInterval(poll);
-                setTopicAnalysis(result.result.topic_analysis);
-                setAnalysisDocId(fileId);
+                setBatchDone(n => n + 1);
+                if (result.result?.topic_analysis) {
+                  setTopicAnalysis(result.result.topic_analysis);
+                  setAnalysisDocId(fileId);
+                }
                 // Refresh stats after successful processing
                 queryClient.invalidateQueries({ queryKey: ['stats', courseCode] });
+                queryClient.invalidateQueries({ queryKey: ['topics', courseCode] });
+                setUploadingFiles(prev => prev.filter(f => f.id !== fileId));
               } else if (result.status === 'FAILURE') {
+                settled = true;
                 clearInterval(poll);
+                setBatchDone(n => n + 1);
                 setUploadingFiles(prev => prev.map(f =>
                   f.id === fileId ? { ...f, status: 'error', progress: 0 } : f
                 ));
               }
             } catch {
+              if (settled) return;
+              settled = true;
               clearInterval(poll);
+              setBatchDone(n => n + 1);
               setUploadingFiles(prev => prev.map(f =>
                 f.id === fileId ? { ...f, status: 'error', progress: 0 } : f
               ));
@@ -135,6 +170,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
           }, 2000);
         })
         .catch(() => {
+          setBatchDone(n => n + 1);
           setUploadingFiles(prev => prev.map(f =>
             f.id === fileId ? { ...f, status: 'error', progress: 0 } : f
           ));
@@ -143,6 +179,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   }, [courseCode, queryClient, selectedTopic]);
 
   const handleCurriculumDrop = useCallback((newFiles: File[]) => {
+    setBatchTotal(prev => prev + newFiles.length);
     newFiles.forEach(file => {
       const fileId = Date.now() + Math.random();
       const entry: UploadFile = {
@@ -166,23 +203,40 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       )
         .then((data: { task_id: string; status: string }) => {
           setUploadingFiles(prev => prev.map(f =>
-            f.id === fileId ? { ...f, status: 'processing', progress: 100, taskId: data.task_id } : f
+            f.id === fileId ? { ...f, status: 'processing', progress: 0, stage: 'Queued…', taskId: data.task_id } : f
           ));
+          let settled = false;
           const poll = setInterval(async () => {
+            if (settled) return;
             try {
               const result = await ingestionApi.pollTask(data.task_id);
+              if (settled) return;
+              if (result.progress) {
+                const stage = progressLabel(result.progress);
+                setUploadingFiles(prev => prev.map(f =>
+                  f.id === fileId ? { ...f, progress: result.progress.percent ?? 0, stage } : f
+                ));
+              }
               if (result.status === 'SUCCESS') {
+                settled = true;
                 clearInterval(poll);
+                setBatchDone(n => n + 1);
                 queryClient.invalidateQueries({ queryKey: ['stats', courseCode] });
                 queryClient.invalidateQueries({ queryKey: ['topics', courseCode] });
+                setUploadingFiles(prev => prev.filter(f => f.id !== fileId));
               } else if (result.status === 'FAILURE') {
+                settled = true;
                 clearInterval(poll);
+                setBatchDone(n => n + 1);
                 setUploadingFiles(prev => prev.map(f =>
                   f.id === fileId ? { ...f, status: 'error', progress: 0 } : f
                 ));
               }
             } catch {
+              if (settled) return;
+              settled = true;
               clearInterval(poll);
+              setBatchDone(n => n + 1);
               setUploadingFiles(prev => prev.map(f =>
                 f.id === fileId ? { ...f, status: 'error', progress: 0 } : f
               ));
@@ -190,6 +244,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
           }, 2000);
         })
         .catch(() => {
+          setBatchDone(n => n + 1);
           setUploadingFiles(prev => prev.map(f =>
             f.id === fileId ? { ...f, status: 'error', progress: 0 } : f
           ));
@@ -211,6 +266,11 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   const statusLabel: Record<string, string> = {
     uploading: 'Uploading', processing: 'Processing...', error: 'Failed',
   };
+
+  const batchPercent = batchTotal > 0
+    ? Math.min(100, Math.round((batchDone * 100 + uploadingFiles.reduce((sum, f) => sum + (f.progress || 0), 0)) / batchTotal))
+    : 0;
+  const batchFailed = uploadingFiles.filter(f => f.status === 'error').length;
 
   return (
     <AppShell
@@ -260,6 +320,19 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
 
             {uploadingFiles.length > 0 && (
               <div className={styles.uploadQueue}>
+                {batchTotal > 0 && (
+                  <div style={{ marginBottom: 'var(--space-3)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', font: 'var(--text-label-md)', color: 'var(--color-on-surface-variant)', marginBottom: 4 }}>
+                      <span>
+                        Batch: {batchDone}/{batchTotal} done · {batchPercent}%
+                        {batchFailed > 0 ? ` (+${batchFailed} failed)` : ''}
+                      </span>
+                    </div>
+                    <div className={styles.queueProgress}>
+                      <div className={styles.queueProgressFill} style={{ width: `${batchPercent}%` }} />
+                    </div>
+                  </div>
+                )}
                 <h3 className={styles.sectionTitle}>Upload Queue ({uploadingFiles.length})</h3>
                 {uploadingFiles.map(f => (
                   <div key={f.id} className={styles.queueItem}>
@@ -272,9 +345,12 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                       <div className={styles.queueProgress}>
                         <div className={styles.queueProgressFill} style={{ width: `${f.progress}%` }} />
                       </div>
+                      {f.stage && (
+                        <span className={styles.queueItemSize} style={{ display: 'block', marginTop: 2 }}>{f.stage}</span>
+                      )}
                     </div>
                     <Badge variant={statusVariant[f.status]} color={statusColor[f.status]}>
-                      {f.status === 'uploading' ? `${f.progress}%` : statusLabel[f.status]}
+                      {f.status === 'error' ? statusLabel[f.status] : `${f.progress}%`}
                     </Badge>
                   </div>
                 ))}

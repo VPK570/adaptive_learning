@@ -63,6 +63,10 @@ def calculate_file_hash(filepath: str) -> str:
     return sha256_hash.hexdigest()
 
 
+def _valid_image_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [i for i in items if isinstance(i.get("image_b64"), str) and len(i["image_b64"]) >= 100]
+
+
 class RAGPipeline:
     def __init__(self):
         self.top_k = settings.RAG_TOP_K
@@ -137,16 +141,12 @@ class RAGPipeline:
         image_items: list[dict[str, Any]],
         topic: str = "",
         metadata: dict[str, Any] | None = None,
+        progress_cb: Any = None,
     ) -> dict[str, Any]:
         if not image_items:
             return {"chunks_ingested": 0, "skipped": 0}
 
-        valid_items = []
-        for item in image_items:
-            b64 = item["image_b64"]
-            if not isinstance(b64, str) or len(b64) < 100:
-                continue
-            valid_items.append(item)
+        valid_items = _valid_image_items(image_items)
 
         if not valid_items:
             return {"chunks_ingested": 0, "skipped": len(image_items)}
@@ -154,7 +154,11 @@ class RAGPipeline:
         if len(valid_items) > self.image_max_per_pdf:
             valid_items = valid_items[:self.image_max_per_pdf]
 
-        result = await client.embed_images(valid_items, max_batch_size=self.image_max_batch)
+        result = await client.embed_images(
+            valid_items,
+            max_batch_size=self.image_max_batch,
+            on_progress=progress_cb,
+        )
         embeddings = result["embeddings"]
         skipped = len(image_items) - len(valid_items) + result["skipped"]
 
@@ -195,6 +199,7 @@ class RAGPipeline:
         metadata: dict[str, Any] | None = None,
         file_size: int = 0,
         file_url: str = "",
+        progress_cb: Any = None,
     ) -> dict[str, Any]:
         db = await get_db()
         content_hash = calculate_file_hash(filepath)
@@ -242,6 +247,9 @@ class RAGPipeline:
         # ── Late chunking pipeline: detect sections → classify → chunk within topics ──
         sections = detect_sections(pages_content) if pages_content else []
 
+        if progress_cb:
+            progress_cb("classifying", 0, 0)
+
         classifications = None
         if sections:
             try:
@@ -273,6 +281,15 @@ class RAGPipeline:
 
         all_chunks = chunk_by_topic_regions(topic_regions, self.chunk_size, self.overlap)
 
+        n_text = sum(1 for c in all_chunks if c.text.strip())
+        n_images = min(len(_valid_image_items(all_image_items)), self.image_max_per_pdf)
+        total_units = n_text + 20 * n_images
+        text_done = 0
+
+        def _emit(stage: str, done: int, **extra) -> None:
+            if progress_cb:
+                progress_cb(stage, done, total_units, **extra)
+
         # Embed and store text chunks (grouped by topic for batch embedding)
         text_chunks_ingested = 0
         chunks_to_insert = []
@@ -297,6 +314,9 @@ class RAGPipeline:
                         except Exception:
                             embeddings.append(None)
 
+                text_done += len(texts)
+                _emit("text", text_done)
+
                 for chunk, emb in zip(valid_chunks, embeddings):
                     if emb is None:
                         continue
@@ -316,9 +336,18 @@ class RAGPipeline:
                 text_chunks_ingested = len(chunks_to_insert)
 
         # Images (unchanged)
+        def _image_progress(done_images: int, images_total: int) -> None:
+            _emit("images", text_done + 20 * done_images,
+                  images_done=done_images, images_total=images_total)
+
         image_result = {"chunks_ingested": 0, "skipped": 0}
         if all_image_items:
-            image_result = await self.ingest_images(course_code, document_title, all_image_items, topic, metadata)
+            image_result = await self.ingest_images(
+                course_code, document_title, all_image_items, topic, metadata,
+                progress_cb=_image_progress if progress_cb else None,
+            )
+
+        _emit("finalizing", total_units)
 
         # ── Coverage calculation ──
         total_chunks = len(chunks_to_insert)

@@ -104,6 +104,22 @@ class TestSelfHostedProviderRouter:
         await router.aclose()
 
     @pytest.mark.asyncio
+    async def test_embed_images_reports_batch_progress(self):
+        router = ProviderRouter()
+        progress = []
+        batches = AsyncMock(side_effect=lambda batch: [[0.1] for _ in batch])
+        with patch.object(router, "_embed_image_batch", new=batches):
+            res = await router.embed_images(
+                [{"text": f"img{i}", "image_b64": "A" * 100, "mime_type": "image/png"} for i in range(5)],
+                max_batch_size=2,
+                on_progress=lambda done, total: progress.append((done, total)),
+            )
+
+        assert progress == [(2, 5), (4, 5), (5, 5)]
+        assert len(res["embeddings"]) == 5
+        await router.aclose()
+
+    @pytest.mark.asyncio
     async def test_self_hosted_fallback_to_gemini(self, monkeypatch):
         monkeypatch.setattr("app.provider_router.settings.LLM_PROVIDER", "self_hosted")
         monkeypatch.setattr("app.provider_router.settings.SELF_HOSTED_BASE_URL", "http://gpu.local:8000/v1")

@@ -14,7 +14,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, AsyncGenerator
+from typing import Any, AsyncGenerator, Callable
 
 import httpx
 
@@ -469,6 +469,7 @@ class ProviderRouter:
         self,
         items: list[dict[str, Any]],
         max_batch_size: int = 5,
+        on_progress: Callable[[int, int], None] | None = None,
     ) -> dict[str, Any]:
         if not items:
             return {"embeddings": [], "skipped": 0, "failed_batches": 0}
@@ -486,6 +487,8 @@ class ProviderRouter:
                 skipped += len(batch)
                 if failed_batches == 1:
                     logger.error("  [embed_images] Batch %d failed (skipping %d images): %s", batch_num, len(batch), str(e)[:100])
+            if on_progress:
+                on_progress(i + len(batch), len(items))
         return {"embeddings": all_embeddings, "skipped": skipped, "failed_batches": failed_batches}
 
     async def _embed_image_batch(self, items: list[dict[str, Any]]) -> list[list[float]]:

@@ -15,6 +15,7 @@ async def get_task_status(task_id: str, _=Depends(get_current_user_from_request)
         "status": result.state,
         "result": result.result if result.successful() else None,
         "error": str(result.result) if result.failed() else None,
+        "progress": result.info if result.state == "PROGRESS" and isinstance(result.info, dict) else None,
     }
 
 

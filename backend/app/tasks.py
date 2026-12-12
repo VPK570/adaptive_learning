@@ -73,6 +73,14 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
     else:
         shutil.move(filepath, str(permanent_path))
 
+    def _progress(stage: str, done: int, total: int, **extra) -> None:
+        self.update_state(state="PROGRESS", meta={
+            "stage": stage, "done": done, "total": total,
+            "percent": int(done * 100 / total) if total else 0, **extra,
+        })
+
+    _progress("extracting", 0, 1)
+
     from app.rag import RAGPipeline
     rag = RAGPipeline()
     try:
@@ -84,6 +92,7 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
             metadata=metadata,
             file_size=file_size,
             file_url=file_url,
+            progress_cb=_progress,
         ))
         result["doc_id"] = doc_id
         return result
