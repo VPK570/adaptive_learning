@@ -77,6 +77,33 @@ class TestSelfHostedProviderRouter:
         await router.aclose()
 
     @pytest.mark.asyncio
+    async def test_self_hosted_multimodal_image_uses_content_arrays(self, monkeypatch):
+        monkeypatch.setattr("app.provider_router.settings.EMBEDDING_PROVIDER", "self_hosted")
+        monkeypatch.setattr("app.provider_router.settings.SELF_HOSTED_BASE_URL", "http://gpu.local:8000/v1")
+        monkeypatch.setattr("app.provider_router.settings.SELF_HOSTED_EMBED_URL", "http://embed.local:8001/v1")
+        monkeypatch.setattr("app.provider_router.settings.SELF_HOSTED_EMBED_MODEL", "Qwen/Qwen3-VL-Embedding-8B")
+        monkeypatch.setattr("app.provider_router.settings.SELF_HOSTED_MULTIMODAL_EMBED", True)
+        monkeypatch.setattr("app.provider_router.settings.SELF_HOSTED_API_KEY", "")
+
+        router = ProviderRouter()
+        mock_resp = MagicMock()
+        mock_resp.is_success = True
+        mock_resp.json.return_value = {"data": [{"embedding": [0.1] * 4096}]}
+
+        with patch.object(router._client, "post", new=AsyncMock(return_value=mock_resp)) as mock_post:
+            res = await router.embed_images([{"text": "diagram caption", "image_b64": "AAAA", "mime_type": "image/png"}])
+
+        assert len(res["embeddings"][0]) == 4096
+        sent = mock_post.call_args.kwargs["json"]["input"]
+        assert len(sent) == 1
+        assert sent[0]["content"][0] == {"type": "text", "text": "diagram caption"}
+        assert sent[0]["content"][1] == {
+            "type": "image_url",
+            "image_url": {"url": "data:image/png;base64,AAAA"},
+        }
+        await router.aclose()
+
+    @pytest.mark.asyncio
     async def test_self_hosted_fallback_to_gemini(self, monkeypatch):
         monkeypatch.setattr("app.provider_router.settings.LLM_PROVIDER", "self_hosted")
         monkeypatch.setattr("app.provider_router.settings.SELF_HOSTED_BASE_URL", "http://gpu.local:8000/v1")

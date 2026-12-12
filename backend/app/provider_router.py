@@ -489,10 +489,7 @@ class ProviderRouter:
         return {"embeddings": all_embeddings, "skipped": skipped, "failed_batches": failed_batches}
 
     async def _embed_image_batch(self, items: list[dict[str, Any]]) -> list[list[float]]:
-        if self._embedding_provider == "self_hosted" and self._self_hosted_multimodal_embed:
-            return [await self._embed_image_message(item) for item in items]
-
-        if self._embedding_provider == "self_hosted":
+        if self._embedding_provider == "self_hosted" and not self._self_hosted_multimodal_embed:
             text_inputs = [item.get("text", "") or "image" for item in items]
             data = await self._embed_post(text_inputs, timeout=180, context="embed_image_batch_text")
         else:
@@ -517,36 +514,6 @@ class ProviderRouter:
         if "data" not in data:
             raise ValueError(f"No 'data' in response: {str(data)[:200]}")
         return [item["embedding"] for item in data["data"]]
-
-    async def _embed_image_message(self, item: dict[str, Any]) -> list[float]:
-        text = item.get("text", "")
-        b64_str = item["image_b64"]
-        mime = item.get("mime_type", "image/png")
-        content: list[dict[str, Any]] = [
-            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64_str}"}},
-            {"type": "text", "text": text},
-        ]
-        messages = [
-            {"role": "system", "content": [{"type": "text", "text": "Represent the user's input."}]},
-            {"role": "user", "content": content},
-            {"role": "assistant", "content": [{"type": "text", "text": ""}]},
-        ]
-        base_url, headers_fn, keyring, model, allow_empty = self._resolve_embed_provider()
-        data = await self._api_post(
-            base_url, "/embeddings", headers_fn, keyring,
-            {
-                "model": model,
-                "messages": messages,
-                "encoding_format": "float",
-                "continue_final_message": True,
-                "add_special_tokens": True,
-            },
-            timeout=180, context="embed_image_message",
-            allow_empty_key=allow_empty,
-        )
-        if not data.get("data"):
-            raise ValueError(f"No 'data' in response: {str(data)[:200]}")
-        return data["data"][0]["embedding"]
 
     async def rerank(self, query: str, documents: list[str], top_n: int) -> list[dict[str, Any]]:
         if not settings.RERANK_URL:

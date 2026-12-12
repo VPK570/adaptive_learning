@@ -1,6 +1,7 @@
-# GPU override: fully local stack (vLLM chat + embedding, no reranker).
+# GPU override: fully local stack (vLLM chat on GPU + llama.cpp embedding on CPU, no reranker).
 # Requires an NVIDIA GPU with compute capability >= 8.0 and 16 GB VRAM.
-# Fresh deployment gets a new DB; first start downloads ~14 GB of models into ./models/hf-cache.
+# Fresh deployment gets a new DB; download the GGUF model + mmproj into ./models/gguf first (~9 GB):
+#   https://huggingface.co/mradermacher/Qwen3-VL-Embedding-8B-GGUF
 # Run with:
 #   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 services:
@@ -21,9 +22,9 @@ services:
       - --served-model-name
       - local-vlm
       - --max-model-len
-      - "6144"
+      - "8192"
       - --gpu-memory-utilization
-      - "0.56"
+      - "0.90"
       - --host
       - 0.0.0.0
       - --port
@@ -45,48 +46,40 @@ services:
 
   embed:
     container_name: embed
-    image: vllm/vllm-openai:v0.34.0
+    image: ghcr.io/ggml-org/llama.cpp:server-b11240
     restart: unless-stopped
-    user: "0:0"
-    gpus: all
-    ipc: host
-    environment:
-      - HF_HOME=/models/hf-cache
     volumes:
       - ./models:/models
     command:
-      - --model
-      - gonuit/Qwen3-VL-Embedding-8B-AWQ-4bit
-      - --runner
-      - pooling
-      - --convert
-      - embed
-      - --served-model-name
+      - -m
+      - /models/gguf/Qwen3-VL-Embedding-8B.Q6_K.gguf
+      - --mmproj
+      - /models/gguf/Qwen3-VL-Embedding-8B.mmproj-f16.gguf
+      - --embedding
+      - --pooling
+      - last
+      - --alias
       - Qwen/Qwen3-VL-Embedding-8B
-      - --max-model-len
-      - "2048"
-      - --gpu-memory-utilization
-      - "0.37"
-      - --max-num-seqs
-      - "1"
+      - -c
+      - "4096"
       - --host
       - 0.0.0.0
       - --port
       - "8000"
     expose:
       - "8000"
-    mem_limit: 6g
+    mem_limit: 12g
     logging:
       driver: json-file
       options:
         max-size: "50m"
         max-file: "3"
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8000"]
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 1800s
+      start_period: 600s
 
   backend:
     environment:
@@ -100,6 +93,7 @@ services:
       SELF_HOSTED_EMBED_URL: http://embed:8000/v1
       SELF_HOSTED_EMBED_MODEL: Qwen/Qwen3-VL-Embedding-8B
       SELF_HOSTED_MULTIMODAL_EMBED: "true"
+      IMAGE_MAX_BATCH_SIZE: "1"
       EMBEDDING_DIM: "4096"
       RERANK_ENABLED: "false"
       RERANK_URL: ""
@@ -121,6 +115,7 @@ services:
       SELF_HOSTED_EMBED_URL: http://embed:8000/v1
       SELF_HOSTED_EMBED_MODEL: Qwen/Qwen3-VL-Embedding-8B
       SELF_HOSTED_MULTIMODAL_EMBED: "true"
+      IMAGE_MAX_BATCH_SIZE: "1"
       EMBEDDING_DIM: "4096"
       RERANK_ENABLED: "false"
       RERANK_URL: ""
