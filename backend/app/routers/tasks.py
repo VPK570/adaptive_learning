@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends
 
 from app.auth import get_current_user_from_request, require_role
 from app.scheduler import run_nightly_scheduler
@@ -26,8 +26,6 @@ async def revoke_task(task_id: str, _=Depends(require_role("faculty", "admin")))
 
 
 @router.post("/scheduler/run")
-async def trigger_scheduler(request: Request):
-    if request.state.user.get("role") != "admin":
-        raise HTTPException(403, "Admin only")
+async def trigger_scheduler(_=Depends(require_role("admin"))):
     await run_nightly_scheduler()
     return {"status": "scheduler ran"}

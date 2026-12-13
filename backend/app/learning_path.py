@@ -18,10 +18,16 @@ class TopicPrerequisiteGraph:
             graph.setdefault(from_topic, set())
         return graph
 
-    async def get_zpd_candidates(self, student_id: str, course_code: str, mastery_threshold: float = 0.7) -> list[dict]:
-        from app.knowledge_state import KnowledgeStateManager
-        ksm = KnowledgeStateManager()
-        states = await ksm.get_student_course_states(student_id, course_code)
+    async def get_zpd_candidates(
+        self,
+        student_id: str,
+        course_code: str,
+        mastery_threshold: float = 0.7,
+        states: list[dict] | None = None,
+    ) -> list[dict]:
+        if states is None:
+            from app.knowledge_state import KnowledgeStateManager
+            states = await KnowledgeStateManager().get_student_course_states(student_id, course_code)
 
         topic_mastery: dict[str, float] = {}
         for s in states:

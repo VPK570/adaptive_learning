@@ -1,7 +1,6 @@
 """Classifies student questions into Bloom's Taxonomy levels via LLM."""
 
-import json
-
+from app.llm_json import safe_json_parse
 from app.provider_router import router as client
 
 CLASSIFY_PROMPT = """Classify this student question into one Bloom's Taxonomy cognitive level.
@@ -69,13 +68,13 @@ async def classify_bloom_levels(questions: list[str]) -> list[int | None]:
                 temperature=0.1,
                 max_tokens=100,
             )
-            parsed = json.loads(response.strip())
+            parsed = safe_json_parse(response)
             if isinstance(parsed, list):
                 for q, level in zip(unclassified, parsed):
                     if isinstance(level, int) and 1 <= level <= 6:
                         _bloom_cache[q] = level
                         results[q] = level
-        except (ValueError, TypeError, json.JSONDecodeError):
+        except (ValueError, TypeError):
             pass
 
     return [results.get(q) for q in questions]

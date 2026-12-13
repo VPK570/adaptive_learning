@@ -25,6 +25,16 @@ def _compute_streak(days: list[date]) -> int:
     return streak
 
 
+def _serialize_query_log(r: dict) -> dict:
+    return {
+        "id": str(r["id"]),
+        "course_code": r["course_code"],
+        "question": r["question"],
+        "timestamp": str(r.get("timestamp")) if r.get("timestamp") else None,
+        "out_of_scope": r.get("out_of_scope", False),
+    }
+
+
 async def get_course_mastery(user_email: str, course_code: str) -> float:
     db = await SurrealDBManager.get_db()
     rows = await db.query(
@@ -106,7 +116,7 @@ async def get_student_course_map(user_email: str, course_code: str) -> dict:
         })
 
     graph = TopicPrerequisiteGraph()
-    candidates = await graph.get_zpd_candidates(user_email, course_code)
+    candidates = await graph.get_zpd_candidates(user_email, course_code, states=states)
     if not candidates:
         # ponytail: no prereq graph — fall back to lowest-mastery unmastered topics
         not_mastered = sorted(
@@ -158,16 +168,7 @@ async def get_unanswered_questions(course_code: str):
         {"code": course_code},
     )
     rows = result if result else []
-    return [
-        {
-            "id": str(r["id"]),
-            "course_code": r["course_code"],
-            "question": r["question"],
-            "timestamp": str(r.get("timestamp")) if r.get("timestamp") else None,
-            "out_of_scope": r.get("out_of_scope", False),
-        }
-        for r in rows
-    ]
+    return [_serialize_query_log(r) for r in rows]
 
 
 async def get_coverage(course_code: str):
@@ -226,18 +227,8 @@ async def _compute_topic_insights(course_code: str, course_logs: list) -> dict:
     }
 
 
-async def get_analytics(course_code: str):
-    course_code = validate_course_code(course_code)
-    db = await SurrealDBManager.get_db()
-    result = await db.query(
-        "SELECT * FROM query_log WHERE course_code = $code ORDER BY timestamp DESC",
-        {"code": course_code},
-    )
-    rows = result if result else []
-    course_logs = rows
-
-    questions = [row["question"] for row in course_logs]
-    top_questions = Counter(questions).most_common(10)
+async def _summarize_query_logs(course_code: str, course_logs: list) -> dict:
+    top_questions = Counter(row["question"] for row in course_logs).most_common(10)
 
     dates = []
     for row in course_logs:
@@ -247,31 +238,30 @@ async def get_analytics(course_code: str):
                 dates.append(datetime.fromisoformat(str(ts).replace("Z", "+00:00")).strftime("%Y-%m-%d"))
             except (ValueError, TypeError):
                 pass
-    questions_per_day = dict(Counter(dates))
 
     recent = sorted(course_logs, key=lambda x: x.get("timestamp") or "", reverse=True)[:10]
-
     insights = await _compute_topic_insights(course_code, course_logs)
-    feedback = await get_feedback_stats(course_code)
 
     return {
         "top_questions": [{"question": q, "count": c} for q, c in top_questions],
-        "questions_per_day": questions_per_day,
+        "questions_per_day": dict(Counter(dates)),
         "weak_topics": insights["weak_topics"],
         "suggested_revision": insights["suggested_revision"],
         "topic_coverage": insights["topic_coverage"],
-        "feedback": feedback,
-        "recent_questions": [
-            {
-                "id": str(r["id"]),
-                "course_code": r["course_code"],
-                "question": r["question"],
-                "timestamp": str(r.get("timestamp")) if r.get("timestamp") else None,
-                "out_of_scope": r.get("out_of_scope", False),
-            }
-            for r in recent
-        ],
+        "recent_questions": [_serialize_query_log(r) for r in recent],
     }
+
+
+async def get_analytics(course_code: str):
+    course_code = validate_course_code(course_code)
+    db = await SurrealDBManager.get_db()
+    result = await db.query(
+        "SELECT * FROM query_log WHERE course_code = $code ORDER BY timestamp DESC",
+        {"code": course_code},
+    )
+    summary = await _summarize_query_logs(course_code, result if result else [])
+    summary["feedback"] = await get_feedback_stats(course_code)
+    return summary
 
 
 async def get_feedback_stats(course_code: str) -> dict:
@@ -321,45 +311,9 @@ async def get_my_analytics(user_email: str, course_code: str):
         "SELECT * FROM query_log WHERE course_code = $code AND user_id = $uid ORDER BY timestamp DESC",
         {"code": course_code, "uid": user_email},
     )
-    rows = result if result else []
-    course_logs = rows
-
-    questions = [row["question"] for row in course_logs]
-    top_questions = Counter(questions).most_common(10)
-
-    dates = []
-    for row in course_logs:
-        ts = row.get("timestamp")
-        if ts:
-            try:
-                dates.append(datetime.fromisoformat(str(ts).replace("Z", "+00:00")).strftime("%Y-%m-%d"))
-            except (ValueError, TypeError):
-                pass
-    questions_per_day = dict(Counter(dates))
-
-    recent = sorted(course_logs, key=lambda x: x.get("timestamp") or "", reverse=True)[:10]
-
-    insights = await _compute_topic_insights(course_code, course_logs)
-    bloom_mastery = await get_student_bloom_mastery(user_email, course_code)
-
-    return {
-        "top_questions": [{"question": q, "count": c} for q, c in top_questions],
-        "questions_per_day": questions_per_day,
-        "weak_topics": insights["weak_topics"],
-        "suggested_revision": insights["suggested_revision"],
-        "topic_coverage": insights["topic_coverage"],
-        "bloom_mastery": bloom_mastery,
-        "recent_questions": [
-            {
-                "id": str(r["id"]),
-                "course_code": r["course_code"],
-                "question": r["question"],
-                "timestamp": str(r.get("timestamp")) if r.get("timestamp") else None,
-                "out_of_scope": r.get("out_of_scope", False),
-            }
-            for r in recent
-        ],
-    }
+    summary = await _summarize_query_logs(course_code, result if result else [])
+    summary["bloom_mastery"] = await get_student_bloom_mastery(user_email, course_code)
+    return summary
 
 
 async def get_all_questions(course_code: str):
@@ -370,13 +324,4 @@ async def get_all_questions(course_code: str):
         {"code": course_code},
     )
     rows = result if result else []
-    return [
-        {
-            "id": str(r["id"]),
-            "course_code": r["course_code"],
-            "question": r["question"],
-            "timestamp": str(r.get("timestamp")) if r.get("timestamp") else None,
-            "out_of_scope": r.get("out_of_scope", False),
-        }
-        for r in rows
-    ]
+    return [_serialize_query_log(r) for r in rows]

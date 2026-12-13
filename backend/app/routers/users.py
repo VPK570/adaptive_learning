@@ -37,14 +37,16 @@ async def get_current_user(user: dict = Depends(get_current_user_from_request)):
 async def update_current_user(body: UpdateUserRequest, user: dict = Depends(get_current_user_from_request)):
     email = user["email"]
     db = await SurrealDBManager.get_db()
-    result = await db.query("SELECT * FROM user WHERE email = $email", {"email": email})
+
+    if body.name is not None:
+        result = await db.query(
+            "UPDATE user SET name = $name WHERE email = $email RETURN AFTER",
+            {"name": body.name, "email": email},
+        )
+    else:
+        result = await db.query("SELECT * FROM user WHERE email = $email", {"email": email})
+
     rows = result if result else []
     if not rows:
         raise HTTPException(404, "User not found")
-
-    if body.name is not None:
-        await db.query("UPDATE user SET name = $name WHERE email = $email", {"name": body.name, "email": email})
-
-    result = await db.query("SELECT * FROM user WHERE email = $email", {"email": email})
-    rows = result if result else []
     return _serialize(rows[0])

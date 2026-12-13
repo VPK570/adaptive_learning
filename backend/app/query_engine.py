@@ -10,10 +10,11 @@ logger = logging.getLogger(__name__)
 
 from app.citation import extract_all_citations, parse_citation, remove_uncited_claims, validate_citations
 from app.config import settings
-from app.db import get_db
+from app.courses import build_course_context
 from app.gatekeeper import gatekeeper
 from app.knowledge_state import BLOOM_LABELS, BLOOM_PROMPTS
 from app.provider_router import router as client
+from app.query_enhancer import enhanced_queries
 from app.rag import RAGPipeline
 from app.validation import sanitize_student_query
 from app.verifier import verifier
@@ -190,6 +191,14 @@ def build_tutor_prompt(
     ]
 
 
+def _chunk_counts(chunks: list[dict]) -> dict[str, int]:
+    return {
+        "chunks_retrieved": len(chunks),
+        "text_chunks": len([c for c in chunks if c.get("content_type") != "image"]),
+        "image_chunks": len([c for c in chunks if c.get("content_type") == "image"]),
+    }
+
+
 class QueryEngine:
     def __init__(self):
         self._rag_pipeline: RAGPipeline | None = None
@@ -202,51 +211,47 @@ class QueryEngine:
         return self._rag_pipeline
 
     async def _get_course_context(self, course_code: str) -> dict:
-        from app.courses import get_all_courses_data
-        from app.topics import get_course_topics
+        return await build_course_context(course_code)
 
-        courses = await get_all_courses_data()
-        course_info = next((c for c in courses if c["course_code"] == course_code), {})
+    async def _retrieve_and_build_messages(
+        self,
+        query: str,
+        course_code: str,
+        course_ctx: dict,
+        history: list[dict] | None = None,
+        language: str = "English",
+        mastery: float | None = None,
+        top_k: int = 5,
+        bloom_level: int | None = None,
+        source_titles: list[str] | None = None,
+        topics: list[str] | None = None,
+    ) -> tuple[list[dict], list[dict[str, str]]]:
+        search_queries = await enhanced_queries(query, course_ctx)
+        logger.info("SEARCH_QUERIES: %s", search_queries)
 
-        db = await get_db()
-        rows = await db.query(
-            "SELECT source_title, text, page FROM text_chunk WHERE course_code = $code ORDER BY source_title, page LIMIT 50",
-            {"code": course_code},
-        ) or []
-        doc_previews = []
-        seen = set()
-        for r in rows:
-            title = r["source_title"]
-            if title not in seen:
-                seen.add(title)
-                doc_previews.append({
-                    "name": title,
-                    "preview": (r.get("text") or "")[:200],
-                })
+        all_chunks = await self.rag_pipeline.retrieve_many(
+            search_queries,
+            course_code=course_code,
+            top_k=top_k,
+            source_titles=source_titles,
+            topics=topics,
+        )
+        logger.info("RETRIEVE: queries=%d got %d chunks", len(search_queries), len(all_chunks))
+        chunks = all_chunks[: top_k * 2]
+        if not chunks:
+            logger.info("NO_CHUNKS: no chunks found, LLM will answer from general knowledge")
 
-        topic_rows = await db.query(
-            "SELECT topic, count() as cnt FROM text_chunk WHERE course_code = $code AND topic != '' GROUP BY topic",
-            {"code": course_code},
-        ) or []
-        topic_coverage = {r["topic"]: r["cnt"] for r in topic_rows}
-
-        topics = await get_course_topics(course_code)
-        if topics:
-            lines = []
-            for t in topics:
-                subs = "; ".join(t.get("subtopics", []))
-                lines.append(f"{t['topic_name']}" + (f" — {subs}" if subs else ""))
-            curriculum_text = "\n".join(lines)
-        else:
-            curriculum_text = ""
-
-        return {
-            "course_name": course_info.get("course_name", course_code),
-            "course_description": course_info.get("description", ""),
-            "documents": doc_previews,
-            "curriculum_topics": curriculum_text,
-            "topic_coverage": topic_coverage,
-        }
+        messages = build_tutor_prompt(
+            query=query,
+            course_code=course_code,
+            course_name=course_ctx["course_name"],
+            chunks=chunks,
+            history=history or [],
+            language=language,
+            mastery=mastery,
+            bloom_level=bloom_level,
+        )
+        return chunks, messages
 
     async def query_stream(
         self,
@@ -269,45 +274,17 @@ class QueryEngine:
         )
         logger.info("GATEKEEPER: is_relevant=%s enabled=%s refusal=%s", is_relevant, settings.GATEKEEPER_ENABLED, refusal)
 
-        if settings.QUERY_ENHANCER_ENABLED:
-            from app.query_enhancer import generate_search_queries
-            search_queries = await generate_search_queries(
-                query, course_ctx,
-                num_queries=settings.QUERY_ENHANCER_NUM_QUERIES,
-                model=settings.QUIZ_MODEL,
-            )
-        else:
-            search_queries = [query]
-        logger.info("SEARCH_QUERIES: %s", search_queries)
-
-        all_chunks = await self.rag_pipeline.retrieve_many(
-            search_queries,
-            course_code=course_code,
-            top_k=top_k,
-            source_titles=source_titles,
-            topics=topics,
-        )
-        logger.info("RETRIEVE: queries=%d got %d chunks", len(search_queries), len(all_chunks))
-        chunks = all_chunks[: top_k * 2]
-        logger.info("CHUNKS: total unique=%d", len(chunks))
-        for i, c in enumerate(chunks):
-            preview = (c.get("text") or "")[:200]
-            logger.info("  chunk[%d]: source=%s score=%.3f type=%s text=%s",
-                        i, c.get("source_title"), round(1 - c.get("distance", 0), 3),
-                        c.get("content_type"), preview)
-
-        if not chunks:
-            logger.info("NO_CHUNKS: no chunks found, LLM will answer from general knowledge")
-
-        messages = build_tutor_prompt(
+        chunks, messages = await self._retrieve_and_build_messages(
             query=query,
             course_code=course_code,
-            course_name=course_ctx["course_name"],
-            chunks=chunks,
-            history=history or [],
+            course_ctx=course_ctx,
+            history=history,
             language=language,
             mastery=mastery,
+            top_k=top_k,
             bloom_level=bloom_level,
+            source_titles=source_titles,
+            topics=topics,
         )
 
         strategy_prompt = messages + [
@@ -354,9 +331,7 @@ class QueryEngine:
             "verification_reason": reason if not is_valid else "",
             "topic": top_topic,
             "cited_sources": actually_cited,
-            "chunks_retrieved": len(chunks),
-            "text_chunks": len([c for c in chunks if c.get("content_type") != "image"]),
-            "image_chunks": len([c for c in chunks if c.get("content_type") == "image"]),
+            **_chunk_counts(chunks),
         }
 
     async def query(
@@ -388,34 +363,17 @@ class QueryEngine:
                 "image_chunks": 0,
             }
 
-        if settings.QUERY_ENHANCER_ENABLED:
-            from app.query_enhancer import generate_search_queries
-            search_queries = await generate_search_queries(
-                query, course_ctx,
-                num_queries=settings.QUERY_ENHANCER_NUM_QUERIES,
-                model=settings.QUIZ_MODEL,
-            )
-        else:
-            search_queries = [query]
-
-        all_chunks = await self.rag_pipeline.retrieve_many(
-            search_queries,
-            course_code=course_code,
-            top_k=top_k,
-            source_titles=source_titles,
-            topics=topics,
-        )
-        chunks = all_chunks[: top_k * 2]
-
-        messages = build_tutor_prompt(
+        chunks, messages = await self._retrieve_and_build_messages(
             query=query,
             course_code=course_code,
-            course_name=course_ctx["course_name"],
-            chunks=chunks,
-            history=history or [],
+            course_ctx=course_ctx,
+            history=history,
             language=language,
             mastery=mastery,
+            top_k=top_k,
             bloom_level=bloom_level,
+            source_titles=source_titles,
+            topics=topics,
         )
 
         response_text = await client.chat(messages, temperature=0.3, images=images)
@@ -434,7 +392,5 @@ class QueryEngine:
         return {
             "response": response_text,
             "cited_sources": actually_cited,
-            "chunks_retrieved": len(chunks),
-            "text_chunks": len([c for c in chunks if c.get("content_type") != "image"]),
-            "image_chunks": len([c for c in chunks if c.get("content_type") == "image"]),
+            **_chunk_counts(chunks),
         }

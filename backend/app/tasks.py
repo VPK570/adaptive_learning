@@ -57,12 +57,8 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
     pdfs_dir = Path(settings.STORAGE_DIR) / "pdfs" / course_code
     pdfs_dir.mkdir(parents=True, exist_ok=True)
 
-    import hashlib
-    sha256 = hashlib.sha256()
-    with open(filepath, "rb") as f:
-        for block in iter(lambda: f.read(4096), b""):
-            sha256.update(block)
-    content_hash = sha256.hexdigest()
+    from app.rag import RAGPipeline, calculate_file_hash
+    content_hash = calculate_file_hash(filepath)
     doc_id = content_hash[:16]
     permanent_path = pdfs_dir / f"{doc_id}.pdf"
     file_url = f"/pdfs/{course_code}/{doc_id}.pdf"
@@ -81,7 +77,6 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
 
     _progress("extracting", 0, 1)
 
-    from app.rag import RAGPipeline
     rag = RAGPipeline()
     try:
         result = _worker_loop.run_until_complete(rag.ingest_pdf(

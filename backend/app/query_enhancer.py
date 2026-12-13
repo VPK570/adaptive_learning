@@ -1,6 +1,7 @@
 import logging
 from typing import Any
 
+from app.config import settings
 from app.provider_router import router as client
 
 logger = logging.getLogger(__name__)
@@ -76,3 +77,15 @@ async def generate_search_queries(
     except Exception as e:
         logger.warning("[QueryEnhancer] Error generating queries: %s", e)
         return [query]
+
+
+async def enhanced_queries(query: str, course_context: dict[str, Any]) -> list[str]:
+    if not settings.QUERY_ENHANCER_ENABLED:
+        return [query]
+    return await generate_search_queries(
+        query,
+        course_context,
+        num_queries=settings.QUERY_ENHANCER_NUM_QUERIES,
+        model=settings.QUIZ_MODEL,
+    )
+
