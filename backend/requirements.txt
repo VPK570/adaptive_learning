@@ -10,12 +10,10 @@ python-multipart==0.0.34
 pytest==9.2.0
 pytest-asyncio==1.5.0
 tiktoken
-passlib[bcrypt]
 bcrypt>=5.1.0,<5.2
 python-jose[cryptography]
 pydantic[email]
 slowapi
-nltk
 celery[redis]
 redis>=8.2.0
 pytesseract

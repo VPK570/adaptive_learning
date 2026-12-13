@@ -26,14 +26,6 @@ class QueryRequest(BaseModel):
     topics: list[str] = Field(default_factory=list)
 
 
-class QueryResponse(BaseModel):
-    response: str
-    cited_sources: list
-    chunks_retrieved: int
-    text_chunks: int
-    image_chunks: int
-
-
 class ChunkItem(BaseModel):
     chunk_id: str
     text: str

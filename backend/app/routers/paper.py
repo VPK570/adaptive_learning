@@ -1,10 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.auth import require_role
-from app.deps import get_rag
 from app.paper_export import paper_to_latex, paper_to_pdf
 from app.paper_generator import generate_paper
-from app.rag import RAGPipeline
 from app.schemas import PaperExportRequest, PaperRequest
 from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
 
@@ -14,7 +12,7 @@ router = APIRouter()
 @router.post("/generate-paper")
 async def create_paper(
     body: PaperRequest,
-    rag: RAGPipeline = Depends(get_rag),
+    request: Request,
     _=Depends(require_role("faculty", "admin")),
 ):
     course_code = validate_course_code(body.course_code)
@@ -42,7 +40,7 @@ async def create_paper(
         " ".join(sanitized_topics) if sanitized_topics else "overview of the course"
     )
 
-    chunks = await rag.retrieve(
+    chunks = await request.app.state.rag.retrieve(
         query=query_str, course_code=course_code, top_k=body.top_k
     )
 

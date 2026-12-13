@@ -1,10 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.auth import get_current_user_from_request, require_role
 from app.courses import create_course, delete_course, get_all_courses_data, update_course
-from app.curriculum import CurriculumManager
-from app.deps import get_curriculum, get_rag
-from app.rag import RAGPipeline
 from app.schemas import CourseCreate, CourseUpdate
 from app.validation import validate_course_code
 
@@ -12,13 +9,13 @@ router = APIRouter()
 
 
 @router.get("/courses/{course_code}")
-async def get_course(course_code: str, rag: RAGPipeline = Depends(get_rag)):
+async def get_course(course_code: str, request: Request):
     course_code = validate_course_code(course_code)
     courses = await get_all_courses_data()
     course = next((c for c in courses if c["course_code"] == course_code), None)
     if not course:
         raise HTTPException(404, f"Course {course_code} not found")
-    stats = await rag.get_course_stats(course_code)
+    stats = await request.app.state.rag.get_course_stats(course_code)
     course["doc_count"] = len(stats.get("documents", []))
     course["chunk_count"] = stats.get("total_chunks", 0)
     course["documents"] = stats.get("documents", [])
@@ -26,12 +23,12 @@ async def get_course(course_code: str, rag: RAGPipeline = Depends(get_rag)):
 
 
 @router.get("/courses")
-async def list_courses(rag: RAGPipeline = Depends(get_rag)):
+async def list_courses(request: Request):
     courses = await get_all_courses_data()
     if not courses:
         return courses
     codes = [c["course_code"] for c in courses]
-    stats_map = await rag.get_batch_stats(codes)
+    stats_map = await request.app.state.rag.get_batch_stats(codes)
     for course in courses:
         stats = stats_map.get(course["course_code"], {})
         course["doc_count"] = stats.get("doc_count", 0)
@@ -77,20 +74,20 @@ async def remove_course(course_code: str, _=Depends(require_role("faculty", "adm
 
 @router.get("/curriculum/topics")
 async def get_course_topics(
+    request: Request,
     course: str = Query(...),
-    curriculum: CurriculumManager = Depends(get_curriculum),
 ):
     course = validate_course_code(course)
-    return await curriculum.get_curriculum_topics(course)
+    return await request.app.state.curriculum.get_curriculum_topics(course)
 
 
 @router.get("/curriculum")
 async def list_curriculum_files(
+    request: Request,
     course: str = Query(...),
-    curriculum: CurriculumManager = Depends(get_curriculum),
 ):
     course = validate_course_code(course)
-    return await curriculum.list_curriculum(course)
+    return await request.app.state.curriculum.list_curriculum(course)
 
 
 @router.get("/courses/{course_code}/topics")
@@ -98,13 +95,6 @@ async def get_structured_topics(course_code: str):
     from app.topics import get_course_topics as get_topics
     course_code = validate_course_code(course_code)
     return await get_topics(course_code)
-
-
-@router.get("/courses/{course_code}/coverage")
-async def get_coverage(course_code: str):
-    from app.topics import get_topic_coverage
-    course_code = validate_course_code(course_code)
-    return await get_topic_coverage(course_code)
 
 
 @router.get("/courses/{course_code}/student-map")

@@ -346,11 +346,10 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
 
     from app.auth import create_access_token
     from app.db import get_db
-    from app.deps import get_knowledge_state
     from app.knowledge_state import KnowledgeStateManager
     from server import app
 
-    app.dependency_overrides[get_knowledge_state] = lambda: KnowledgeStateManager()
+    app.state.knowledge_state = KnowledgeStateManager()
 
     headers = {"Authorization": f"Bearer {create_access_token({'sub': 'test@test.com', 'role': 'student'})}"}
     payload = {

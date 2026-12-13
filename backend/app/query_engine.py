@@ -8,7 +8,7 @@ from typing import Any, AsyncGenerator, Dict
 
 logger = logging.getLogger(__name__)
 
-from app.citation import extract_all_citations, parse_citation, remove_uncited_claims, validate_citations
+from app.citation import extract_all_citations, parse_citation
 from app.config import settings
 from app.courses import build_course_context
 from app.gatekeeper import gatekeeper
@@ -330,67 +330,6 @@ class QueryEngine:
             "verified": is_valid,
             "verification_reason": reason if not is_valid else "",
             "topic": top_topic,
-            "cited_sources": actually_cited,
-            **_chunk_counts(chunks),
-        }
-
-    async def query(
-        self,
-        query: str,
-        course_code: str,
-        course_name: str,
-        history: list[dict] | None = None,
-        language: str = "English",
-        mastery: float | None = None,
-        top_k: int = 5,
-        bloom_level: int | None = None,
-        images: list[dict] | None = None,
-        source_titles: list[str] | None = None,
-        topics: list[str] | None = None,
-    ) -> dict:
-        course_ctx = await self._get_course_context(course_code)
-        is_relevant, _, refusal = await gatekeeper.check_and_enrich(
-            query, course_code, course_ctx
-        )
-
-        if settings.GATEKEEPER_ENABLED and not is_relevant:
-            return {
-                "response": refusal or "This topic is not covered in your course materials.",
-                "out_of_scope": True,
-                "cited_sources": [],
-                "chunks_retrieved": 0,
-                "text_chunks": 0,
-                "image_chunks": 0,
-            }
-
-        chunks, messages = await self._retrieve_and_build_messages(
-            query=query,
-            course_code=course_code,
-            course_ctx=course_ctx,
-            history=history,
-            language=language,
-            mastery=mastery,
-            top_k=top_k,
-            bloom_level=bloom_level,
-            source_titles=source_titles,
-            topics=topics,
-        )
-
-        response_text = await client.chat(messages, temperature=0.3, images=images)
-
-        is_valid, reason = await verifier.verify_answer(query, response_text, chunks, course_code)
-        if not is_valid:
-            response_text += f"\n\n[Verification Note: {reason}]"
-
-        citation_check = validate_citations(response_text, chunks)
-        if not citation_check["valid"]:
-            response_text = remove_uncited_claims(response_text)
-
-        actually_cited = extract_cited_sources(response_text, chunks)
-        actually_cited = await resolve_cited_file_urls(actually_cited, course_code)
-
-        return {
-            "response": response_text,
             "cited_sources": actually_cited,
             **_chunk_counts(chunks),
         }

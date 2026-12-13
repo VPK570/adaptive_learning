@@ -243,21 +243,6 @@ class SurrealDBManager:
                 DELETE topic_prerequisite WHERE course_code = $before.course_code;
             }};
 
-            DEFINE TABLE IF NOT EXISTS integrity_log SCHEMAFULL;
-            DEFINE FIELD IF NOT EXISTS course_code ON TABLE integrity_log TYPE string;
-            DEFINE FIELD IF NOT EXISTS query ON TABLE integrity_log TYPE string;
-            DEFINE FIELD IF NOT EXISTS answer_type ON TABLE integrity_log TYPE string;
-            DEFINE FIELD IF NOT EXISTS leakage_score ON TABLE integrity_log TYPE float;
-            DEFINE FIELD IF NOT EXISTS leakage_directness ON TABLE integrity_log TYPE float;
-            DEFINE FIELD IF NOT EXISTS leakage_procedural ON TABLE integrity_log TYPE float;
-            DEFINE FIELD IF NOT EXISTS leakage_completeness ON TABLE integrity_log TYPE float;
-            DEFINE FIELD IF NOT EXISTS leakage_specificity ON TABLE integrity_log TYPE float;
-            DEFINE FIELD IF NOT EXISTS redacted ON TABLE integrity_log TYPE bool;
-            DEFINE FIELD IF NOT EXISTS original_response ON TABLE integrity_log TYPE string;
-            DEFINE FIELD IF NOT EXISTS redacted_response ON TABLE integrity_log TYPE option<string>;
-            DEFINE FIELD IF NOT EXISTS timestamp ON TABLE integrity_log TYPE datetime DEFAULT time::now();
-            DEFINE INDEX IF NOT EXISTS integrity_log_course_idx ON TABLE integrity_log FIELDS course_code;
-
             DEFINE TABLE IF NOT EXISTS knowledge_state SCHEMAFULL;
             DEFINE FIELD IF NOT EXISTS student_id ON TABLE knowledge_state TYPE string;
             DEFINE FIELD IF NOT EXISTS course_code ON TABLE knowledge_state TYPE string;

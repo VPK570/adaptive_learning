@@ -3,20 +3,9 @@
 import logging
 import re
 
-import nltk
-from nltk.tokenize import sent_tokenize
-
 logger = logging.getLogger(__name__)
 
 CITATION_RE = re.compile(r"\[Source:\s*[^\]]+\]", re.IGNORECASE)
-
-
-def _ensure_nltk_data():
-    for pkg in ("punkt", "punkt_tab"):
-        try:
-            nltk.data.find(f"tokenizers/{pkg}")
-        except LookupError:
-            nltk.download(pkg)
 
 def parse_citation(citation_text: str) -> tuple[str, str] | tuple[None, None]:
     """Extract title and page/slide number from a citation string."""
@@ -68,8 +57,8 @@ def extract_all_citations(text: str) -> list[str]:
 def remove_uncited_claims(text: str) -> str:
     """Remove or flag claims that lack a citation."""
 
-    _ensure_nltk_data()
-    sentences = sent_tokenize(text)
+    # ponytail: regex split; swap to a tokenizer if abbreviation handling matters
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", text) if s]
     kept = []
     dropped = 0
 

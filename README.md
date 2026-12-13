@@ -15,14 +15,14 @@ A RAG-based adaptive learning platform for curriculum content, quiz generation, 
 
 | Layer | Technology |
 |-------|-----------|
-| Frontend | Next.js 16 (JS, CSS custom properties) — `new_frontend/` |
+| Frontend | Next.js 16 (TypeScript, CSS custom properties) — `new_frontend/` |
 | Backend | FastAPI (Python 3.11) |
 | Database | SurrealDB |
-| LLM (chat) | Gemini via `generativelanguage.googleapis.com` |
-| Embeddings | OpenRouter (NVIDIA Nemotron) |
+| LLM (chat) | Gemini via `generativanguage.googleapis.com` (or self-hosted vLLM via `LLM_PROVIDER=self_hosted`) |
+| Embeddings | OpenRouter (default `openai/text-embedding-3-small`) or self-hosted llama.cpp (`EMBEDDING_PROVIDER=self_hosted`) |
 | Auth | JWT + bcrypt |
 | Background | Celery + Redis |
-| Containers | Docker Compose (surrealdb, redis, backend, worker, beat, frontend, caddy) |
+| Containers | Docker Compose (`surrealdb`, `surrealdb-init`, `redis`, `backend`, `worker`, `beat`, `frontend`, `caddy`; plus `docker-compose.gpu.yml` for self-hosted `chat` + `embed`) |
 
 ## Prerequisites
 
@@ -168,13 +168,18 @@ npm run dev
 │   ├── requirements.txt   # Python dependencies
 │   └── tests/             # Test suite
 ├── new_frontend/
-│   ├── src/app/           # App Router pages
+│   ├── src/app/           # App Router pages (TypeScript)
+│   ├── e2e/               # Playwright E2E suite
 │   ├── next.config.mjs    # API proxy rewrites
 │   └── package.json
 ├── docs/
 │   ├── API.md             # Full API reference
-│   └── ARCHITECTURE.md    # System design
+│   ├── ARCHITECTURE.md    # System design
+│   ├── OVERVIEW_REPORT.md # Stakeholder overview & status
+│   └── DEVELOPMENT_ROADMAP.md # Planned R&D features
 ├── docker-compose.yml     # Service orchestration
+├── docker-compose.gpu.yml # Optional self-hosted GPU stack (vLLM + llama.cpp)
+├── Caddyfile              # Reverse proxy config
 ├── Makefile               # Common commands
 └── scripts/setup.sh       # Idempotent setup script
 ```
@@ -185,18 +190,20 @@ See [`docs/API.md`](docs/API.md) for the full reference.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET` | `/healthz` | Health check |
+| `GET` | `/health` / `/healthz` | Health check |
 | `POST` | `/auth/login` | Login (returns JWT) |
-| `POST` | `/auth/register` | Register user |
-| `POST` | `/ingest` | Upload & ingest PDF (faculty/admin) |
-| `POST` | `/query` | RAG query → Socratic response |
-| `POST` | `/chat` | Interactive chat (streaming) |
+| `POST` | `/auth/register` | Register user (when `ALLOW_SELF_REGISTRATION=true`) |
+| `POST` | `/ingest` | Enqueue PDF ingestion (faculty/admin) |
+| `WS` | `/query/ws` | Interactive chat (WebSocket streaming) |
 | `POST` | `/quiz` | Generate quiz |
 | `POST` | `/flashcards` | Generate flashcards |
 | `GET` | `/courses` | List courses |
-| `POST` | `/paper/generate` | Generate exam paper (faculty/admin) |
+| `POST` | `/generate-paper` | Generate exam paper (faculty/admin) |
+| `POST` | `/export-paper` | Export exam paper as PDF or LaTeX |
+| `GET` | `/tasks/{task_id}` | Background task status & progress |
 | `GET` | `/analytics` | Course-wide analytics (faculty/admin) |
 | `GET` | `/analytics/me` | Per-user progress |
+| `GET` | `/admin/metrics` | Request & latency metrics (admin) |
 
 ## Development Commands
 

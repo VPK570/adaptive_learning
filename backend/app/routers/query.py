@@ -4,17 +4,12 @@ import json
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, Query, Request, WebSocket, WebSocketDisconnect
 
 from app.analytics import get_course_mastery
 from app.auth import get_current_user_from_request
 from app.config import settings
-from app.deps import get_engine, get_knowledge_state, get_rag
-from app.knowledge_state import KnowledgeStateManager
-from app.query_engine import QueryEngine
-from app.rag import RAGPipeline
-from app.schemas import ChatFeedbackRequest, ChunkItem, QueryRequest, QueryResponse
+from app.schemas import ChatFeedbackRequest, ChunkItem, QueryRequest
 from app.validation import (
     MAX_QUESTION_LENGTH,
     sanitize_id,
@@ -27,24 +22,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 UPLOAD_DIR = Path(settings.UPLOAD_DIR) / "chat"
-
-
-def _load_images(image_ids: list[str]) -> list[dict]:
-    if not image_ids:
-        return []
-    loaded = []
-    for img_id in image_ids:
-        img_path = (UPLOAD_DIR / img_id).resolve()
-        base = UPLOAD_DIR.resolve()
-        if not str(img_path).startswith(str(base)):
-            raise HTTPException(status_code=400, detail=f"Invalid image: {img_id}")
-        if not img_path.is_file():
-            raise HTTPException(status_code=400, detail=f"Image not found: {img_id}")
-        data = img_path.read_bytes()
-        ext = img_path.suffix.lower()
-        mime = "image/jpeg" if ext == ".jpg" else "image/png"
-        loaded.append({"b64": base64.b64encode(data).decode(), "mime": mime})
-    return loaded
 
 
 @router.get("/health")
@@ -73,9 +50,10 @@ async def health():
 @router.post("/chat/feedback")
 async def chat_feedback(
     body: ChatFeedbackRequest,
-    ks: KnowledgeStateManager = Depends(get_knowledge_state),
+    request: Request,
     user: dict = Depends(get_current_user_from_request),
 ):
+    ks = request.app.state.knowledge_state
     user_email = user.get("email", "")
     course_code = validate_course_code(body.course_code)
     # ponytail: bloom-level classification skipped — add heuristic classifier here if needed
@@ -84,23 +62,23 @@ async def chat_feedback(
 
 
 @router.get("/stats")
-async def get_stats(course_code: str = "BAECE102", rag: RAGPipeline = Depends(get_rag)):
+async def get_stats(request: Request, course_code: str = "BAECE102"):
     course_code = validate_course_code(course_code)
-    stats = await rag.get_course_stats(course_code)
+    stats = await request.app.state.rag.get_course_stats(course_code)
     return stats
 
 
 @router.get("/chunks")
 async def get_chunks(
+    request: Request,
     course_code: str = "BAECE102",
     query: str = "",
     top_k: int = Query(5, ge=1, le=20),
-    rag: RAGPipeline = Depends(get_rag),
 ):
     course_code = validate_course_code(course_code)
     q = sanitize_text(query, MAX_QUESTION_LENGTH)
 
-    chunks = await rag.retrieve(query=q, course_code=course_code, top_k=top_k)
+    chunks = await request.app.state.rag.retrieve(query=q, course_code=course_code, top_k=top_k)
     return [
         ChunkItem(
             chunk_id=c["chunk_id"],
@@ -185,8 +163,7 @@ async def query_ws(websocket: WebSocket):
         nonlocal gen_task
         from app.chat_history import add_message, get_course_history
         from app.db import get_db
-        from app.query_engine import QueryEngine
-        engine = QueryEngine()
+        engine = websocket.app.state.engine
         while True:
             data = await query_queue.get()
             cancel_event.clear()
@@ -279,121 +256,3 @@ async def query_ws(websocket: WebSocket):
         if gen_task is not None and not gen_task.done():
             gen_task.cancel()
 
-
-@router.post("/query-stream")
-async def query_stream(
-    body: QueryRequest,
-    engine: QueryEngine = Depends(get_engine),
-    user: dict = Depends(get_current_user_from_request),
-):
-    course_code = validate_course_code(body.course_code)
-    session_id = sanitize_id(body.session_id)
-    question = sanitize_text(body.question, MAX_QUESTION_LENGTH)
-    user_email = user.get("email", "")
-
-    from app.chat_history import add_message, get_course_history
-
-    history = await get_course_history(course_code, session_id, user_id=user_email or None)
-
-    image_data = _load_images(body.image_ids)
-
-    mastery = body.mastery if body.mastery is not None else await get_course_mastery(user_email, course_code)
-
-    async def stream_generator():
-        full_response = ""
-        metadata = {}
-        chunk_count = 0
-
-        async for chunk in engine.query_stream(
-            query=question,
-            course_code=course_code,
-            course_name=course_code,
-            language=body.language,
-            mastery=mastery,
-            bloom_level=body.bloom_level,
-            history=history,
-            top_k=body.top_k,
-            images=image_data or None,
-            source_titles=body.source_titles,
-            topics=body.topics,
-        ):
-            chunk_count += 1
-            ctype = chunk["type"]
-            clen = len(chunk.get("content", "") or chunk.get("cited_sources", "") or json.dumps(chunk))
-            preview = json.dumps(chunk)[:500]
-            logger.info("SSE chunk #%d type=%s len=%d data=%s", chunk_count, ctype, clen, preview)
-
-            if ctype == "content":
-                full_response += chunk["content"]
-            elif ctype == "metadata":
-                metadata = chunk
-
-            yield f"data: {json.dumps(chunk)}\n\n"
-
-        if full_response:
-            try:
-                from app.db import get_db
-                db = await get_db()
-                await db.query(
-                    "CREATE query_log CONTENT { course_code: $cc, question: $q, response_preview: $r, cited_sources: $s, user_id: $uid, out_of_scope: false, timestamp: time::now() }",
-                    {"cc": course_code, "q": question, "r": full_response[:200], "s": metadata.get("cited_sources", []), "uid": user_email},
-                )
-                user_content = json.dumps({"text": question, "images": body.image_ids})
-                await add_message(course_code, session_id, "user", user_content, user_id=user_email)
-                await add_message(course_code, session_id, "assistant", full_response, user_id=user_email)
-            except Exception as e:
-                logger.error("Failed to persist query_log for course=%s: %s", course_code, e)
-
-    return StreamingResponse(stream_generator(), media_type="text/event-stream")
-
-
-@router.post("/query", response_model=QueryResponse)
-async def query(
-    body: QueryRequest,
-    engine: QueryEngine = Depends(get_engine),
-    user: dict = Depends(get_current_user_from_request),
-):
-    course_code = validate_course_code(body.course_code)
-    session_id = sanitize_id(body.session_id)
-    question = sanitize_text(body.question, MAX_QUESTION_LENGTH)
-    user_email = user.get("email", "")
-
-    from app.chat_history import add_message, get_course_history
-
-    history = await get_course_history(course_code, session_id, user_id=user_email or None)
-
-    image_data = _load_images(body.image_ids)
-
-    mastery = body.mastery if body.mastery is not None else await get_course_mastery(user_email, course_code)
-
-    result = await engine.query(
-        query=question,
-        course_code=course_code,
-        course_name=course_code,
-        language=body.language,
-        mastery=mastery,
-        bloom_level=body.bloom_level,
-        history=history,
-        top_k=body.top_k,
-        images=image_data or None,
-        source_titles=body.source_titles,
-        topics=body.topics,
-    )
-
-    from app.db import get_db
-    _db = await get_db()
-    await _db.query(
-        "CREATE query_log CONTENT { course_code: $cc, question: $q, response_preview: $r, cited_sources: $s, user_id: $uid, out_of_scope: false, timestamp: time::now() }",
-        {"cc": course_code, "q": question, "r": result["response"][:200], "s": result["cited_sources"], "uid": user_email},
-    )
-    user_content = json.dumps({"text": question, "images": body.image_ids})
-    await add_message(course_code, session_id, "user", user_content, user_id=user_email)
-    await add_message(course_code, session_id, "assistant", result["response"], user_id=user_email)
-
-    return QueryResponse(
-        response=result["response"],
-        cited_sources=result["cited_sources"],
-        chunks_retrieved=result["chunks_retrieved"],
-        text_chunks=result["text_chunks"],
-        image_chunks=result["image_chunks"],
-    )

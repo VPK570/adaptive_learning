@@ -1,6 +1,40 @@
 import React from 'react';
-import * as Icons from 'lucide-react';
+import {
+  Activity,
+  AlertTriangle,
+  Award,
+  BarChart3,
+  BookOpen,
+  CheckCircle,
+  Clock,
+  FileText,
+  Flame,
+  HelpCircle,
+  Library,
+  Lightbulb,
+  MessagesSquare,
+  TrendingUp,
+  Users,
+} from 'lucide-react';
 import styles from './StatTile.module.css';
+
+const ICONS = {
+  Activity,
+  AlertTriangle,
+  Award,
+  BarChart3,
+  BookOpen,
+  CheckCircle,
+  Clock,
+  FileText,
+  Flame,
+  HelpCircle,
+  Library,
+  Lightbulb,
+  MessagesSquare,
+  TrendingUp,
+  Users,
+};
 
 export default function StatTile({ 
   iconName, 
@@ -19,7 +53,7 @@ export default function StatTile({
   accent?: string;
   iconPosition?: string;
 }) {
-  const Icon = Icons[iconName] || Icons.HelpCircle;
+  const Icon = ICONS[iconName as keyof typeof ICONS] || HelpCircle;
 
   return (
     <div className={`${styles.statTile} ${styles[accent]}`}>
@@ -44,7 +78,7 @@ export default function StatTile({
 
       {trend && (
         <div className={styles.trendRow}>
-          <Icons.TrendingUp size={14} className={styles.trendIcon} />
+          <TrendingUp size={14} className={styles.trendIcon} />
           <span className={styles.trendText}>{trend}</span>
         </div>
       )}

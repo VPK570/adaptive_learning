@@ -9,10 +9,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+import bcrypt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
-from passlib.context import CryptContext
 
 from app.config import settings
 from app.db import SurrealDBManager
@@ -20,22 +20,18 @@ from app.db import SurrealDBManager
 logger = logging.getLogger(__name__)
 
 # bcrypt for password hashing — never store raw passwords
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-# Tells FastAPI/Swagger where the login endpoint is, so /docs shows an
-# "Authorize" button. tokenUrl is relative to the API root.
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login", auto_error=False)
 
 VALID_ROLES = {"student", "faculty", "admin"}
 
 
 def hash_password(plain: str) -> str:
-    return pwd_context.hash(plain)
+    return bcrypt.hashpw(plain.encode()[:72], bcrypt.gensalt()).decode()
 
 
 def verify_password(plain: str, hashed: str) -> bool:
     try:
-        return pwd_context.verify(plain, hashed)
+        return bcrypt.checkpw(plain.encode()[:72], hashed.encode())
     except Exception:
         return False
 

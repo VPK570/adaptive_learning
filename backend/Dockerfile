@@ -24,10 +24,6 @@ COPY requirements.txt .
 RUN pip install --upgrade pip \
     && pip install --no-cache-dir -r requirements.txt
 
-# Pre-download nltk tokenizer data so it's baked into the image
-ENV NLTK_DATA=/usr/local/share/nltk_data
-RUN python -c "import nltk; nltk.download('punkt', download_dir='/usr/local/share/nltk_data'); nltk.download('punkt_tab', download_dir='/usr/local/share/nltk_data')"
-
 # Pre-download tiktoken BPE data so chunking works offline
 ENV TIKTOKEN_CACHE_DIR=/usr/local/share/tiktoken
 RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"

@@ -1,16 +1,14 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.auth import get_current_user_from_request
 from app.bloom_classifier import classify_bloom_levels
 from app.config import settings
 from app.courses import build_course_context
 from app.db import get_db
-from app.deps import get_knowledge_state, get_rag
-from app.knowledge_state import BLOOM_LABELS, KnowledgeStateManager
+from app.knowledge_state import BLOOM_LABELS
 from app.llm_json import safe_json_parse
 from app.provider_router import router as client
 from app.query_enhancer import enhanced_queries
-from app.rag import RAGPipeline
 from app.schemas import QuizRequest, SaveQuizRequest
 from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
 
@@ -20,7 +18,7 @@ router = APIRouter()
 @router.post("/quiz")
 async def generate_quiz(
     body: QuizRequest,
-    rag: RAGPipeline = Depends(get_rag),
+    request: Request,
 ):
     course_code = validate_course_code(body.course_code)
     topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
@@ -30,7 +28,7 @@ async def generate_quiz(
 
     course_ctx = await build_course_context(course_code)
     search_queries = list(dict.fromkeys(await enhanced_queries(topic, course_ctx) + [topic]))
-    all_chunks = await rag.retrieve_many(search_queries, course_code=course_code, top_k=5)
+    all_chunks = await request.app.state.rag.retrieve_many(search_queries, course_code=course_code, top_k=5)
 
     if not all_chunks:
         raise HTTPException(404, "No materials found to generate a quiz.")
@@ -83,9 +81,10 @@ MATERIALS:
 @router.post("/quiz/save")
 async def save_quiz(
     body: SaveQuizRequest,
-    ks: KnowledgeStateManager = Depends(get_knowledge_state),
+    request: Request,
     user: dict = Depends(get_current_user_from_request),
 ):
+    ks = request.app.state.knowledge_state
     course_code = validate_course_code(body.course_code)
     topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
     user_email = user.get("email", "")

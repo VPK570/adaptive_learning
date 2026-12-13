@@ -8,7 +8,7 @@
 
 The Adaptive Learning Platform is an AI-powered study companion built around a course's **own materials** — not the open internet. A faculty member uploads the course textbooks and notes; the platform learns them, and from then on students interact with an AI tutor that answers strictly from that content, quizzes them, tracks exactly what they have mastered, and tells them what to study next.
 
-It was built for VIT's "Digital Logic Design" course, but the design is deliberately general: any course that runs on PDFs and textbooks can use it. It has three roles — student, faculty, and admin — each with their own workspace.
+It was originally built for VIT's "Digital Logic Design" course, and supports creating and managing multiple courses with three roles — student, faculty, and admin — each with their own workspace.
 
 ## 2. The Problem It Solves
 
@@ -63,7 +63,7 @@ Several of these have been assessed as candidate contributions for patents and a
 
 **Where it can be used**
 
-- Any PDF-heavy undergraduate or graduate course — the current deployment is a single course, but nothing in the design is specific to it.
+- Any PDF-heavy undergraduate or graduate course — multi-course creation and management is built in, with VIT's Digital Logic Design as the initial pilot course.
 - As a self-study and revision companion outside class hours.
 - As a pilot teaching tool in classrooms, where faculty upload materials and a cohort studies through the platform.
 - As a paper-setting assistant for faculty.

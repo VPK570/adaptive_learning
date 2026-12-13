@@ -43,27 +43,6 @@ async def run_nightly_scheduler():
     logger.info("Scheduler ran: %d knowledge states updated", updated)
 
 
-async def schedule_on_quiz(student_id: str, course_code: str, topic_id: str, bloom_level: int, mastery: float, streak: int):
-    db = await get_db()
-    res = await db.query(
-        "SELECT * FROM knowledge_state WHERE student_id = $sid AND course_code = $cc AND topic_id = $tid AND bloom_level = $bl LIMIT 1",
-        {"sid": student_id, "cc": course_code, "tid": topic_id, "bl": bloom_level},
-    )
-    if not res:
-        return
-
-    state = res[0]
-    rating = _mastery_to_rating(mastery)
-    interval_days = _schedule_simple(rating, streak)
-    now = datetime.now(timezone.utc)
-    next_review = now + timedelta(days=interval_days)
-
-    await db.query(
-        "UPDATE $id MERGE { stability: $s, next_review_at: $n }",
-        {"id": state["id"], "s": interval_days, "n": next_review.isoformat()},
-    )
-
-
 def _mastery_to_rating(mastery: float) -> int:
     if mastery >= 0.9:
         return 5

@@ -3,7 +3,7 @@
 ## Overview
 RESTful API built with FastAPI. Base URL: `http://localhost:8001` (or backend container).
 
-Auth is enforced via middleware on all routes except `/auth`, `/health`, `/docs`, `/openapi.json`, `/redoc`. JWT tokens are validated on every request.
+Auth is enforced via middleware on all routes except `/auth`, `/health`, `/healthz`, `/docs`, `/openapi.json`, `/redoc`, and `GET /chat-images/*`. JWT tokens are validated on every request.
 
 ---
 
@@ -13,7 +13,7 @@ Auth is enforced via middleware on all routes except `/auth`, `/health`, `/docs`
 
 **`GET /health`**
 
-Check service health (SurrealDB connectivity).
+Check service health (SurrealDB, LLM provider, and embedding provider connectivity).
 
 Response:
 ```json
@@ -21,10 +21,16 @@ Response:
   "status": "ok",
   "version": "1.0.0",
   "dependencies": {
-    "surrealdb": "ok"
+    "surrealdb": "ok",
+    "llm (gemini)": "ok",
+    "embeddings (openrouter)": "ok"
   }
 }
 ```
+
+**`GET /healthz`**
+
+Lightweight liveness probe returning `{"status": "ok"}`.
 
 ---
 
@@ -32,24 +38,24 @@ Response:
 
 **`POST /auth/register`**
 
-Register a new user.
+Register a new student account (requires `ALLOW_SELF_REGISTRATION=true` in env, otherwise returns `403`). Self-registered accounts are always created with role `"student"`; faculty and admin accounts are provisioned via `POST /admin/users`.
 
 Request body:
 ```json
 {
   "email": "student@vit.edu",
   "password": "securepass123",
-  "role": "student"
+  "name": "Student Name"
 }
 ```
-Roles: `student`, `faculty`, `admin`.
 
 Response:
 ```json
 {
   "access_token": "eyJhbGciOiJIUzI1NiIs...",
   "token_type": "bearer",
-  "role": "student"
+  "role": "student",
+  "name": "Student Name"
 }
 ```
 
@@ -69,7 +75,7 @@ Response: same as `TokenResponse` above.
 
 **`POST /ingest`**
 
-Upload and ingest a PDF document. (Multipart/form-data)
+Upload and enqueue a PDF document for background ingestion (Multipart/form-data). Requires `faculty` or `admin` role.
 
 Fields:
 - `file` — PDF file
@@ -79,64 +85,46 @@ Fields:
 Response:
 ```json
 {
-  "status": "success",
-  "text_chunks_created": 54,
-  "image_chunks_created": 93,
-  "document_title": "Digital Logic Design"
+  "task_id": "celery-task-uuid",
+  "status": "PENDING"
 }
 ```
+Poll `GET /tasks/{task_id}` for progress and final chunk counts.
 
 **`POST /curriculum`**
 
-Upload a curriculum PDF for a course. (Multipart/form-data)
+Upload and enqueue a curriculum PDF for a course (Multipart/form-data). Requires `faculty` or `admin` role.
 
 Fields:
 - `file` — PDF file
 - `course_code`
+- `topic` (default: `""`)
 
-Response: curriculum ingestion result.
+Response: `{"task_id": "celery-task-uuid", "status": "PENDING"}`.
+
+**`DELETE /materials/{course_code}`**
+
+Delete an ingested material document and its text/image chunks. Query param: `filename`. Requires `faculty` or `admin` role.
+
+**`DELETE /curriculum/{course_code}`**
+
+Delete an ingested curriculum document, its chunks, and extracted course topics/prerequisites. Query param: `filename`. Requires `faculty` or `admin` role.
 
 ---
 
 ### Query
 
-**`POST /query`**
+**`WS /query/ws`**
 
-Full RAG query → Socratic response with citations.
+WebSocket endpoint for real-time Socratic chat streaming. Authenticates via `token` query param or first auth message; streams `thinking`, `content`, `metadata`, and `done` (including `message_id`) frames.
 
-Request body:
-```json
-{
-  "question": "Explain the state diagram for a modulo-6 counter",
-  "course_code": "BAECE102",
-  "session_id": "default",
-  "top_k": 5,
-  "language": "English",
-  "mastery": null
-}
-```
+**`POST /chat/feedback`**
 
-Response:
-```json
-{
-  "response": "A modulo-6 counter has 6 states... [Source: DLD Notes, Slide 42]",
-  "cited_sources": ["DLD Notes, Slide 42", "DLD Notes, Slide 44"],
-  "chunks_retrieved": 10,
-  "text_chunks": 5,
-  "image_chunks": 5
-}
-```
+Record topic-level feedback (`course_code`, `topic_id`, `helpful`, optional `bloom_level`).
 
-**`POST /query-stream`**
+**`GET /pdfs/{course_code}/{filename}`**
 
-Same as `/query` but returns SSE stream of tokens.
-
-Events:
-```
-data: {"type": "content", "content": "A modulo-6..."}
-data: {"type": "content", "content": " counter..."}
-data: {"type": "metadata", "cited_sources": [...], "chunks_retrieved": 10, ...}
-```
+Serve an uploaded course PDF file (requires auth).
 
 ---
 
@@ -144,7 +132,7 @@ data: {"type": "metadata", "cited_sources": [...], "chunks_retrieved": 10, ...}
 
 **`POST /quiz`**
 
-Generate quiz questions for a topic.
+Generate quiz questions for a topic. Accepts optional `bloom_levels` list (`1`–`6`).
 
 Request body:
 ```json
@@ -155,7 +143,7 @@ Request body:
 }
 ```
 
-Response: JSON array of question objects:
+Response: JSON array of question objects (each includes `bloom_level`):
 ```json
 [
   {
@@ -168,6 +156,10 @@ Response: JSON array of question objects:
   }
 ]
 ```
+
+**`POST /quiz/save`**
+
+Save a completed quiz and update the student's knowledge state per question/Bloom level.
 
 **`GET /quiz/saved`**
 
@@ -189,13 +181,17 @@ Response: JSON array:
 ]
 ```
 
+**`DELETE /quiz/saved/{quiz_id}`**
+
+Delete a saved quiz owned by the current user.
+
 ---
 
 ### Flashcards
 
 **`POST /flashcards`**
 
-Generate flashcards for a topic.
+Generate flashcards for a topic. Accepts optional `bloom_levels` list (`1`–`6`).
 
 Request body:
 ```json
@@ -206,15 +202,28 @@ Request body:
 }
 ```
 
-Response: JSON array:
+Response: JSON array (each includes `bloom_level`):
 ```json
 [
   {
     "question": "What is a K-map?",
-    "answer": "A graphical method to simplify boolean expressions..."
+    "answer": "A graphical method to simplify boolean expressions...",
+    "bloom_level": 2
   }
 ]
 ```
+
+**`POST /flashcards/save`**
+
+Save a generated flashcard set for the current user.
+
+**`GET /flashcards/saved`**
+
+List saved flashcard sets for a course. Query param: `course`.
+
+**`DELETE /flashcards/saved/{set_id}`**
+
+Delete a saved flashcard set owned by the current user.
 
 **`POST /flashcards/saved/{set_id}/record`**
 
@@ -244,7 +253,7 @@ Response:
 
 **`POST /generate-paper`**
 
-Generate an exam paper with Bloom's taxonomy levels.
+Generate an exam paper with Bloom's taxonomy levels (accepts optional `bloom_levels`). Requires `faculty` or `admin` role.
 
 Request body:
 ```json
@@ -293,9 +302,25 @@ Response:
   "icon": "🔌",
   "doc_count": 5,
   "chunk_count": 342,
-  "documents": ["DLD Notes.pdf", "Lab Manual.pdf"]
+  "documents": [
+    {
+      "name": "DLD Notes.pdf",
+      "file_url": "/pdfs/BAECE102/DLD%20Notes.pdf",
+      "file_size": 1048576,
+      "doc_type": "material",
+      "topic_analysis": {}
+    }
+  ]
 }
 ```
+
+**`GET /courses/{course_code}/topics`**
+
+Get structured topics extracted for a course.
+
+**`GET /courses/{course_code}/coverage`**
+
+Get topic-level coverage metrics for a course.
 
 **`POST /courses`**
 
@@ -394,23 +419,35 @@ Returns `{"status": "success", "helpful": true}`.
 
 ### Analytics
 
+**`GET /analytics/me`**
+
+Get current user's mastery, topic breakdown, and study progress for a course. Query param: `course_code` (default: `"BAECE102"`).
+
 **`GET /analytics`**
 
-Get course analytics. Query param: `course_code` (default: `"BAECE102"`).
+Get course analytics. Query param: `course_code` (default: `"BAECE102"`). Requires `faculty` or `admin` role.
 
 Returns aggregated analytics (query counts, activity, etc.). Includes `feedback`: overall helpful percentage and `by_topic` breakdown of rated assistant answers.
 
 **`GET /analytics/unanswered`**
 
-Get unanswered/hard questions. Query param: `course_code`.
+Get unanswered/hard questions. Query param: `course_code`. Requires `faculty` or `admin` role.
 
 **`GET /analytics/coverage`**
 
-Get curriculum coverage metrics. Query param: `course_code`.
+Get curriculum coverage metrics. Query param: `course_code`. Requires `faculty` or `admin` role.
+
+**`GET /analytics/report/{course_code}`**
+
+Download a JSON analytics report attachment (`analytics`, `document_coverage`, `topic_coverage`, `unanswered_questions`). Requires `faculty` or `admin` role.
+
+**`GET /analytics/gaps`**
+
+Detect cognitive-level (Bloom) gaps for the current student. Query params: `course_code`, optional `topic_id`.
 
 **`GET /questions`**
 
-Get all asked questions with metadata. Query param: `course_code`.
+Get all asked questions with metadata. Query param: `course_code`. Requires `faculty` or `admin` role.
 
 **`GET /students/me/stats`**
 
@@ -419,10 +456,10 @@ Get current student's stats across all courses. Requires auth.
 Response:
 ```json
 {
-  "total_queries": 42,
-  "courses_active": 3,
-  "quiz_avg_score": 75.5,
-  "flashcards_studied": 12
+  "courses": [...],
+  "total_quizzes": 8,
+  "current_streak": 3,
+  "active_days": ["2026-12-10", "2026-12-11", "2026-12-12"]
 }
 ```
 
@@ -463,7 +500,7 @@ Get process-local HTTP metrics: request/error counts, latency percentiles, top p
   "requests": {"total": 42, "by_status": {"2xx": 40, "3xx": 0, "4xx": 1, "5xx": 1}, "errors": 1, "error_rate": 0.0238},
   "latency_ms": {"avg": 18.2, "p50": 12.0, "p95": 45.3},
   "top_paths": [{"path": "/query", "count": 20}],
-  "recent_errors": [{"time": 1730000000.0, "method": "POST", "path": "/query/ask", "status": 500, "request_id": "a1b2c3d4", "duration_ms": 88.1}]
+  "recent_errors": [{"time": 1730000000.0, "method": "POST", "path": "/query", "status": 500, "request_id": "a1b2c3d4", "duration_ms": 88.1}]
 }
 ```
 
@@ -471,26 +508,25 @@ Get process-local HTTP metrics: request/error counts, latency percentiles, top p
 
 List all users. Requires admin role.
 
+**`POST /admin/users`**
+
+Provision a new user (`email`, `password`, `role`, optional `name`). Requires admin role.
+
+**`PATCH /admin/users/{user_id}`**
+
+Update a user's `role`, `is_active`, or `password`. Requires admin role.
+
 ---
 
-### Learning Path
+### Chat Images
 
-**`GET /api/learning-path/recommendations`**
+**`POST /chat-images`**
 
-Get personalized topic recommendations. Query param: `course_code`.
+Upload a JPEG or PNG image (max 5MB) for multimodal chat. Form fields: `file`, `session_id`. Returns `{"image_id": "..."}`.
 
-**`POST /api/learning-path/update-mastery`**
+**`GET /chat-images/{session_id}/{file_name}`**
 
-Update mastery for a topic.
-
-Request body:
-```json
-{
-  "course_code": "BAECE102",
-  "topic": "Flip-flops",
-  "correct": true
-}
-```
+Serve an uploaded chat image (public).
 
 ---
 
@@ -498,11 +534,15 @@ Request body:
 
 **`GET /tasks/{task_id}`**
 
-Check status of a background task.
+Check status, result/error, and `progress` metadata of a background task.
 
-**`POST /tasks/trigger/ingest`**
+**`DELETE /tasks/{task_id}`**
 
-Trigger a scheduled ingestion task.
+Revoke/terminate a running background task. Requires `faculty` or `admin` role.
+
+**`POST /scheduler/run`**
+
+Manually trigger the nightly spaced-repetition scheduler. Requires `admin` role.
 
 ---
 
@@ -561,7 +601,7 @@ Returns array of:
 | `count` | integer | `5` | 1–20 |
 
 ## Rate Limiting
-60 requests/minute per IP across all routes (via `slowapi`, in-memory).
+60 requests/minute per IP across all routes (via `slowapi`; in-memory in development, Redis via `RATE_LIMIT_STORAGE_URI` / `REDIS_URL` in production).
 
 ## CORS
-Configured via `CORS_ORIGINS` env var (default: `*` in dev).
+Configured via `CORS_ORIGINS` env var (default: `http://localhost:3000`).
