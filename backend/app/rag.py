@@ -703,15 +703,13 @@ class RAGPipeline:
                 {"code": cc},
             ) or []
             total_queries = qres[0]["c"] if qres else 0
-            uids = set()
-            for tbl, col in (("query_log", "user_id"), ("quiz", "user_id"), ("knowledge_state", "student_id")):
-                r = await db.query(
-                    f"SELECT {col} AS uid FROM {tbl} WHERE course_code = $code GROUP BY {col}",
-                    {"code": cc},
-                ) or []
-                uids |= {row["uid"] for row in r if row.get("uid")}
+            cres = await db.query(
+                "SELECT count() AS c FROM enrollment WHERE course_code = $code GROUP ALL",
+                {"code": cc},
+            ) or []
+            student_count = cres[0]["c"] if cres else 0
             result[cc] = {"total_chunks": tc + ic, "chunk_count": tc + ic, "doc_count": dc,
-                          "student_count": len(uids), "total_queries": total_queries}
+                          "student_count": student_count, "total_queries": total_queries}
         return result
 
     async def delete_course(self, course_code: str) -> int:

@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.auth import get_current_user_from_request
 from app.config import settings
-from app.courses import build_course_context
+from app.courses import build_course_context, ensure_course_access
 from app.db import get_db
 from app.knowledge_state import BLOOM_LABELS, KnowledgeStateManager
 from app.llm_json import safe_json_parse
@@ -31,8 +31,10 @@ def _card_outcomes(cards: list[dict], results: list[bool]) -> list[tuple[int, bo
 async def generate_flashcards(
     body: FlashcardRequest,
     request: Request,
+    user: dict = Depends(get_current_user_from_request),
 ):
     course_code = validate_course_code(body.course_code)
+    await ensure_course_access(user, course_code)
     topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
 
     course_ctx = await build_course_context(course_code)
@@ -77,6 +79,7 @@ async def save_flashcards(
     user: dict = Depends(get_current_user_from_request),
 ):
     course_code = validate_course_code(body.course_code)
+    await ensure_course_access(user, course_code)
     topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
     user_email = user.get("email", "")
 
@@ -92,6 +95,7 @@ async def save_flashcards(
 @router.get("/flashcards/saved")
 async def list_saved_flashcards(course: str = Query(...), user: dict = Depends(get_current_user_from_request)):
     course_code = validate_course_code(course)
+    await ensure_course_access(user, course_code)
     db = await get_db()
     rows = await db.query(
         "SELECT * FROM flashcard_set WHERE course_code = $cc AND user_id = $uid ORDER BY created_at DESC",

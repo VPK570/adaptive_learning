@@ -31,6 +31,7 @@ export interface Course {
   course_name: string;
   description: string;
   icon: string;
+  owner_email?: string | null;
   doc_count?: number;
   chunk_count?: number;
   created_at?: string;
@@ -50,6 +51,7 @@ export interface CourseUpdate {
   course_name?: string;
   description?: string;
   icon?: string;
+  owner_email?: string;
 }
 
 export interface CourseStats {

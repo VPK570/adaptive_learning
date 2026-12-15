@@ -285,13 +285,19 @@ Export a generated paper. Body: `{"format": "pdf" | "latex", "paper": {...}}`. R
 
 ### Course Management
 
+Courses have an `owner_email` (the faculty member who created it; admin-created courses are owned by the admin). Visibility is role-scoped:
+
+- **Admin:** all courses.
+- **Faculty:** only courses they own. Course content/analytics/ingestion routes return `403` for other faculty's courses.
+- **Student:** only courses assigned to them by an admin. Unassigned students get an empty list; course-scoped routes return `403`.
+
 **`GET /courses`**
 
-List all courses with stats (document count, chunk count, student count, total queries).
+List courses visible to the caller with stats (document count, chunk count, enrolled student count, total queries).
 
 **`GET /courses/{course_code}`**
 
-Get a single course with detailed stats including document list.
+Get a single course with detailed stats including document list. Returns `403` if the course is not visible to the caller.
 
 Response:
 ```json
@@ -324,7 +330,7 @@ Get topic-level coverage metrics for a course.
 
 **`POST /courses`**
 
-Create a new course.
+Create a new course. Requires faculty or admin role. The caller's email is stored as `owner_email`.
 
 Request body:
 ```json
@@ -338,7 +344,7 @@ Request body:
 
 **`PUT /courses/{course_code}`**
 
-Update a course. Fields are optional.
+Update a course. Fields are optional. Faculty may update only their own courses. `owner_email` is admin-only and must reference an existing faculty user (used to assign legacy/unowned courses).
 
 Request body:
 ```json
@@ -351,7 +357,7 @@ Request body:
 
 **`DELETE /courses/{course_code}`**
 
-Delete a course. Returns `{"status": "success"}`.
+Delete a course and its enrollments. Faculty may delete only their own courses. Returns `{"status": "success"}`.
 
 **`GET /courses/{course_code}/student-map`**
 
@@ -515,6 +521,14 @@ Provision a new user (`email`, `password`, `role`, optional `name`). Requires ad
 **`PATCH /admin/users/{user_id}`**
 
 Update a user's `role`, `is_active`, or `password`. Requires admin role.
+
+**`GET /admin/users/{user_id}/courses`**
+
+Get the course codes assigned to a student: `{"course_codes": ["CSET101"]}`. Requires admin role; returns `400` for non-student users.
+
+**`PUT /admin/users/{user_id}/courses`**
+
+Replace a student's course assignments. Request body: `{"course_codes": ["CSET101", "BAECE102"]}`. All codes must exist. Requires admin role.
 
 ---
 

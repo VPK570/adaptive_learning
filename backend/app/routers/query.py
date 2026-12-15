@@ -4,11 +4,12 @@ import json
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 
 from app.analytics import get_course_mastery
 from app.auth import get_current_user_from_request
 from app.config import settings
+from app.courses import ensure_course_access
 from app.schemas import ChatFeedbackRequest, ChunkItem, QueryRequest
 from app.validation import (
     MAX_QUESTION_LENGTH,
@@ -56,14 +57,20 @@ async def chat_feedback(
     ks = request.app.state.knowledge_state
     user_email = user.get("email", "")
     course_code = validate_course_code(body.course_code)
+    await ensure_course_access(user, course_code)
     # ponytail: bloom-level classification skipped — add heuristic classifier here if needed
     await ks.update_state(user_email, course_code, "general", 0, body.helpful)
     return {"status": "updated"}
 
 
 @router.get("/stats")
-async def get_stats(request: Request, course_code: str = "BAECE102"):
+async def get_stats(
+    request: Request,
+    course_code: str = "BAECE102",
+    user: dict = Depends(get_current_user_from_request),
+):
     course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
     stats = await request.app.state.rag.get_course_stats(course_code)
     return stats
 
@@ -74,8 +81,10 @@ async def get_chunks(
     course_code: str = "BAECE102",
     query: str = "",
     top_k: int = Query(5, ge=1, le=20),
+    user: dict = Depends(get_current_user_from_request),
 ):
     course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
     q = sanitize_text(query, MAX_QUESTION_LENGTH)
 
     chunks = await request.app.state.rag.retrieve(query=q, course_code=course_code, top_k=top_k)
@@ -146,8 +155,12 @@ async def query_ws(websocket: WebSocket):
                         }
                         if not data["question"]:
                             raise ValueError("Question is required")
+                        await ensure_course_access(user, data["course_code"])
                     except (ValueError, TypeError) as e:
                         await websocket.send_json({"type": "error", "content": f"Invalid query: {e}"})
+                        continue
+                    except HTTPException as e:
+                        await websocket.send_json({"type": "error", "content": str(e.detail)})
                         continue
                     last_query_data = data
                     cancel_event.set()

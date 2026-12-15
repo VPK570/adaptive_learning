@@ -81,6 +81,7 @@ class CourseUpdate(BaseModel):
     course_name: str | None = Field(None, max_length=MAX_COURSE_NAME_LENGTH)
     description: str | None = Field(None, max_length=MAX_DESCRIPTION_LENGTH)
     icon: str | None = Field(None, max_length=10)
+    owner_email: str | None = Field(None, max_length=254)
 
 
 class FlashcardRequest(BaseModel):

@@ -162,8 +162,17 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS course_name ON TABLE course TYPE string;
             DEFINE FIELD IF NOT EXISTS description ON TABLE course TYPE string;
             DEFINE FIELD IF NOT EXISTS icon ON TABLE course TYPE string;
+            DEFINE FIELD IF NOT EXISTS owner_email ON TABLE course TYPE option<string>;
             DEFINE FIELD IF NOT EXISTS created_at ON TABLE course TYPE datetime DEFAULT time::now();
             DEFINE INDEX IF NOT EXISTS course_code_idx ON TABLE course FIELDS course_code UNIQUE;
+            DEFINE INDEX IF NOT EXISTS course_owner_idx ON TABLE course FIELDS owner_email;
+
+            DEFINE TABLE IF NOT EXISTS enrollment SCHEMAFULL;
+            DEFINE FIELD IF NOT EXISTS student_id ON TABLE enrollment TYPE string;
+            DEFINE FIELD IF NOT EXISTS course_code ON TABLE enrollment TYPE string;
+            DEFINE FIELD IF NOT EXISTS assigned_by ON TABLE enrollment TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS created_at ON TABLE enrollment TYPE datetime DEFAULT time::now();
+            DEFINE INDEX IF NOT EXISTS enrollment_student_course_idx ON TABLE enrollment FIELDS student_id, course_code UNIQUE;
 
             DEFINE TABLE IF NOT EXISTS document SCHEMAFULL;
             ALTER TABLE document SCHEMALESS;
@@ -241,6 +250,7 @@ class SurrealDBManager:
                 DELETE knowledge_state WHERE course_code = $before.course_code;
                 DELETE question_log WHERE course_code = $before.course_code;
                 DELETE topic_prerequisite WHERE course_code = $before.course_code;
+                DELETE enrollment WHERE course_code = $before.course_code;
             }};
 
             DEFINE TABLE IF NOT EXISTS knowledge_state SCHEMAFULL;

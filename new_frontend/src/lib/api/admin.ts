@@ -34,4 +34,7 @@ export const adminApi = {
   getStats: () => api.get<AdminStats>('/admin/stats').then(r => r.data),
   createUser: (data: AdminCreateUserRequest) => api.post<AdminUser>('/admin/users', data).then(r => r.data),
   updateUser: (userId: string, data: AdminUpdateUserRequest) => api.patch<AdminUser>(`/admin/users/${userId}`, data).then(r => r.data),
+  getUserCourses: (userId: string) => api.get<{ course_codes: string[] }>(`/admin/users/${userId}/courses`).then(r => r.data),
+  setUserCourses: (userId: string, courseCodes: string[]) =>
+    api.put<{ course_codes: string[] }>(`/admin/users/${userId}/courses`, { course_codes: courseCodes }).then(r => r.data),
 };

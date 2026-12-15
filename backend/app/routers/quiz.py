@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from app.auth import get_current_user_from_request
 from app.bloom_classifier import classify_bloom_levels
 from app.config import settings
-from app.courses import build_course_context
+from app.courses import build_course_context, ensure_course_access
 from app.db import get_db
 from app.knowledge_state import BLOOM_LABELS
 from app.llm_json import safe_json_parse
@@ -19,8 +19,10 @@ router = APIRouter()
 async def generate_quiz(
     body: QuizRequest,
     request: Request,
+    user: dict = Depends(get_current_user_from_request),
 ):
     course_code = validate_course_code(body.course_code)
+    await ensure_course_access(user, course_code)
     topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
 
     if not topic:
@@ -86,6 +88,7 @@ async def save_quiz(
 ):
     ks = request.app.state.knowledge_state
     course_code = validate_course_code(body.course_code)
+    await ensure_course_access(user, course_code)
     topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
     user_email = user.get("email", "")
     student_id = user_email
@@ -115,6 +118,7 @@ async def save_quiz(
 @router.get("/quiz/saved")
 async def list_saved_quizzes(course: str = Query(...), user: dict = Depends(get_current_user_from_request)):
     course_code = validate_course_code(course)
+    await ensure_course_access(user, course_code)
     db = await get_db()
     rows = await db.query(
         "SELECT * FROM quiz WHERE course_code = $cc AND user_id = $uid ORDER BY created_at DESC",

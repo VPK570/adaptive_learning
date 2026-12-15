@@ -11,6 +11,7 @@ from app.chat_history import (
     list_course_sessions,
     set_message_feedback,
 )
+from app.courses import ensure_course_access
 from app.validation import MAX_QUESTION_LENGTH, sanitize_id, sanitize_text, validate_course_code
 
 router = APIRouter()
@@ -22,6 +23,7 @@ async def get_sessions(
     user: dict = Depends(get_current_user_from_request),
 ):
     course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
     user_email = user.get("email", "")
     if not user_email:
         return []
@@ -34,6 +36,7 @@ async def create_session(
     user: dict = Depends(get_current_user_from_request),
 ):
     course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
     return {"session_id": uuid.uuid4().hex, "course_code": course_code}
 
 
@@ -46,6 +49,7 @@ async def delete_session(
     course_code = validate_course_code(course_code)
     session_id = sanitize_id(session_id)
     user_email = user.get("email", "")
+    await ensure_course_access(user, course_code)
     await clear_course_history(course_code, session_id, user_id=user_email or None)
     return {"status": "success"}
 
@@ -59,6 +63,7 @@ async def get_history(
     course_code = validate_course_code(course_code)
     session_id = sanitize_id(session_id)
     user_email = user.get("email", "")
+    await ensure_course_access(user, course_code)
     return await get_course_history(course_code, session_id, user_id=user_email or None)
 
 
@@ -75,6 +80,7 @@ async def save_chat_message(
     role = sanitize_text(role, 20)
     content = sanitize_text(content, MAX_QUESTION_LENGTH * 2)
     user_email = user.get("email", "")
+    await ensure_course_access(user, course_code)
     await add_message(course_code, session_id, role, content, user_id=user_email)
     return {"status": "success"}
 
@@ -88,6 +94,7 @@ async def clear_history(
     course_code = validate_course_code(course_code)
     session_id = sanitize_id(session_id)
     user_email = user.get("email", "")
+    await ensure_course_access(user, course_code)
     await clear_course_history(course_code, session_id, user_id=user_email or None)
     return {"status": "success"}
 

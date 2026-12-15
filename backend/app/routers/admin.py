@@ -3,7 +3,15 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr
 
-from app.auth import VALID_ROLES, _create_user, get_user_by_email, hash_password, require_role
+from app.auth import (
+    VALID_ROLES,
+    _create_user,
+    get_current_user_from_request,
+    get_user_by_email,
+    hash_password,
+    require_role,
+)
+from app.courses import get_enrolled_course_codes, set_enrollments
 from app.db import SurrealDBManager
 
 router = APIRouter(dependencies=[Depends(require_role("admin"))])
@@ -20,6 +28,10 @@ class AdminUpdateUserRequest(BaseModel):
     role: Optional[str] = None
     is_active: Optional[bool] = None
     password: Optional[str] = None
+
+
+class AssignCoursesRequest(BaseModel):
+    course_codes: list[str] = []
 
 
 def _serialize_user(r: dict) -> dict:
@@ -99,6 +111,44 @@ async def update_user(user_id: str, body: AdminUpdateUserRequest):
         )
         return _serialize_user(res[0])
     return _serialize_user(existing[0])
+
+
+@router.get("/admin/users/{user_id}/courses")
+async def get_user_courses(user_id: str):
+    db = await SurrealDBManager.get_db()
+    rows = await db.query("SELECT * FROM user WHERE user_id = $uid LIMIT 1", {"uid": user_id})
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    user = rows[0]
+    if user.get("role") != "student":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Courses can only be assigned to students",
+        )
+    return {"course_codes": await get_enrolled_course_codes(user["email"])}
+
+
+@router.put("/admin/users/{user_id}/courses")
+async def assign_user_courses(
+    user_id: str,
+    body: AssignCoursesRequest,
+    current_user: dict = Depends(get_current_user_from_request),
+):
+    db = await SurrealDBManager.get_db()
+    rows = await db.query("SELECT * FROM user WHERE user_id = $uid LIMIT 1", {"uid": user_id})
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    user = rows[0]
+    if user.get("role") != "student":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Courses can only be assigned to students",
+        )
+    try:
+        codes = await set_enrollments(user["email"], body.course_codes, assigned_by=current_user.get("email"))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    return {"course_codes": codes}
 
 
 @router.get("/admin/metrics")

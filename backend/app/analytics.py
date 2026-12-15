@@ -48,8 +48,11 @@ async def get_course_mastery(user_email: str, course_code: str) -> float:
 
 async def get_student_stats(user_email: str) -> dict:
     db = await SurrealDBManager.get_db()
-    courses_res = await db.query("SELECT * FROM course ORDER BY created_at DESC")
-    course_codes = [r["course_code"] for r in courses_res] if courses_res else []
+    enrolled = await db.query(
+        "SELECT course_code FROM enrollment WHERE student_id = $uid",
+        {"uid": user_email},
+    ) or []
+    course_codes = list(dict.fromkeys(r["course_code"] for r in enrolled if r.get("course_code")))
 
     course_stats = []
     total_quizzes = 0

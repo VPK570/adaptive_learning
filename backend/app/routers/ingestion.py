@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile
 
 from app.auth import require_role
 from app.config import settings
+from app.courses import ensure_course_access
 from app.db import get_db
 from app.pdf_extractor import PDFValidationError, validate_pdf_bytes
 from app.tasks import ingest_curriculum_task, ingest_pdf_task
@@ -39,9 +40,10 @@ async def ingest_pdf(
     file: Annotated[UploadFile, Form(description="PDF file to ingest")],
     course_code: Annotated[str, Form()] = "BAECE102",
     topic: Annotated[str, Form()] = "",
-    _=Depends(require_role("faculty", "admin")),
+    user=Depends(require_role("faculty", "admin")),
 ):
     course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
     topic = sanitize_text(topic, MAX_TOPIC_LENGTH)
 
     content = await _read_valid_pdf(file)
@@ -74,9 +76,10 @@ async def upload_curriculum(
     file: Annotated[UploadFile, Form(...)],
     course_code: Annotated[str, Form(...)],
     topic: Annotated[str, Form()] = "",
-    _=Depends(require_role("faculty", "admin")),
+    user=Depends(require_role("faculty", "admin")),
 ):
     course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
     topic = sanitize_text(topic, MAX_TOPIC_LENGTH)
     content = await _read_valid_pdf(file)
 
@@ -107,10 +110,11 @@ async def upload_curriculum(
 async def delete_material(
     course_code: str,
     filename: str = Query(...),
-    _=Depends(require_role("faculty", "admin")),
+    user=Depends(require_role("faculty", "admin")),
 ):
     import os
     course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
     # Get file_path from document record for physical file cleanup
     db = await get_db()
     doc = await db.query(
@@ -139,10 +143,11 @@ async def delete_material(
 async def delete_curriculum(
     course_code: str,
     filename: str = Query(...),
-    _=Depends(require_role("faculty", "admin")),
+    user=Depends(require_role("faculty", "admin")),
 ):
     import os
     course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
     db = await get_db()
 
     # Get file_path from document record for physical file cleanup

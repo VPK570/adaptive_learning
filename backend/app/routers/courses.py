@@ -1,7 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from app.auth import get_current_user_from_request, require_role
-from app.courses import create_course, delete_course, get_all_courses_data, update_course
+from app.auth import get_current_user_from_request, get_user_by_email, require_role
+from app.courses import (
+    create_course,
+    delete_course,
+    ensure_course_access,
+    get_all_courses_data,
+    get_visible_courses,
+    update_course,
+)
 from app.schemas import CourseCreate, CourseUpdate
 from app.validation import validate_course_code
 
@@ -9,8 +16,13 @@ router = APIRouter()
 
 
 @router.get("/courses/{course_code}")
-async def get_course(course_code: str, request: Request):
+async def get_course(
+    course_code: str,
+    request: Request,
+    user: dict = Depends(get_current_user_from_request),
+):
     course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
     courses = await get_all_courses_data()
     course = next((c for c in courses if c["course_code"] == course_code), None)
     if not course:
@@ -23,8 +35,11 @@ async def get_course(course_code: str, request: Request):
 
 
 @router.get("/courses")
-async def list_courses(request: Request):
-    courses = await get_all_courses_data()
+async def list_courses(
+    request: Request,
+    user: dict = Depends(get_current_user_from_request),
+):
+    courses = await get_visible_courses(user)
     if not courses:
         return courses
     codes = [c["course_code"] for c in courses]
@@ -39,11 +54,15 @@ async def list_courses(request: Request):
 
 
 @router.post("/courses")
-async def create_new_course(body: CourseCreate, _=Depends(require_role("faculty", "admin"))):
+async def create_new_course(
+    body: CourseCreate,
+    user: dict = Depends(require_role("faculty", "admin")),
+):
     try:
         course_code = validate_course_code(body.course_code)
         new_course = await create_course(
-            course_code, body.course_name, body.description, body.icon
+            course_code, body.course_name, body.description, body.icon,
+            owner_email=user.get("email"),
         )
         return new_course
     except ValueError as e:
@@ -51,11 +70,25 @@ async def create_new_course(body: CourseCreate, _=Depends(require_role("faculty"
 
 
 @router.put("/courses/{course_code}")
-async def edit_course(course_code: str, body: CourseUpdate, _=Depends(require_role("faculty", "admin"))):
+async def edit_course(
+    course_code: str,
+    body: CourseUpdate,
+    user: dict = Depends(require_role("faculty", "admin")),
+):
     try:
         course_code = validate_course_code(course_code)
+        await ensure_course_access(user, course_code)
+        owner_email = None
+        if body.owner_email is not None:
+            if user.get("role") != "admin":
+                raise HTTPException(403, "Only admins can reassign course ownership")
+            owner = await get_user_by_email(body.owner_email)
+            if not owner or owner.get("role") != "faculty":
+                raise HTTPException(400, "Course owner must be an existing faculty user")
+            owner_email = owner["email"]
         updated = await update_course(
-            course_code, body.course_name, body.description, body.icon
+            course_code, body.course_name, body.description, body.icon,
+            owner_email=owner_email,
         )
         return updated
     except ValueError as e:
@@ -63,9 +96,13 @@ async def edit_course(course_code: str, body: CourseUpdate, _=Depends(require_ro
 
 
 @router.delete("/courses/{course_code}")
-async def remove_course(course_code: str, _=Depends(require_role("faculty", "admin"))):
+async def remove_course(
+    course_code: str,
+    user: dict = Depends(require_role("faculty", "admin")),
+):
     try:
         course_code = validate_course_code(course_code)
+        await ensure_course_access(user, course_code)
         await delete_course(course_code)
         return {"status": "success"}
     except ValueError as e:
@@ -76,8 +113,10 @@ async def remove_course(course_code: str, _=Depends(require_role("faculty", "adm
 async def get_course_topics(
     request: Request,
     course: str = Query(...),
+    user: dict = Depends(get_current_user_from_request),
 ):
     course = validate_course_code(course)
+    await ensure_course_access(user, course)
     return await request.app.state.curriculum.get_curriculum_topics(course)
 
 
@@ -85,15 +124,21 @@ async def get_course_topics(
 async def list_curriculum_files(
     request: Request,
     course: str = Query(...),
+    user: dict = Depends(get_current_user_from_request),
 ):
     course = validate_course_code(course)
+    await ensure_course_access(user, course)
     return await request.app.state.curriculum.list_curriculum(course)
 
 
 @router.get("/courses/{course_code}/topics")
-async def get_structured_topics(course_code: str):
+async def get_structured_topics(
+    course_code: str,
+    user: dict = Depends(get_current_user_from_request),
+):
     from app.topics import get_course_topics as get_topics
     course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
     return await get_topics(course_code)
 
 
@@ -101,4 +146,5 @@ async def get_structured_topics(course_code: str):
 async def student_course_map(course_code: str, user: dict = Depends(get_current_user_from_request)):
     from app.analytics import get_student_course_map as get_map
     course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
     return await get_map(user.get("email", ""), course_code)

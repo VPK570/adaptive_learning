@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import AppShell from '@/app/components/AppShell';
 import StatTile from '@/app/components/StatTile';
 import DataTable from '@/app/components/DataTable';
@@ -10,6 +10,8 @@ import Modal from '@/app/components/Modal';
 import FormField from '@/app/components/FormField';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { adminApi, type AdminUser } from '@/lib/api/admin';
+import { coursesApi } from '@/lib/api/courses';
+import type { Course } from '@/lib/api/types';
 import { useAuthStore } from '@/lib/store/authStore';
 import { useToast } from '@/app/components/ToastContext';
 import styles from './Admin.module.css';
@@ -41,6 +43,68 @@ const userColumns = [
   },
 ];
 
+function AssignCoursesModal({ user, courses, onClose }: { user: AdminUser; courses: Course[]; onClose: () => void }) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const queryClient = useQueryClient();
+  const { showToast } = useToast();
+  const { data, isLoading } = useQuery({
+    queryKey: ['admin-user-courses', user.id],
+    queryFn: () => adminApi.getUserCourses(user.id),
+  });
+  useEffect(() => {
+    if (data) setSelected(data.course_codes);
+  }, [data]);
+  const saveMutation = useMutation({
+    mutationFn: () => adminApi.setUserCourses(user.id, selected),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin-user-courses', user.id] });
+      queryClient.invalidateQueries({ queryKey: ['courses'] });
+      showToast('Courses assigned', 'success');
+      onClose();
+    },
+    onError: () => showToast('Failed to assign courses', 'error'),
+  });
+  const toggle = (code: string) => {
+    setSelected(prev => prev.includes(code) ? prev.filter(c => c !== code) : [...prev, code]);
+  };
+  return (
+    <Modal isOpen onClose={onClose} title={`Assign Courses — ${user.name}`}>
+      <div className={styles.formStack}>
+        {isLoading ? (
+          <p className={styles.label}>Loading courses...</p>
+        ) : courses.length === 0 ? (
+          <p className={styles.label}>No courses exist yet.</p>
+        ) : (
+          <div className={styles.courseList}>
+            {courses.map(c => (
+              <label key={c.course_code} className={styles.courseOption}>
+                <input
+                  type="checkbox"
+                  checked={selected.includes(c.course_code)}
+                  onChange={() => toggle(c.course_code)}
+                />
+                <span>{c.course_name}</span>
+                <span className={styles.userEmail}>{c.course_code}</span>
+              </label>
+            ))}
+          </div>
+        )}
+        <div className={styles.modalActions}>
+          <button type="button" onClick={onClose} className={styles.btnSecondary}>Cancel</button>
+          <button
+            type="button"
+            onClick={() => saveMutation.mutate()}
+            disabled={isLoading || saveMutation.isPending}
+            className={styles.btnPrimary}
+          >
+            {saveMutation.isPending ? 'Saving...' : 'Save'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 export default function AdminDashboard() {
   const _user = useAuthStore(s => s.user);
   const user = _user ? { ..._user, initials: (_user.name?.split(' ').map((s: string) => s[0]).join('') || 'U').toUpperCase() } : null;
@@ -51,8 +115,19 @@ export default function AdminDashboard() {
   const [newRole, setNewRole] = useState<'student' | 'faculty' | 'admin'>('student');
   const [newPassword, setNewPassword] = useState('');
   const [createError, setCreateError] = useState('');
+  const [assignUser, setAssignUser] = useState<AdminUser | null>(null);
   const queryClient = useQueryClient();
   const { showToast } = useToast();
+
+  const ownerMutation = useMutation({
+    mutationFn: ({ code, owner }: { code: string; owner: string }) =>
+      coursesApi.update(code, { owner_email: owner }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['courses'] });
+      showToast('Course owner updated', 'success');
+    },
+    onError: () => showToast('Failed to update course owner', 'error'),
+  });
 
   const createMutation = useMutation({
     mutationFn: () => adminApi.createUser({
@@ -93,14 +168,25 @@ export default function AdminDashboard() {
       key: 'id',
       label: 'Action',
       render: (_val: string, row: AdminUser) => (
-        <button
-          type="button"
-          onClick={() => toggleStatusMutation.mutate(row)}
-          disabled={row.email === _user?.email}
-          className={styles.actionBtn}
-        >
-          {row.status === 'active' ? 'Disable' : 'Enable'}
-        </button>
+        <div className={styles.rowActions}>
+          {row.role === 'student' && (
+            <button
+              type="button"
+              onClick={() => setAssignUser(row)}
+              className={styles.actionBtn}
+            >
+              Assign Courses
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => toggleStatusMutation.mutate(row)}
+            disabled={row.email === _user?.email}
+            className={styles.actionBtn}
+          >
+            {row.status === 'active' ? 'Disable' : 'Enable'}
+          </button>
+        </div>
       ),
     },
   ];
@@ -115,11 +201,50 @@ export default function AdminDashboard() {
     queryFn: () => adminApi.listUsers(),
     staleTime: 30_000,
   });
+  const { data: courses = [] } = useQuery({
+    queryKey: ['courses'],
+    queryFn: ({ signal }) => coursesApi.list(signal),
+    staleTime: 30_000,
+  });
   const loading = statsLoading || usersLoading;
+
+  const facultyUsers = users.filter(u => u.role === 'faculty');
+  const courseColumns = [
+    {
+      key: 'course_name',
+      label: 'Course',
+      render: (val: string, row: Course) => (
+        <div className={styles.userInfo}>
+          <span className={styles.userName}>{val}</span>
+          <span className={styles.userEmail}>{row.course_code}</span>
+        </div>
+      ),
+    },
+    {
+      key: 'owner_email',
+      label: 'Owner',
+      render: (_val: string | null | undefined, row: Course) => (
+        <select
+          aria-label={`Owner for ${row.course_code}`}
+          className={styles.ownerSelect}
+          value={row.owner_email || ''}
+          onChange={(e) => {
+            if (e.target.value) ownerMutation.mutate({ code: row.course_code, owner: e.target.value });
+          }}
+        >
+          <option value="" disabled>Unassigned</option>
+          {facultyUsers.map(f => (
+            <option key={f.id} value={f.email}>{f.name} ({f.email})</option>
+          ))}
+        </select>
+      ),
+    },
+  ];
 
   const tabs = [
     { key: 'overview', label: 'Overview' },
     { key: 'users', label: 'Users' },
+    { key: 'courses', label: 'Courses' },
   ];
 
   const statTiles = stats ? [
@@ -173,6 +298,13 @@ export default function AdminDashboard() {
           </>
         )}
 
+        {activeTab === 'courses' && (
+          <section className={styles.usersSection}>
+            <h2 className={styles.sectionTitle}>All Courses</h2>
+            <DataTable columns={courseColumns} data={courses} />
+          </section>
+        )}
+
         {activeTab === 'users' && (
           <section className={styles.usersSection}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-3)' }}>
@@ -192,6 +324,14 @@ export default function AdminDashboard() {
           </section>
         )}
       </div>
+
+      {assignUser && (
+        <AssignCoursesModal
+          user={assignUser}
+          courses={courses}
+          onClose={() => setAssignUser(null)}
+        />
+      )}
 
       <Modal isOpen={showCreateModal} onClose={() => setShowCreateModal(false)} title="Provision New User">
         <form

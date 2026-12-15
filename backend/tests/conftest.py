@@ -25,7 +25,7 @@ import pytest_asyncio
 
 from app.db import SurrealDBManager
 
-_CLEANUP_TABLES = ("course", "text_chunk", "image_chunk", "chat_message", "flashcard_set",
+_CLEANUP_TABLES = ("enrollment", "course", "text_chunk", "image_chunk", "chat_message", "flashcard_set",
                    "quiz", "query_log", "knowledge_state", "topic_prerequisite",
                    "question_log", "document", "curriculum_chunk", "course_topic", "user")
 
