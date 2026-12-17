@@ -219,18 +219,21 @@ make clean          # Stop containers, remove venv/node_modules
 
 ## CI/CD
 
-GitHub Actions (public repo — free minutes). Two workflows:
+GitHub Actions (public repo — free minutes). One workflow, `.github/workflows/ci.yml`, runs on PRs, pushes to `main`, and manual dispatch:
 
-| Workflow | Trigger | Runs |
-|----------|---------|------|
-| `.github/workflows/ci.yml` | PRs + push to `main` | Backend: `ruff` + `pytest` against an in-memory SurrealDB container. Frontend: `eslint` + production build (strict type check). |
-| `.github/workflows/publish.yml` | push to `main` | Builds and pushes both images to GHCR, tagged `latest` + `sha-<short>`. |
+| Job | Needs | Runs |
+|-----|-------|------|
+| `backend` | — | `ruff` + `pytest` against an in-memory SurrealDB container. |
+| `frontend` | — | `eslint` + production build (strict type check). |
+| `images` | `backend`, `frontend` | Builds both Docker images. On PRs it only builds. On `main` it pushes to GHCR, tagged `sha-<short>` and `latest`. |
+
+A failing check means no image is published. A newer push to `main` cancels the older run, so an older run can't overwrite `latest`. Pushing needs `packages: write`, which is granted only to the `images` job.
 
 Images:
 - `ghcr.io/vpk570/adaptive_learning-backend` (also used by `worker` and `beat`)
 - `ghcr.io/vpk570/adaptive_learning-frontend`
 
-**One-time repo setup:** protect `main` (require PR + `backend`/`frontend` checks, squash merges) and enable CodeQL default setup in Settings → Code security.
+**One-time repo setup:** protect `main` (require PR + `backend`/`frontend`/`images` checks, squash merges) and enable CodeQL default setup in Settings → Code security.
 
 ### Deploying (pull-based)
 
