@@ -338,6 +338,7 @@ class SurrealDBManager:
                 DELETE query_log WHERE course_code = $before.course_code;
                 DELETE assessment WHERE course_code = $before.course_code;
                 DELETE assessment_attempt WHERE course_code = $before.course_code;
+                DELETE learning_event WHERE course_code = $before.course_code;
             }};
 
             DEFINE TABLE IF NOT EXISTS knowledge_state SCHEMAFULL;
