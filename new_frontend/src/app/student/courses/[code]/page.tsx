@@ -142,6 +142,8 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   const [inputValue, setInputValue] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [bloomLevel, setBloomLevel] = useState<number | null>(null);
   const [bloomOpen, setBloomOpen] = useState(false);
   const [imageIds, setImageIds] = useState<string[]>([]);
@@ -171,7 +173,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
           sessionId = (await chatApi.createSession(code)).session_id;
         }
         if (controller.signal.aborted) return;
-        const history = await chatApi.getHistory(code, sessionId).catch(() => [] as ChatMessage[]);
+        const history = await chatApi.getHistory(code, sessionId);
         if (controller.signal.aborted) return;
         setCourse(courseData);
         setStudentMap(map);
@@ -179,10 +181,12 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         setActiveSessionId(sessionId);
         setMessages(historyMessages(history));
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!controller.signal.aborted) setLoadError('Could not load this course or its chat history.');
+      })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [code]);
+  }, [code, reloadKey]);
 
   const { data: structuredTopics = [] } = useQuery({
     queryKey: ['topics', code],
@@ -206,9 +210,10 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
       setMessages(historyMessages(await chatApi.getHistory(code, sessionId)));
     } catch {
       setMessages([]);
+      showToast('Failed to load this conversation', 'error');
     }
     setLoading(false);
-  }, [code, streaming]);
+  }, [code, streaming, showToast]);
 
   const handleNewSession = useCallback(async () => {
     if (streaming) return;
@@ -248,12 +253,12 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
       const imageId = await chatApi.uploadImage(file, activeSessionId);
       setImageIds(prev => [...prev, imageId]);
       setImagePreviews(prev => [...prev, { id: imageId, url: URL.createObjectURL(file), name: file.name }]);
-    } catch (err) {
-      console.error('Upload failed', err);
+    } catch {
+      showToast('Image upload failed. Use a JPEG or PNG under 5MB and try again.', 'error');
     }
     setUploading(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
-  }, [activeSessionId]);
+  }, [activeSessionId, showToast]);
 
   const removeImage = useCallback((id: string) => {
     setImageIds(prev => prev.filter(i => i !== id));
@@ -324,12 +329,14 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
           setMessages(prev => prev.filter(m => m.id !== assistantId || m.text));
           setStreaming(false);
         },
-        onError: () => {
+        onError: (err) => {
+          setMessages(prev => prev.filter(m => m.id !== assistantId || m.text));
           setStreaming(false);
+          showToast(err.message || 'The answer could not be completed. Please try again.', 'error');
         },
       },
     );
-  }, [inputValue, streaming, course, code, activeSessionId, imageIds, bloomLevel, selectedDocs, selectedTopics, refreshSessions]);
+  }, [inputValue, streaming, course, code, activeSessionId, imageIds, bloomLevel, selectedDocs, selectedTopics, refreshSessions, showToast]);
 
   const handleOpenSource = useCallback((path: string, page?: number) => {
     openAuthenticatedFile(path, page).catch(() => showToast('Failed to open PDF', 'error'));
@@ -556,6 +563,13 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
                 <div style={{ height: 48, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container)', animation: 'pulse 1.5s infinite', width: '60%' }} />
                 <div style={{ height: 48, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container)', animation: 'pulse 1.5s infinite', width: '40%' }} />
                 <div style={{ height: 48, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container)', animation: 'pulse 1.5s infinite', width: '50%' }} />
+              </div>
+            ) : loadError ? (
+              <div role="alert" style={{ padding: 'var(--space-6)', display: 'flex', flexDirection: 'column', gap: 'var(--space-3)', alignItems: 'flex-start' }}>
+                <p className={styles.msgText}>{loadError}</p>
+                <button className={styles.imageBtn} onClick={() => { setLoadError(null); setLoading(true); setReloadKey(k => k + 1); }}>
+                  <RefreshCw size={16} /> Retry
+                </button>
               </div>
             ) : messages.length === 0 ? (
               <p className={styles.msgText}>Ask a question about your course materials.</p>

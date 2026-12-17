@@ -14,12 +14,22 @@ export default function ProfileView({ role, title }: { role: 'student' | 'facult
   const [saving, setSaving] = useState(false);
   const { showToast } = useToast();
 
+  const [loadError, setLoadError] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+
   useEffect(() => {
-    usersApi.getMe().then(p => {
-      setProfile(p);
-      setName(p.name);
-    });
-  }, []);
+    let cancelled = false;
+    usersApi.getMe()
+      .then(p => {
+        if (cancelled) return;
+        setProfile(p);
+        setName(p.name);
+      })
+      .catch(() => {
+        if (!cancelled) setLoadError(true);
+      });
+    return () => { cancelled = true; };
+  }, [reloadKey]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -56,6 +66,11 @@ export default function ProfileView({ role, title }: { role: 'student' | 'facult
             <button className={styles.saveBtn} onClick={handleSave} disabled={saving}>
               {saving ? 'Saving...' : 'Save Changes'}
             </button>
+          </div>
+        ) : loadError ? (
+          <div className={styles.card} role="alert">
+            <p className={styles.loading}>Could not load your profile.</p>
+            <button className={styles.saveBtn} onClick={() => { setLoadError(false); setReloadKey(k => k + 1); }}>Retry</button>
           </div>
         ) : (
           <p className={styles.loading}>Loading profile...</p>
