@@ -123,7 +123,9 @@ WebSocket endpoint for real-time tutoring. First message must be `{"type": "auth
 - `replace` — the guardrails rewrote an already-streamed answer; replace the whole message text
 - `metadata` — `verified`, `verification_reason`, `cited_sources`, `topic`, `intent`, `strategy`, `question_bloom`, `out_of_scope`, `redacted`, chunk counts
 - `done` — `message_id` of the stored assistant message (null if generation failed)
-- `error` — generic message; provider/internal details are never sent to the client
+- `error` — generic message; provider/internal details are never sent to the client. Per-user limit errors carry a `code` and leave the socket open: `busy` (a query or `regenerate` while one is still running; send `cancel` first) and `rate_limited` (over `WS_QUERIES_PER_MINUTE` in a rolling minute; includes `retry_after` seconds). The query is not queued.
+
+Per-user limits (in memory, `backend/.env`): `WS_MAX_CONNECTIONS_PER_USER=1`, `WS_MAX_RUNNING_QUERIES_PER_USER=1`, `WS_QUERIES_PER_MINUTE=20` (0 disables one). A new connection over the connection limit replaces the user's oldest one, which is closed with code `4000` and reason `replaced by a newer connection`; clients should not auto-reconnect on 4000.
 
 The full decision trace (plan, learner snapshot, policy) and guard results are stored on `query_log`.
 

@@ -118,6 +118,11 @@ class Settings:
     # Concurrent generations allowed against the LLM backend from this process; extra
     # requests queue here instead of piling onto vLLM and blowing up everyone's latency.
     LLM_MAX_CONCURRENCY: int = int(os.getenv("LLM_MAX_CONCURRENCY", "24"))
+    # Per-user chat WebSocket limits (in memory; the API is one worker). 0 disables a limit.
+    # Over the connection limit the user's oldest socket is closed (4000 "replaced").
+    WS_MAX_CONNECTIONS_PER_USER: int = int(os.getenv("WS_MAX_CONNECTIONS_PER_USER", "1"))
+    WS_MAX_RUNNING_QUERIES_PER_USER: int = int(os.getenv("WS_MAX_RUNNING_QUERIES_PER_USER", "1"))
+    WS_QUERIES_PER_MINUTE: int = int(os.getenv("WS_QUERIES_PER_MINUTE", "20"))
 
 
     def __init__(self):

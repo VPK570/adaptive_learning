@@ -11,6 +11,22 @@ function parseUserMessage(msg: ChatMessage): { text: string; images: string[] } 
   return { text: msg.content, images: [] };
 }
 
+/** Chat socket failure. `code` is set for the server's per-user limits and for a socket that
+ * another tab/window of the same user replaced (close code 4000). */
+export class ChatSocketError extends Error {
+  code?: 'busy' | 'rate_limited' | 'replaced';
+  retryAfter?: number;
+  constructor(message: string, code?: ChatSocketError['code'], retryAfter?: number) {
+    super(message);
+    this.name = 'ChatSocketError';
+    this.code = code;
+    this.retryAfter = retryAfter;
+  }
+}
+
+/** Server closes an older socket with this code when the same user opens a newer one. */
+const WS_CLOSE_REPLACED = 4000;
+
 export const chatApi = {
   listSessions: (courseCode: string) =>
     api.get<ChatSession[]>('/chat-sessions', { params: { course_code: courseCode } }).then(r => r.data),
@@ -62,7 +78,6 @@ export const chatApi = {
     let ws = new WebSocket(url);
     let authenticated = false;
     let closed = false;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const send = (msg: object) => {
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -72,7 +87,6 @@ export const chatApi = {
 
     const cleanup = () => {
       closed = true;
-      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
       if (ws) { ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null; ws.close(); ws = null; }
     };
 
@@ -96,7 +110,15 @@ export const chatApi = {
         else if (msg.type === 'replace') { callbacks.onReplace?.(msg.content); }
         else if (msg.type === 'metadata') { callbacks.onMetadata(msg); }
         else if (msg.type === 'done') { callbacks.onDone(msg.message_id); }
-        else if (msg.type === 'error') { cleanup(); callbacks.onError(new Error(msg.content)); }
+        else if (msg.type === 'error') {
+          if (msg.code === 'busy' || msg.code === 'rate_limited') {
+            // Limit errors leave the socket open: the running answer (if any) keeps streaming.
+            callbacks.onError(new ChatSocketError(msg.content, msg.code, msg.retry_after));
+          } else {
+            cleanup();
+            callbacks.onError(new ChatSocketError(msg.content));
+          }
+        }
       } catch {}
     };
 
@@ -104,8 +126,15 @@ export const chatApi = {
       if (!closed) { cleanup(); callbacks.onError(new Error('WebSocket connection error')); }
     };
 
-    ws.onclose = () => {
-      if (!closed) { cleanup(); callbacks.onError(new Error('WebSocket connection closed')); }
+    ws.onclose = (event) => {
+      if (closed) return;
+      cleanup();
+      // Never reconnect on our own here: the other tab would be replaced in turn, forever.
+      if (event.code === WS_CLOSE_REPLACED) {
+        callbacks.onError(new ChatSocketError('Chat was opened in another tab or window. Send a message to continue here.', 'replaced'));
+      } else {
+        callbacks.onError(new ChatSocketError('WebSocket connection closed'));
+      }
     };
 
     return {

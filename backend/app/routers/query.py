@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 
+from app import ws_limits
 from app.auth import get_current_user_from_request
 from app.config import settings
 from app.courses import ensure_course_access
@@ -124,25 +125,61 @@ async def query_ws(websocket: WebSocket):
 
     # One pending query slot (latest wins) and at most one generation task at a time. Each
     # generation has its own cancel event, so cancelling one can never touch the consumer loop
-    # or a later generation.
+    # or a later generation. Every accepted query holds a per-user QueryLease (ws_limits) that is
+    # released when its generation finishes or is cancelled, superseded or disconnected.
+    uid = user.get("email", "")
+    limiter = ws_limits.limiter
     query_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
     last_query_data = None
-    active: dict = {"task": None, "cancel": None}
+    active: dict = {"task": None, "cancel": None, "lease": None}
+    conn: dict = {"replaced": False, "recv_task": None}
+
+    def drop_pending():
+        try:
+            _, lease = query_queue.get_nowait()
+        except asyncio.QueueEmpty:
+            return
+        lease.release()
 
     def cancel_active():
+        drop_pending()
         if active["cancel"] is not None:
             active["cancel"].set()
+        if active["lease"] is not None:
+            active["lease"].release()  # free the slot now; the cancelled task can no longer write
         task = active["task"]
         if task is not None and not task.done():
             task.cancel()
 
-    def enqueue_latest(data):
+    def enqueue_latest(data, lease):
         cancel_active()
-        try:
-            query_queue.get_nowait()  # a newer query supersedes one that has not started yet
-        except asyncio.QueueEmpty:
-            pass
-        query_queue.put_nowait(data)
+        query_queue.put_nowait((data, lease))
+
+    async def start_query(data) -> bool:
+        lease, code, retry_after = limiter.try_start_query(uid)
+        if lease is None:
+            if code == "busy":
+                msg = {"type": "error", "code": "busy",
+                       "content": "Please wait for the current answer to finish (or stop it) first."}
+            else:
+                secs = max(1, int(retry_after + 0.999))
+                msg = {"type": "error", "code": "rate_limited", "retry_after": secs,
+                       "content": f"You're sending questions too quickly. Try again in {secs}s."}
+            await websocket.send_json(msg)
+            return False
+        enqueue_latest(data, lease)
+        return True
+
+    class _Conn:
+        def evict(self):
+            # Called synchronously by the limiter when a newer connection of this user arrives:
+            # free this socket's query slots at once so the new one is never told "busy".
+            conn["replaced"] = True
+            cancel_active()
+            if conn["recv_task"] is not None:
+                conn["recv_task"].cancel()
+
+    handle = _Conn()
 
     async def receiver():
         nonlocal last_query_data
@@ -155,7 +192,7 @@ async def query_ws(websocket: WebSocket):
                     cancel_active()
                 elif t == "regenerate":
                     if last_query_data is not None:
-                        enqueue_latest(last_query_data)
+                        await start_query(last_query_data)
                 elif t == "query":
                     try:
                         req = QueryRequest.model_validate(raw.get("data", {}))
@@ -177,7 +214,7 @@ async def query_ws(websocket: WebSocket):
                         await websocket.send_json({"type": "error", "content": str(e.detail)})
                         continue
                     last_query_data = data
-                    enqueue_latest(data)
+                    await start_query(data)
         except WebSocketDisconnect:
             pass
         finally:
@@ -251,30 +288,43 @@ async def query_ws(websocket: WebSocket):
 
     async def runner():
         while True:
-            data = await query_queue.get()
+            data, lease = await query_queue.get()
             cancel_event = asyncio.Event()
             task = asyncio.create_task(generate(data, cancel_event))
-            active["task"], active["cancel"] = task, cancel_event
+            active["task"], active["cancel"], active["lease"] = task, cancel_event, lease
             # asyncio.wait never raises when the generation is cancelled, so the loop survives it.
-            await asyncio.wait([task])
-            if active["task"] is task:
-                active["task"], active["cancel"] = None, None
+            try:
+                await asyncio.wait([task])
+            finally:
+                lease.release()
+                if active["task"] is task:
+                    active["task"], active["cancel"], active["lease"] = None, None, None
 
     recv_task = asyncio.create_task(receiver())
     run_task = asyncio.create_task(runner())
+    conn["recv_task"] = recv_task
+    limiter.register_connection(uid, handle)
     try:
-        # The connection lives as long as the receiver; the runner only ends by cancellation.
-        await recv_task
-    except WebSocketDisconnect:
-        pass
+        # The connection lives as long as the receiver (or until a newer connection of the same
+        # user evicts it); the runner only ends by cancellation. asyncio.wait never raises.
+        await asyncio.wait([recv_task])
     finally:
+        limiter.unregister_connection(uid, handle)
         cancel_active()
         run_task.cancel()
         recv_task.cancel()
         await asyncio.gather(run_task, recv_task, return_exceptions=True)
+        drop_pending()
+        if active["lease"] is not None:
+            active["lease"].release()
         task = active["task"]
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
+        if conn["replaced"]:
+            try:
+                await websocket.close(code=ws_limits.REPLACED_CLOSE_CODE, reason=ws_limits.REPLACED_CLOSE_REASON)
+            except Exception:
+                pass
 
 
 def _load_chat_images(image_ids: list[str]) -> list[dict] | None:
