@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import logging
+import uuid
 from typing import Any
 
 from app.chunker import chunk_text, clean_text
@@ -65,6 +66,72 @@ def calculate_file_hash(filepath: str) -> str:
 
 def _valid_image_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [i for i in items if isinstance(i.get("image_b64"), str) and len(i["image_b64"]) >= 100]
+
+
+STAGING_MARK = "~staging~"
+
+
+def staging_course_code(course_code: str) -> str:
+    return f"{course_code}{STAGING_MARK}{uuid.uuid4().hex}"
+
+
+async def _drop_staging(db, stage_code: str) -> None:
+    for table in ("text_chunk", "image_chunk"):
+        try:
+            await db.query(f"DELETE {table} WHERE course_code = $stage", {"stage": stage_code})
+        except Exception:
+            logger.exception("Could not drop staged %s rows for %s", table, stage_code)
+
+
+async def _commit_version(db, course_code: str, stage_code: str, title: str, doc: dict[str, Any]) -> str | None:
+    """Make a staged document version live in one transaction.
+
+    The previous version of the same course + title (chunks and document row) is
+    removed and the staged chunks are moved under the real course code together,
+    so readers see either the old version or the new one, never a mix. Files of
+    superseded versions are deleted afterwards if nothing references them.
+    """
+    params = {"code": course_code, "stage": stage_code, "title": title}
+    old_docs = await db.query(
+        "SELECT file_path FROM document WHERE course_code = $code AND filename = $title AND doc_type = 'material'",
+        params,
+    ) or []
+    await db.query(
+        """
+        BEGIN TRANSACTION;
+        DELETE text_chunk WHERE course_code = $code AND source_title = $title;
+        DELETE image_chunk WHERE course_code = $code AND source_title = $title;
+        DELETE document WHERE course_code = $code AND filename = $title AND doc_type = 'material';
+        UPDATE text_chunk SET course_code = $code WHERE course_code = $stage;
+        UPDATE image_chunk SET course_code = $code WHERE course_code = $stage;
+        CREATE document CONTENT $doc;
+        COMMIT TRANSACTION;
+        """,
+        {**params, "doc": doc},
+    )
+    # The SDK may report a failed transaction without raising, so confirm the commit.
+    rows = await db.query(
+        "SELECT id FROM document WHERE course_code = $code AND content_hash = $hash AND filename = $title",
+        {"code": course_code, "hash": doc["content_hash"], "title": title},
+    ) or []
+    if not rows:
+        raise RuntimeError(f"Document version for {course_code}/{title} was not committed")
+    for old in old_docs:
+        old_path = old.get("file_path")
+        if old_path and old_path != doc.get("file_path"):
+            await _remove_unreferenced_file(db, old_path)
+    return str(rows[0]["id"])
+
+
+async def _remove_unreferenced_file(db, file_path: str) -> None:
+    from pathlib import Path
+
+    still_used = await db.query("SELECT id FROM document WHERE file_path = $fp LIMIT 1", {"fp": file_path}) or []
+    if still_used:
+        return
+    path = Path(file_path).resolve()
+    if path.is_relative_to(Path(settings.STORAGE_DIR).resolve()) and path.is_file():
+        path.unlink(missing_ok=True)
 
 
 class RAGPipeline:
@@ -227,8 +294,6 @@ class RAGPipeline:
             classify_sections_embedding,
             classify_sections_fallback,
             classify_sections_llm,
-            extract_extra_topics_llm,
-            get_course_topics,
             resolve_topic_boundaries,
         )
 
@@ -284,11 +349,43 @@ class RAGPipeline:
         n_text = sum(1 for c in all_chunks if c.text.strip())
         n_images = min(len(_valid_image_items(all_image_items)), self.image_max_per_pdf)
         total_units = n_text + 20 * n_images
-        text_done = 0
 
         def _emit(stage: str, done: int, message: str, **extra) -> None:
             if progress_cb:
                 progress_cb(stage, done, total_units, message=message, **extra)
+
+        # New chunks are written under a private staging course code, so retrieval
+        # (which always filters on course_code) never sees a half-ingested version.
+        # _commit_version swaps them in and drops the previous version atomically.
+        stage_code = staging_course_code(course_code)
+        try:
+            return await self._ingest_staged(
+                db, course_code, stage_code, document_title, filepath, topic, metadata,
+                file_size, file_url, content_hash, all_chunks, all_image_items, _emit,
+                n_text, total_units,
+            )
+        except Exception:
+            await _drop_staging(db, stage_code)
+            # A concurrent ingest of the same bytes won the unique (course, hash) index.
+            existing = await db.query(
+                "SELECT id FROM document WHERE course_code = $course AND content_hash = $hash",
+                {"course": course_code, "hash": content_hash},
+            )
+            if existing:
+                return {
+                    "text_chunks": 0, "image_chunks": 0, "total_chunks": 0,
+                    "course_code": course_code, "document_title": document_title,
+                    "status": "already_ingested", "doc_id": str(existing[0]["id"]),
+                }
+            raise
+
+    async def _ingest_staged(
+        self, db, course_code, stage_code, document_title, filepath, topic, metadata,
+        file_size, file_url, content_hash, all_chunks, all_image_items, _emit, n_text, total_units,
+    ) -> dict[str, Any]:
+        from app.topics import extract_extra_topics_llm, get_course_topics
+
+        text_done = 0
 
         # Embed and store text chunks (grouped by topic for batch embedding)
         text_chunks_ingested = 0
@@ -321,7 +418,7 @@ class RAGPipeline:
                     if emb is None:
                         continue
                     chunks_to_insert.append({
-                        "course_code": course_code,
+                        "course_code": stage_code,
                         "source_title": document_title,
                         "topic": chunk.topic,
                         "page": chunk.page,
@@ -343,8 +440,8 @@ class RAGPipeline:
         image_result = {"chunks_ingested": 0, "skipped": 0}
         if all_image_items:
             image_result = await self.ingest_images(
-                course_code, document_title, all_image_items, topic, metadata,
-                progress_cb=_image_progress if progress_cb else None,
+                stage_code, document_title, all_image_items, topic, metadata,
+                progress_cb=_image_progress,
             )
 
         _emit("finalizing", total_units, "Finalizing…")
@@ -417,31 +514,14 @@ class RAGPipeline:
             "uncategorized_chunks": len(uncategorized_chunks),
         }
 
-        # Store document record
         from datetime import datetime
-        try:
-            result = await db.query(
-                "INSERT INTO document $doc RETURN id",
-                {"doc": {
-                    "course_code": course_code, "filename": document_title,
-                    "content_hash": content_hash, "doc_type": "material",
-                    "created_at": datetime.now().isoformat(),
-                    "file_path": filepath, "file_url": file_url,
-                    "file_size": file_size, "topic_analysis": topic_analysis,
-                }}
-            )
-        except Exception:
-            # Cleanup orphaned chunks on failure
-            await db.query(
-                "DELETE text_chunk WHERE course_code = $code AND source_title = $title",
-                {"code": course_code, "title": document_title},
-            )
-            await db.query(
-                "DELETE image_chunk WHERE course_code = $code AND source_title = $title",
-                {"code": course_code, "title": document_title},
-            )
-            raise
-        doc_id = str(result[0]["id"]) if result and len(result) > 0 else None
+        doc_id = await _commit_version(db, course_code, stage_code, document_title, {
+            "course_code": course_code, "filename": document_title,
+            "content_hash": content_hash, "doc_type": "material",
+            "created_at": datetime.now().isoformat(),
+            "file_path": filepath, "file_url": file_url,
+            "file_size": file_size, "topic_analysis": topic_analysis,
+        })
 
         return {
             "text_chunks": text_chunks_ingested,
@@ -757,4 +837,4 @@ class RAGPipeline:
             for r in res_img:
                 all_courses.add(r["course_code"])
 
-        return sorted(list(all_courses))
+        return sorted(c for c in all_courses if STAGING_MARK not in c)
