@@ -248,7 +248,7 @@ class RAGPipeline:
         sections = detect_sections(pages_content) if pages_content else []
 
         if progress_cb:
-            progress_cb("classifying", 0, 0)
+            progress_cb("classifying", 0, 1, message="Classifying sections into topics…")
 
         classifications = None
         if sections:
@@ -286,9 +286,9 @@ class RAGPipeline:
         total_units = n_text + 20 * n_images
         text_done = 0
 
-        def _emit(stage: str, done: int, **extra) -> None:
+        def _emit(stage: str, done: int, message: str, **extra) -> None:
             if progress_cb:
-                progress_cb(stage, done, total_units, **extra)
+                progress_cb(stage, done, total_units, message=message, **extra)
 
         # Embed and store text chunks (grouped by topic for batch embedding)
         text_chunks_ingested = 0
@@ -315,7 +315,7 @@ class RAGPipeline:
                             embeddings.append(None)
 
                 text_done += len(texts)
-                _emit("text", text_done)
+                _emit("text", text_done, f"Embedding text {text_done}/{n_text} chunks…")
 
                 for chunk, emb in zip(valid_chunks, embeddings):
                     if emb is None:
@@ -337,7 +337,7 @@ class RAGPipeline:
 
         # Images (unchanged)
         def _image_progress(done_images: int, images_total: int) -> None:
-            _emit("images", text_done + 20 * done_images,
+            _emit("images", text_done + 20 * done_images, f"Embedding images {done_images}/{images_total}…",
                   images_done=done_images, images_total=images_total)
 
         image_result = {"chunks_ingested": 0, "skipped": 0}
@@ -347,7 +347,7 @@ class RAGPipeline:
                 progress_cb=_image_progress if progress_cb else None,
             )
 
-        _emit("finalizing", total_units)
+        _emit("finalizing", total_units, "Finalizing…")
 
         # ── Coverage calculation ──
         total_chunks = len(chunks_to_insert)
