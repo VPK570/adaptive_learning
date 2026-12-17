@@ -184,7 +184,7 @@ class TestAuthAndEndpointHardening:
         import server
         token = create_access_token({"sub": "gone@uni.edu", "role": "admin"})
         client = TestClient(server.app)
-        with patch("server.get_user_by_email", new=AsyncMock(return_value=None)):
+        with patch("server.get_user_cached", new=AsyncMock(return_value=None)):
             resp = client.get("/tasks/some-id", headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 401
 
@@ -194,10 +194,11 @@ class TestAuthAndEndpointHardening:
         student_token = create_access_token({"sub": "stud@uni.edu", "role": "student"})
         client = TestClient(server.app)
         user = {"email": "stud@uni.edu", "role": "student", "is_active": True}
-        with patch("server.get_user_by_email", new=AsyncMock(return_value=user)):
+        with patch("server.get_user_cached", new=AsyncMock(return_value=user)):
             resp = client.post(
                 "/admin/users",
                 headers={"Authorization": f"Bearer {student_token}"},
                 json={"email": "other@uni.edu", "password": "password123", "role": "admin"},
             )
         assert resp.status_code == 403
+

@@ -116,10 +116,18 @@ class QuizRequest(BaseModel):
     bloom_levels: list[int] | None = Field(None, min_length=1, max_length=6)
 
 
+class AdaptiveQuizRequest(BaseModel):
+    course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
+    count: int = Field(5, ge=1, le=20)
+
+
 class SaveQuizRequest(BaseModel):
     course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
     topic: str = Field(..., max_length=MAX_TOPIC_LENGTH)
-    questions: list[dict]
-    score: int = Field(..., ge=0)
-    total: int = Field(..., ge=0)
+    questions: list[dict] = Field(..., max_length=50)
+    score: int = Field(0, ge=0)   # ignored: the server grades
+    total: int = Field(0, ge=0)   # ignored
     bloom_levels: list[int] | None = None
+    # id of the quiz_draft (first attempt) or saved quiz (retake) the answers belong to
+    quiz_id: str | None = Field(None, max_length=100)
+    adaptive: bool = False

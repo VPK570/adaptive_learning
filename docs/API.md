@@ -116,11 +116,20 @@ Delete an ingested curriculum document, its chunks, and extracted course topics/
 
 **`WS /query/ws`**
 
-WebSocket endpoint for real-time Socratic chat streaming. Authenticates via `token` query param or first auth message; streams `thinking`, `content`, `metadata`, and `done` (including `message_id`) frames.
+WebSocket endpoint for real-time tutoring. First message must be `{"type": "auth", "token": "<jwt>"}`; then send `{"type": "query", "data": {...QueryRequest}}`. Server frames:
+
+- `thinking` — one line describing the chosen teaching approach (topic, mastery, strategy, target Bloom level)
+- `content` — answer text. Concept answers stream in pieces; problem-solving / answer-seeking answers arrive as **one** frame after the output guardrails have run
+- `replace` — the guardrails rewrote an already-streamed answer; replace the whole message text
+- `metadata` — `verified`, `verification_reason`, `cited_sources`, `topic`, `intent`, `strategy`, `question_bloom`, `out_of_scope`, `redacted`, chunk counts
+- `done` — `message_id` of the stored assistant message (null if generation failed)
+- `error` — generic message; provider/internal details are never sent to the client
+
+The full decision trace (plan, learner snapshot, policy) and guard results are stored on `query_log`.
 
 **`POST /chat/feedback`**
 
-Record topic-level feedback (`course_code`, `topic_id`, `helpful`, optional `bloom_level`).
+Record whether an answer was helpful (`question`, `course_code`, `helpful`). Logged as a `learning_event`; it does **not** change mastery (satisfaction is not evidence of knowledge).
 
 **`GET /pdfs/{course_code}/{filename}`**
 
@@ -132,34 +141,45 @@ Serve an uploaded course PDF file (requires auth).
 
 **`POST /quiz`**
 
-Generate quiz questions for a topic. Accepts optional `bloom_levels` list (`1`–`6`).
+Generate quiz questions for a topic. Accepts optional `bloom_levels` list (`1`–`6`). The topic is normalised to the matching syllabus topic when there is one. The quiz (with answer key) is stored server-side as a `quiz_draft`.
 
 Request body:
 ```json
+{ "course_code": "BAECE102", "topic": "Flip-flops", "count": 5 }
+```
+
+Response:
+```json
 {
-  "course_code": "BAECE102",
+  "quiz_id": "quiz_draft:abc123",
   "topic": "Flip-flops",
-  "count": 5
+  "adaptive": false,
+  "questions": [
+    {
+      "question": "What is the output of an SR latch when S=1, R=0?",
+      "options": ["Q=1, Q'=0", "Q=0, Q'=1", "Q=1, Q'=1", "Q=0, Q'=0"],
+      "correct_index": 0,
+      "explanation": "When Set is active high...",
+      "bloom_level": 1,
+      "q_index": 0,
+      "user_answer_index": -1,
+      "is_correct": false
+    }
+  ]
 }
 ```
 
-Response: JSON array of question objects (each includes `bloom_level`):
-```json
-[
-  {
-    "question": "What is the output of an SR latch when S=1, R=0?",
-    "options": ["Q=1, Q'=0", "Q=0, Q'=1", "Q=1, Q'=1", "Q=0, Q'=0"],
-    "correct_index": 0,
-    "explanation": "When Set is active high...",
-    "user_answer_index": -1,
-    "is_correct": false
-  }
-]
-```
+**`POST /quiz/adaptive`**
+
+Same response shape, but the learner model picks the topic and Bloom levels: overdue spaced reviews first, then the next topic whose prerequisites are mastered, then the weakest topic. Body: `{ "course_code": "...", "count": 5 }`. Response adds `reason` (`spaced_review_due`, `ready_next_topic`, `weakest_topic`, `not_started`, `maintain_lowest`) and `bloom_levels`.
+
+**`GET /review/due`**
+
+Query param `course_code`. Returns `{ "due": [{topic, mastery, overdue_days, bloom_level}], "recommended": {topic, reason, bloom_levels, mastery, frontier_bloom} }`.
 
 **`POST /quiz/save`**
 
-Save a completed quiz and update the student's knowledge state per question/Bloom level.
+Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answer_index`), and `quiz_id` (the `quiz_draft:*` id for a first attempt, or a saved `quiz:*` id for a retake). The **server grades** against its stored answer key and only then updates knowledge state (BKT + forgetting; retakes count as weaker evidence). `score` / `is_correct` sent by the client are ignored. Without `quiz_id` the quiz is stored but does not update mastery. Response: `{id, status, score, total, questions}` with server-graded questions.
 
 **`GET /quiz/saved`**
 

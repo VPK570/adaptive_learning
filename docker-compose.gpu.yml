@@ -24,7 +24,13 @@ services:
       - --max-model-len
       - "8192"
       - --gpu-memory-utilization
-      - "0.90"
+      # Lower this (e.g. 0.55) if you move the embed server onto the same GPU (see embed below).
+      - "${VLLM_GPU_UTIL:-0.90}"
+      # Concurrent sequences vLLM batches together. The backend also caps in-flight LLM calls
+      # with LLM_MAX_CONCURRENCY (default 24); keep this >= that.
+      - --max-num-seqs
+      - "${VLLM_MAX_SEQS:-48}"
+      - --enable-prefix-caching
       - --host
       - 0.0.0.0
       - --port
@@ -46,7 +52,12 @@ services:
 
   embed:
     container_name: embed
-    image: ghcr.io/ggml-org/llama.cpp:server
+    # Default is the CPU build (what ran in the Dec-15 load test). The 8B embedding model on CPU
+    # is slow; if the GPU has room (~8 GB free after vLLM), switch to the CUDA build:
+    #   EMBED_IMAGE_TAG=server-cuda EMBED_GPU_LAYERS=99 VLLM_GPU_UTIL=0.55
+    # and uncomment `gpus: all` below.
+    image: ghcr.io/ggml-org/llama.cpp:${EMBED_IMAGE_TAG:-server}
+    # gpus: all
     restart: unless-stopped
     volumes:
       - ./models:/models
@@ -61,7 +72,16 @@ services:
       - --alias
       - Qwen/Qwen3-VL-Embedding-8B
       - -c
-      - "4096"
+      - "8192"
+      # parallel slots (each gets c/np context) + batch sizes large enough for a 512-token chunk
+      - --parallel
+      - "${EMBED_PARALLEL:-4}"
+      - -b
+      - "2048"
+      - -ub
+      - "2048"
+      - -ngl
+      - "${EMBED_GPU_LAYERS:-0}"
       - --host
       - 0.0.0.0
       - --port

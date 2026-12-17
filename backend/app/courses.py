@@ -89,12 +89,32 @@ async def set_enrollments(student_email: str, course_codes: List[str], assigned_
 
 
 async def build_course_context(course_code: str) -> Dict[str, Any]:
+    """Course name/description, document previews and syllabus topics. Cached for a few
+    minutes: it is read on every chat message but only changes on ingestion."""
+    from app.cache import course_context_cache
+
+    cached = course_context_cache.get(course_code)
+    if cached is not None:
+        return cached
+    ctx = await _build_course_context(course_code)
+    course_context_cache.set(course_code, ctx)
+    return ctx
+
+
+def invalidate_course_context(course_code: str | None = None) -> None:
+    from app.cache import course_context_cache
+    course_context_cache.invalidate(course_code)
+
+
+async def _build_course_context(course_code: str) -> Dict[str, Any]:
     from app.topics import get_course_topics
 
-    courses = await get_all_courses_data()
-    course_info = next((c for c in courses if c["course_code"] == course_code), {})
-
     db = await get_db()
+    info_rows = await db.query(
+        "SELECT course_name, description FROM course WHERE course_code = $code LIMIT 1", {"code": course_code}
+    ) or []
+    course_info = info_rows[0] if info_rows else {}
+
     rows = await db.query(
         "SELECT source_title, text, page FROM text_chunk WHERE course_code = $code ORDER BY source_title, page LIMIT 50",
         {"code": course_code},
@@ -128,6 +148,8 @@ async def build_course_context(course_code: str) -> Dict[str, Any]:
         "course_description": course_info.get("description", ""),
         "documents": doc_previews,
         "curriculum_topics": curriculum_text,
+        "topic_names": [t["topic_name"] for t in topics if t.get("topic_name")],
+        "topic_prerequisites": {t["topic_name"]: list(t.get("prerequisites") or []) for t in topics if t.get("topic_name")},
         "topic_coverage": topic_coverage,
     }
 
@@ -181,6 +203,7 @@ async def update_course(
     if owner_email is not None:
         update_data["owner_email"] = sanitize_text(owner_email, 254).strip().lower()
 
+    invalidate_course_context(course_code)
     if not update_data:
         res = await db.query("SELECT * FROM course WHERE course_code = $code", {"code": course_code})
         if not res:
@@ -200,7 +223,9 @@ async def update_course(
 async def delete_course(course_code: str):
     course_code = validate_course_code(course_code)
     db = await get_db()
+    invalidate_course_context(course_code)
 
+    # The course_cascade_delete event (db.py) removes every dependent row.
     await db.query("DELETE course WHERE course_code = $code", {"code": course_code})
     # Also delete related chunks in other tables
     await db.query("DELETE text_chunk WHERE course_code = $code", {"code": course_code})

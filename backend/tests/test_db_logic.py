@@ -352,21 +352,32 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
     app.state.knowledge_state = KnowledgeStateManager()
 
     headers = {"Authorization": f"Bearer {create_access_token({'sub': 'test@test.com', 'role': 'student'})}"}
+    db = await get_db()
+    await db.query("CREATE course CONTENT { course_code: 'RACE101', course_name: 'Race', description: '', icon: 'x' }")
+    await db.query("CREATE enrollment CONTENT { student_id: 'test@test.com', course_code: 'RACE101' }")
+    stored = [
+        {"question": f"q{i}", "correct_index": 0, "options": ["a", "b"], "bloom_level": 3}
+        for i in range(3)
+    ]
+    draft = await db.query(
+        "CREATE quiz_draft CONTENT { user_id: 'test@test.com', course_code: 'RACE101', topic: 'Race Topic', questions: $q } RETURN id",
+        {"q": stored},
+    )
     payload = {
         "course_code": "RACE101",
         "topic": "Race Topic",
-        "score": 2,
-        "total": 3,
+        "quiz_id": str(draft[0]["id"]),
         "bloom_levels": [3],
+        # client claims every answer is correct; the server must grade from the stored key
         "questions": [
-            {"question": f"q{i}", "correct_index": 0, "options": ["a", "b"], "user_answer_index": i % 2, "is_correct": i % 2 == 0, "bloom_level": 3}
+            {"question": f"q{i}", "user_answer_index": i % 2, "is_correct": True, "bloom_level": 3}
             for i in range(3)
         ],
     }
 
     transport = httpx.ASGITransport(app=app)
     user = {"email": "test@test.com", "role": "student", "is_active": True}
-    with patch("server.get_user_by_email", new=AsyncMock(return_value=user)):
+    with patch("server.get_user_cached", new=AsyncMock(return_value=user)):
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
             resp = await ac.post("/quiz/save", json=payload, headers=headers)
         assert resp.status_code == 200, f"expected 200, got {resp.status_code}: {resp.text}"
@@ -378,6 +389,8 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
     )
     assert states, "expected at least one knowledge_state row"
     assert states[0]["total_attempts"] == 3, f"expected total_attempts == 3, got {states[0]['total_attempts']}"
+    assert states[0]["correct_attempts"] == 2, "server-side grading must ignore client is_correct"
+    assert resp.json()["score"] == 2
 
 
 @pytest.mark.asyncio
@@ -426,3 +439,4 @@ async def test_message_feedback_persists_and_stats(surreal_db):
     assert stats["helpful"] == 0
     assert stats["by_topic"][0]["topic"] == "Counters"
     await clear_course_history(course_code, session_id, user_id=user)
+

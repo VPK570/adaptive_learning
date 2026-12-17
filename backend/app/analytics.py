@@ -36,14 +36,18 @@ def _serialize_query_log(r: dict) -> dict:
 
 
 async def get_course_mastery(user_email: str, course_code: str) -> float:
-    db = await SurrealDBManager.get_db()
-    rows = await db.query(
-        "SELECT mastery_score FROM knowledge_state WHERE student_id = $sid AND course_code = $cc",
-        {"sid": user_email, "cc": course_code},
-    )
-    if not rows:
+    """Attempt-weighted, forgetting-adjusted mastery across the course's topics."""
+    from app.knowledge_state import KnowledgeStateManager, topic_mastery
+
+    ks = KnowledgeStateManager()
+    states = await ks.get_student_course_states(user_email, course_code)
+    if not states:
         return 0.0
-    return round(sum(r.get("mastery_score", 0.0) for r in rows) / len(rows), 3)
+    agg = topic_mastery(states, forget_scale=await ks.get_forget_scale(user_email))
+    total = sum(v["attempts"] for v in agg.values())
+    if not total:
+        return 0.0
+    return round(sum(v["mastery"] * v["attempts"] for v in agg.values()) / total, 3)
 
 
 async def get_student_stats(user_email: str) -> dict:
@@ -92,16 +96,11 @@ async def get_student_course_map(user_email: str, course_code: str) -> dict:
 
     ksm = KnowledgeStateManager()
     states = await ksm.get_student_course_states(user_email, course_code)
+    from app.knowledge_state import topic_mastery as aggregate
 
-    topic_mastery: dict[str, float] = {}
-    topic_attempts: dict[str, int] = {}
-    for s in states:
-        tid = s.get("topic_id", "")
-        if tid:
-            # max, not weighted — matches ZPD candidate logic (learning_path.py:31);
-            # can overstate mastery on partially-attempted topics
-            topic_mastery[tid] = max(topic_mastery.get(tid, 0.0), s.get("mastery_score", 0.0))
-            topic_attempts[tid] = topic_attempts.get(tid, 0) + (s.get("total_attempts", 0) or 0)
+    agg = aggregate(states, forget_scale=await ksm.get_forget_scale(user_email))
+    topic_mastery: dict[str, float] = {tid: v["mastery"] for tid, v in agg.items()}
+    topic_attempts: dict[str, int] = {tid: v["attempts"] for tid, v in agg.items()}
 
     topic_list = []
     for t in await get_course_topics(course_code):
@@ -316,6 +315,19 @@ async def get_my_analytics(user_email: str, course_code: str):
     )
     summary = await _summarize_query_logs(course_code, result if result else [])
     summary["bloom_mastery"] = await get_student_bloom_mastery(user_email, course_code)
+    # For a student, "weak" and "revise" come from the learner model, not from question counts.
+    from app.adaptive import get_due_reviews
+    from app.knowledge_state import KnowledgeStateManager
+    from app.knowledge_state import topic_mastery as aggregate
+
+    ks = KnowledgeStateManager()
+    states = await ks.get_student_course_states(user_email, course_code)
+    agg = aggregate(states, forget_scale=await ks.get_forget_scale(user_email))
+    from app.config import settings
+    weak = sorted((t for t, v in agg.items() if v["attempts"] and v["mastery"] < settings.MASTERY_THRESHOLD),
+                  key=lambda t: agg[t]["mastery"])
+    summary["weak_topics"] = weak
+    summary["suggested_revision"] = [d["topic"] for d in await get_due_reviews(user_email, course_code, ks)]
     return summary
 
 

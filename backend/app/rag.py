@@ -460,11 +460,19 @@ class RAGPipeline:
         content_type: str | None = None,
         source_titles: list[str] | None = None,
         topics: list[str] | None = None,
+        query_embedding: list[float] | None = None,
     ) -> list[dict[str, Any]]:
         k = top_k or self.top_k
         fetch_k = max(k, settings.RERANK_CANDIDATES) if settings.RERANK_ENABLED else k
         db = await get_db()
-        query_embedding = await client.embed_text(query)
+        if query_embedding is None:
+            try:
+                query_embedding = await client.embed_text(query)
+            except Exception as e:
+                # Embedding server down/overloaded: degrade to keyword (BM25) search
+                # rather than failing the student's question.
+                logger.warning("Query embedding failed (%s); falling back to BM25-only retrieval", e)
+                query_embedding = None
 
         # 1. Hybrid Search (Text + Images)
         vector_sql = bm25_sql = curr_sql = image_sql = None
@@ -536,6 +544,9 @@ class RAGPipeline:
                 image_sql += " AND topic IN $topics_list"
                 image_params["topics_list"] = topics
 
+        if query_embedding is None:
+            vector_sql = curr_sql = image_sql = None
+
         async def run(sql: str | None, params: dict[str, Any]) -> list[dict[str, Any]]:
             if sql is None:
                 return []
@@ -600,6 +611,16 @@ class RAGPipeline:
         """Retrieve for several queries concurrently, deduping by chunk id."""
         if not queries:
             return []
+        # One batched embedding request instead of one per query: on the self-hosted
+        # embed server this is the difference between N queued requests and one.
+        if len(queries) > 1:
+            try:
+                vectors = await client.embed_text_batch(list(queries))
+            except Exception as e:
+                logger.warning("Batch query embedding failed (%s); embedding individually", e)
+                vectors = [None] * len(queries)
+        else:
+            vectors = [None]
         batches = await asyncio.gather(*(
             self.retrieve(
                 query=q,
@@ -609,8 +630,9 @@ class RAGPipeline:
                 content_type=content_type,
                 source_titles=source_titles,
                 topics=topics,
+                query_embedding=vec,
             )
-            for q in queries
+            for q, vec in zip(queries, vectors)
         ))
         merged = []
         seen_ids = set()
