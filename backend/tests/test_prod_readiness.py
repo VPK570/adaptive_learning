@@ -202,3 +202,31 @@ class TestAuthAndEndpointHardening:
             )
         assert resp.status_code == 403
 
+
+
+class TestPdfCourseAccess:
+    """#116: a PDF is served only to users with access to its course."""
+
+    def _get(self, monkeypatch, tmp_path, access_exc=None):
+        import server
+        monkeypatch.setattr("app.auth.settings.JWT_SECRET", "test-secret-for-unit-tests-only-32chars")
+        pdf = tmp_path / "CS101" / "doc.pdf"
+        pdf.parent.mkdir(parents=True)
+        pdf.write_bytes(b"%PDF-1.4")
+        monkeypatch.setattr(server, "_pdfs_dir", tmp_path.resolve())
+        token = create_access_token({"sub": "stud@uni.edu", "role": "student"})
+        user = {"email": "stud@uni.edu", "role": "student", "is_active": True}
+        access = AsyncMock(side_effect=access_exc)
+        with patch("server.get_user_cached", new=AsyncMock(return_value=user)), \
+             patch("server.ensure_course_access", new=access):
+            resp = TestClient(server.app).get("/pdfs/CS101/doc.pdf", headers={"Authorization": f"Bearer {token}"})
+        access.assert_awaited_once_with(user, "CS101")
+        return resp
+
+    def test_member_gets_pdf(self, monkeypatch, tmp_path):
+        assert self._get(monkeypatch, tmp_path).status_code == 200
+
+    def test_other_course_user_gets_403(self, monkeypatch, tmp_path):
+        from fastapi import HTTPException
+        resp = self._get(monkeypatch, tmp_path, HTTPException(403, "no"))
+        assert resp.status_code == 403
