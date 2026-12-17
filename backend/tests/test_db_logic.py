@@ -440,3 +440,56 @@ async def test_message_feedback_persists_and_stats(surreal_db):
     assert stats["by_topic"][0]["topic"] == "Counters"
     await clear_course_history(course_code, session_id, user_id=user)
 
+
+@pytest.mark.asyncio
+async def test_delete_course_removes_all_rows_and_files(surreal_db, tmp_path, monkeypatch):
+    """#113: course deletion removes every course-scoped row and its files, and nothing of a sibling."""
+    from app import courses as courses_mod
+    from app.courses import COURSE_SCOPED_TABLES, delete_course
+
+    monkeypatch.setattr(courses_mod.settings, "STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setattr(courses_mod.settings, "UPLOAD_DIR", str(tmp_path / "uploads"))
+
+    def make_files(code, sid):
+        pdf = tmp_path / "storage" / "pdfs" / code / "abc.pdf"
+        pdf.parent.mkdir(parents=True)
+        pdf.write_bytes(b"%PDF")
+        img = tmp_path / "uploads" / "chat" / sid / "x.png"
+        img.parent.mkdir(parents=True)
+        img.write_bytes(b"png")
+        return pdf, img
+
+    gone_pdf, gone_img = make_files("DEL101", "sess-del")
+    kept_pdf, kept_img = make_files("KEEP101", "sess-keep")
+    outside = tmp_path / "outside.pdf"
+    outside.write_bytes(b"%PDF")
+
+    for code, pdf, sid in (("DEL101", gone_pdf, "sess-del"), ("KEEP101", kept_pdf, "sess-keep")):
+        await surreal_db.query(
+            "CREATE course CONTENT { course_code: $c, course_name: $c, description: '', icon: '' }", {"c": code})
+        u = {"c": code, "u": "student@test.com"}
+        await surreal_db.query("CREATE quiz CONTENT { course_code: $c, user_id: $u, topic: 't', bloom_levels: [], "
+                               "questions: [], score: 0, total: 0 }", u)
+        await surreal_db.query("CREATE flashcard_set CONTENT { course_code: $c, user_id: $u, topic: 't', cards: [] }", u)
+        await surreal_db.query("CREATE query_log CONTENT { course_code: $c, user_id: $u, question: 'q', "
+                               "response_preview: 'r', cited_sources: [] }", u)
+        for table in ("quiz_draft", "learning_event", "assessment", "assessment_attempt"):
+            await surreal_db.query(f"CREATE {table} CONTENT {{ course_code: $c }}", {"c": code})
+        await surreal_db.query(
+            "CREATE chat_message CONTENT { course_code: $c, session_id: $s, message_role: 'user', content: 'hi', "
+            "user_id: 'student@test.com' }", {"c": code, "s": sid})
+        await surreal_db.query("INSERT INTO document [{ course_code: $c, filename: 'a', file_path: $fp }]",
+                               {"c": code, "fp": str(pdf)})
+    # A document row pointing outside storage must not lead to deleting that file.
+    await surreal_db.query("INSERT INTO document [{ course_code: 'DEL101', filename: 'b', file_path: $fp }]",
+                           {"fp": str(outside)})
+
+    await delete_course("DEL101")
+
+    for table in ("course", *COURSE_SCOPED_TABLES):
+        rows = await surreal_db.query(f"SELECT * FROM {table} WHERE course_code = 'DEL101'")
+        assert not rows, f"{table} still has DEL101 rows"
+    kept = await surreal_db.query("SELECT * FROM document WHERE course_code = 'KEEP101'")
+    assert kept and await surreal_db.query("SELECT * FROM course WHERE course_code = 'KEEP101'")
+    assert not gone_pdf.exists() and not gone_img.exists()
+    assert kept_pdf.exists() and kept_img.exists() and outside.exists()
