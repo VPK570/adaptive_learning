@@ -25,14 +25,31 @@ router = APIRouter()
 UPLOAD_DIR = Path(settings.UPLOAD_DIR) / "chat"
 
 
-@router.get("/health")
-async def health():
-    from app.config import settings
-    from app.db import SurrealDBManager
+# /health is public, so provider probes are cached rather than run per request.
+PROVIDER_HEALTH_TTL_S = 30.0
+_provider_health: dict = {"at": 0.0, "status": None}
+
+
+async def _cached_provider_health() -> dict[str, bool]:
+    import time
+
     from app.provider_router import router as llm_router
 
+    now = time.monotonic()
+    if _provider_health["status"] is None or now - _provider_health["at"] > PROVIDER_HEALTH_TTL_S:
+        _provider_health["status"] = await llm_router.health_status()
+        _provider_health["at"] = now
+    return _provider_health["status"]
+
+
+@router.get("/health")
+async def health():
+    """Dependency report, always HTTP 200. Use /readyz for routing decisions."""
+    from app.config import settings
+    from app.db import SurrealDBManager
+
     surreal_ok = await SurrealDBManager.health_check()
-    providers = await llm_router.health_status()
+    providers = await _cached_provider_health()
 
     deps_ok = [surreal_ok, providers["llm"], providers["embeddings"]]
     status = "ok" if all(deps_ok) else "degraded"

@@ -22,6 +22,18 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
 - Run `make check-config` before deploying: it validates both compose files, the Caddyfile, and
   Caddy/Next/backend route parity.
 
+## Health probes
+- `/healthz`: liveness. Always 200 while the process runs; used by the image's HEALTHCHECK.
+- `/readyz`: readiness. 503 unless SurrealDB and the Redis broker each answer within 2 s. Point load
+  balancers and uptime monitors here. The compose `backend` healthcheck uses it, so
+  `docker compose ps` shows the backend unhealthy while a dependency is down.
+- `/health`: human-readable dependency report, always 200, includes LLM/embedding providers. Provider
+  probes are cached for 30 s, so a public endpoint cannot be used to hammer external APIs. Provider
+  outages are deliberately not part of readiness.
+- `worker`: `celery inspect ping` against its own node every 60 s. `beat`: broker reachability only
+  (beat has no ping; a hung beat is not detected yet).
+- Not covered yet (#123): metrics export, alerting rules and a runbook.
+
 ## Local models (no cloud LLM/embedding)
 - chat: vLLM `v0.34.0`; model `cyankiwi/Qwen3-VL-8B-Instruct-AWQ-4bit`; alias `local-vlm`;
   `--max-model-len 8192 --gpu-memory-utilization 0.90`; `ipc: host`; `HF_HOME=/models/hf-cache`.

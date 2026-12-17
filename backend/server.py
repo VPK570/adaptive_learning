@@ -142,7 +142,7 @@ async def limit_upload_size(request: Request, call_next):
     return await call_next(request)
 
 
-PUBLIC_PREFIXES = ("/auth", "/health", "/healthz", "/docs", "/openapi.json", "/redoc")
+PUBLIC_PREFIXES = ("/auth", "/health", "/healthz", "/readyz", "/docs", "/openapi.json", "/redoc")
 
 
 @app.middleware("http")
@@ -197,7 +197,20 @@ async def metrics_middleware(request: Request, call_next):
 
 @app.get("/healthz")
 async def healthz():
+    """Liveness: the process is up. Cheap and dependency-free."""
     return {"status": "ok"}
+
+
+@app.get("/readyz")
+async def readyz():
+    """Readiness: 503 unless SurrealDB and the Redis broker answer in time."""
+    from app.readiness import readiness
+
+    checks = await readiness()
+    ready = all(checks.values())
+    body = {"status": "ready" if ready else "not_ready",
+            "checks": {name: "ok" if ok else "error" for name, ok in checks.items()}}
+    return JSONResponse(status_code=200 if ready else 503, content=body)
 
 
 app.include_router(query.router)
