@@ -570,6 +570,11 @@ Serve an uploaded chat image (public).
 
 Check status, result/error, and `progress` metadata of a background task.
 
+Ingestion tasks that hit a transient error (provider 429/5xx or timeout, network error, SurrealDB connection drop)
+retry automatically up to 2 times with backoff. Meanwhile `status` is `RETRY` and `progress` is
+`{"stage": "retrying", "percent": 0, "message": "Temporary error (...); retrying in 31s (retry 1 of 2)"}`.
+Other errors, and the last failed retry, end in `FAILURE`. A `RETRY` task can still be cancelled with `DELETE`.
+
 **`DELETE /tasks/{task_id}`**
 
 Revoke/terminate a running background task. Requires `faculty` or `admin` role.

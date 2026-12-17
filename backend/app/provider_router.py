@@ -23,6 +23,21 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
+class ProviderTransientError(ValueError):
+    """A provider call failed for a reason that may clear up on its own: 429s,
+    5xx, timeouts, dropped connections, or every key cooling down.
+
+    Subclasses ValueError so existing ``except ValueError`` handlers still apply;
+    background tasks use it to decide whether a retry is worthwhile.
+    """
+
+
+def _no_key_error(keyring: "KeyRing", context: str) -> ValueError:
+    if keyring.keys:  # keys exist but all are cooling down after 429s
+        return ProviderTransientError(f"[{context}] All keys in cooldown, no key available")
+    return ValueError(f"[{context}] No API key configured")
+
+
 class KeyRing:
     """Round-robin key pool with per-key cooldown on 429."""
 
@@ -136,7 +151,7 @@ class ProviderRouter:
         for attempt in range(3):
             key = keyring.get_key()
             if key is None and not allow_empty_key:
-                raise ValueError(f"[{context}] All keys in cooldown, no key available")
+                raise _no_key_error(keyring, context)
             try:
                 response = await self._client.post(
                     f"{base_url}{path}",
@@ -172,10 +187,10 @@ class ProviderRouter:
                     logger.info("[%s] retrying in %ds (attempt %d/3)", context, wait, attempt + 1)
                     await asyncio.sleep(wait)
                     continue
-                raise ValueError(f"[{context}] failed after 3 retries: {e}")
+                raise ProviderTransientError(f"[{context}] failed after 3 retries: {e}") from e
             except ValueError:
                 raise
-        raise ValueError(f"[{context}] failed after 3 retries: {last_error}")
+        raise ProviderTransientError(f"[{context}] failed after 3 retries: {last_error}")
 
     async def _api_post_stream(
         self,
@@ -190,7 +205,7 @@ class ProviderRouter:
     ) -> AsyncGenerator[bytes, None]:
         key = keyring.get_key()
         if key is None and not allow_empty_key:
-            raise ValueError(f"[{context}] All keys in cooldown, no key available")
+            raise _no_key_error(keyring, context)
         async with self._client.stream(
             "POST",
             f"{base_url}{path}",
@@ -202,11 +217,12 @@ class ProviderRouter:
                 if key:
                     keyring.report_429(key)
                     logger.warning("[%s] 429 on key %s — streaming failed", context, key[:12] + "...")
-                raise ValueError("429 rate limited")
+                raise ProviderTransientError("429 rate limited")
             if not response.is_success:
                 body = await response.aread()
                 logger.error("[%s] HTTP %d: %s", context, response.status_code, body.decode()[:300])
-                raise ValueError(f"{context} failed: {body.decode()[:200]}")
+                error_cls = ProviderTransientError if response.status_code >= 500 else ValueError
+                raise error_cls(f"{context} failed: {body.decode()[:200]}")
             if key:
                 keyring.report_success(key)
             async for chunk in response.aiter_bytes():

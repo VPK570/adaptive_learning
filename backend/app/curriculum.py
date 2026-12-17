@@ -78,8 +78,27 @@ class CurriculumManager:
 
             report("storing", 0, 1, "Saving syllabus…", 70, 75)
 
+            # Chunks and the document row are written in one transaction, so a
+            # failed (and possibly retried) ingest never leaves orphan chunks.
+            from datetime import datetime
+            store_sql = """
+                BEGIN TRANSACTION;
+                INSERT INTO curriculum_chunk $chunks;
+                CREATE document CONTENT {
+                    course_code: $course, filename: $file, content_hash: $hash,
+                    doc_type: 'curriculum', created_at: $time
+                };
+                COMMIT TRANSACTION;
+            """
+            store_params = {
+                "chunks": chunks_to_insert,
+                "course": course_code,
+                "file": document_title,
+                "hash": content_hash,
+                "time": datetime.now().isoformat(),
+            }
             try:
-                await db.query("INSERT INTO curriculum_chunk $chunks", {"chunks": chunks_to_insert})
+                await db.query(store_sql, store_params)
             except InternalError as e:
                 # If the error is about missing fields, we alter the table to add the missing field
                 if "Found field" in str(e) and "but no such field exists" in str(e):
@@ -89,24 +108,12 @@ class CurriculumManager:
                         missing_field = match.group(1)
                         db = await get_db()
                         await db.query(f"DEFINE FIELD {missing_field} ON TABLE curriculum_chunk TYPE option<string>;")
-                        # Retry the insert
-                        await db.query("INSERT INTO curriculum_chunk $chunks", {"chunks": chunks_to_insert})
+                        # Retry the write
+                        await db.query(store_sql, store_params)
                     else:
                         raise
                 else:
                     raise
-
-            # Record ingestion in document table
-            from datetime import datetime
-            await db.query(
-                "INSERT INTO document {course_code: $course, filename: $file, content_hash: $hash, doc_type: 'curriculum', created_at: $time}",
-                {
-                    "course": course_code,
-                    "file": document_title,
-                    "hash": content_hash,
-                    "time": datetime.now().isoformat()
-                }
-            )
 
             # Extract structured topics from syllabus text
             report("topics", 0, 1, "Extracting topics from the syllabus…", 75, 95)

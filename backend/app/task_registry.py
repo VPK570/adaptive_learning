@@ -41,6 +41,15 @@ async def finish_task(task_id: str, status: str, *, result: Any = None, error: s
     )
 
 
+async def mark_retrying(task_id: str, message: str) -> None:
+    """Record that a transient failure is being retried (not a terminal state)."""
+    db = await get_db()
+    await db.query(
+        "UPDATE ingest_task MERGE { status: 'RETRYING', retry_message: $msg, retried_at: $now } WHERE task_id = $tid",
+        {"tid": task_id, "msg": message, "now": time.time()},
+    )
+
+
 def can_access(user: dict[str, Any], record: dict[str, Any] | None) -> bool:
     if record is None:
         return False

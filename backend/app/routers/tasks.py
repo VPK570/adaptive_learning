@@ -45,6 +45,18 @@ async def get_task_status(task_id: str, user=Depends(get_current_user_from_reque
             "error": "Task status is no longer available",
             "progress": None,
         }
+    if state == "RETRY":
+        # Transient failure; the worker re-runs the task after a backoff.
+        return {
+            "task_id": task_id,
+            "status": state,
+            "result": None,
+            "error": None,
+            "progress": {
+                "stage": "retrying", "done": 0, "total": 0, "percent": 0,
+                "message": record.get("retry_message") or "Temporary error; retrying shortly…",
+            },
+        }
     return {
         "task_id": task_id,
         "status": state,
