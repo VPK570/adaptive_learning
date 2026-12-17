@@ -1,0 +1,166 @@
+"""#116: chat images are owned (chat_image record) and served only through signed, expiring URLs."""
+
+import time
+from unittest.mock import AsyncMock, patch
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+
+from app import chat_images
+from app.auth import create_access_token
+from app.chat_history import add_message
+from app.courses import create_course, set_enrollments
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+USERS = {
+    "owner@test.com": {"email": "owner@test.com", "role": "student", "is_active": True},
+    "peer@test.com": {"email": "peer@test.com", "role": "student", "is_active": True},
+    "other@test.com": {"email": "other@test.com", "role": "student", "is_active": True},
+}
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    monkeypatch.setattr("app.config.settings.JWT_SECRET", "test-secret-for-unit-tests-only-32chars")
+    monkeypatch.setattr(chat_images, "UPLOAD_DIR", tmp_path)
+    return tmp_path
+
+
+async def _setup_courses():
+    await create_course("IMG101", "Images", "d", owner_email="fac@test.com")
+    await create_course("IMG202", "Other", "d", owner_email="fac@test.com")
+    await set_enrollments("owner@test.com", ["IMG101"])
+    await set_enrollments("peer@test.com", ["IMG101"])
+    await set_enrollments("other@test.com", ["IMG202"])
+
+
+def _client():
+    from server import app
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+def _auth(email):
+    return {"Authorization": "Bearer " + create_access_token({"sub": email, "role": "student"})}
+
+
+def _user_lookup():
+    return patch("server.get_user_cached", new=AsyncMock(side_effect=lambda email: USERS.get(email)))
+
+
+async def _upload(ac, email, session="sess1", course="IMG101"):
+    return await ac.post(
+        "/chat-images",
+        data={"session_id": session, "course_code": course},
+        files={"file": ("a.png", PNG, "image/png")},
+        headers=_auth(email),
+    )
+
+
+@pytest.mark.asyncio
+async def test_upload_and_signed_download(surreal_db, env):
+    await _setup_courses()
+    with _user_lookup():
+        async with _client() as ac:
+            # anonymous upload is rejected by the auth middleware
+            anon = await ac.post("/chat-images", data={"session_id": "s", "course_code": "IMG101"},
+                                 files={"file": ("a.png", PNG, "image/png")})
+            assert anon.status_code == 401
+
+            resp = await _upload(ac, "owner@test.com")
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            image_id, url = body["image_id"], body["url"]
+            assert url.startswith("/chat-images/" + image_id + "?")
+
+            # the signed URL works without a bearer token (it is an <img src>)
+            ok = await ac.get(url)
+            assert ok.status_code == 200
+            assert ok.content == PNG
+
+            # unsigned
+            assert (await ac.get("/chat-images/" + image_id)).status_code == 401
+            # unsigned even with a valid bearer token: the token is not the credential here
+            assert (await ac.get("/chat-images/" + image_id, headers=_auth("owner@test.com"))).status_code == 401
+
+            q = parse_qs(urlparse(url).query)
+            exp, sig = q["exp"][0], q["sig"][0]
+            tampered_sig = ("0" if sig[0] != "0" else "1") + sig[1:]
+            assert (await ac.get(f"/chat-images/{image_id}?exp={exp}&sig={tampered_sig}")).status_code == 403
+            # extending the expiry invalidates the signature
+            assert (await ac.get(f"/chat-images/{image_id}?exp={int(exp) + 3600}&sig={sig}")).status_code == 403
+
+            # expired
+            record = await chat_images.get_record(image_id)
+            expired = chat_images.signed_url(record, ttl=60, now=time.time() - 3600)
+            assert (await ac.get(expired)).status_code == 403
+
+            # a signature for one image does not open another
+            other = (await _upload(ac, "owner@test.com")).json()["image_id"]
+            assert (await ac.get(f"/chat-images/{other}?exp={exp}&sig={sig}")).status_code == 403
+
+            # legacy file on disk without a chat_image record is never served
+            (env / "legacy").mkdir()
+            (env / "legacy" / "old.png").write_bytes(PNG)
+            assert (await ac.get(f"/chat-images/legacy/old.png?exp={exp}&sig={sig}")).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_upload_rejects_other_user_session_and_other_course(surreal_db, env):
+    await _setup_courses()
+    with _user_lookup():
+        async with _client() as ac:
+            assert (await _upload(ac, "owner@test.com", session="mine")).status_code == 200
+            # same course, different user: cannot upload into the owner's session
+            assert (await _upload(ac, "peer@test.com", session="mine")).status_code == 403
+            # a session with the owner's messages is also protected
+            await add_message("IMG101", "chatted", "user", "hi", user_id="owner@test.com")
+            assert (await _upload(ac, "peer@test.com", session="chatted")).status_code == 403
+            # user from another course cannot upload into IMG101
+            assert (await _upload(ac, "other@test.com", session="x")).status_code == 403
+            # owner cannot reuse an IMG101 session under another course (and is not enrolled there)
+            assert (await _upload(ac, "owner@test.com", session="mine", course="IMG202")).status_code == 403
+            # a fresh session in the user's own course is fine
+            assert (await _upload(ac, "peer@test.com", session="peers")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_query_only_loads_own_images(surreal_db, env):
+    from app.routers.query import _load_chat_images, _owned_image_paths
+
+    await _setup_courses()
+    with _user_lookup():
+        async with _client() as ac:
+            image_id = (await _upload(ac, "owner@test.com", session="s1")).json()["image_id"]
+
+    owner, peer = USERS["owner@test.com"], USERS["peer@test.com"]
+    data = {"course_code": "IMG101", "session_id": "s1", "image_ids": [image_id]}
+    paths = await _owned_image_paths(owner, data)
+    loaded = _load_chat_images(paths)
+    assert loaded and loaded[0]["mime"] == "image/png"
+
+    with pytest.raises(ValueError):  # another user's image
+        await _owned_image_paths(peer, data)
+    with pytest.raises(ValueError):  # own image, different session
+        await _owned_image_paths(owner, {**data, "session_id": "s2"})
+    with pytest.raises(ValueError):  # unknown / path-like id
+        await _owned_image_paths(owner, {**data, "image_ids": ["../../etc/passwd"]})
+
+
+@pytest.mark.asyncio
+async def test_history_returns_signed_urls_and_hides_legacy(surreal_db, env):
+    await _setup_courses()
+    with _user_lookup():
+        async with _client() as ac:
+            image_id = (await _upload(ac, "owner@test.com", session="h1")).json()["image_id"]
+            content = '{"text": "look", "images": ["%s", "h1/legacy.png"]}' % image_id
+            await add_message("IMG101", "h1", "user", content, user_id="owner@test.com")
+            resp = await ac.get("/chat-history", params={"course_code": "IMG101", "session_id": "h1"},
+                                headers=_auth("owner@test.com"))
+            assert resp.status_code == 200
+            msgs = resp.json()
+            assert len(msgs) == 1
+            urls = msgs[0]["image_urls"]
+            assert len(urls) == 1 and urls[0].startswith(f"/chat-images/{image_id}?exp=")
+            assert (await ac.get(urls[0])).status_code == 200

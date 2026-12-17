@@ -32,7 +32,8 @@ function historyMessages(history: ChatMessage[]): ChatMessage[] {
     id: h.id ?? i + 1,
     role: h.role,
     text: h.role === 'user' ? (() => { try { const p = JSON.parse(h.content || ''); return p.text || ''; } catch {} return h.content || ''; })() : (h.content || h.text || ''),
-    images: h.role === 'user' ? (() => { try { const p = JSON.parse(h.content || ''); return p.images || []; } catch {} return []; })() : undefined,
+    // Only server-signed URLs; legacy images without an ownership record are not shown.
+    images: h.role === 'user' ? (h.image_urls || []) : undefined,
     helpful: h.helpful ?? null,
   }));
 }
@@ -52,9 +53,9 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
       <div className={styles.assistantContent}>
         {msg.images && msg.images.length > 0 && (
           <div className={styles.msgImages}>
-            {msg.images.map(imgId => (
+            {msg.images.map(url => (
               // eslint-disable-next-line @next/next/no-img-element
-              <img key={imgId} src={`/chat-images/${imgId}`} alt="Uploaded" className={styles.msgImage} />
+              <img key={url} src={url} alt="Uploaded" className={styles.msgImage} />
             ))}
           </div>
         )}
@@ -145,7 +146,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   const [bloomLevel, setBloomLevel] = useState<number | null>(null);
   const [bloomOpen, setBloomOpen] = useState(false);
   const [imageIds, setImageIds] = useState<string[]>([]);
-  const [imagePreviews, setImagePreviews] = useState<{ id: string; url: string; name: string }[]>([]);
+  const [imagePreviews, setImagePreviews] = useState<{ id: string; url: string; signedUrl: string | null; name: string }[]>([]);
   const [uploading, setUploading] = useState(false);
   const [feedbackLoading, setFeedbackLoading] = useState<Record<string | number, boolean>>({});
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -245,15 +246,15 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     if (!file || !activeSessionId) return;
     setUploading(true);
     try {
-      const imageId = await chatApi.uploadImage(file, activeSessionId);
+      const { image_id: imageId, url: signedUrl } = await chatApi.uploadImage(file, code, activeSessionId);
       setImageIds(prev => [...prev, imageId]);
-      setImagePreviews(prev => [...prev, { id: imageId, url: URL.createObjectURL(file), name: file.name }]);
+      setImagePreviews(prev => [...prev, { id: imageId, url: URL.createObjectURL(file), signedUrl, name: file.name }]);
     } catch (err) {
       console.error('Upload failed', err);
     }
     setUploading(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
-  }, [activeSessionId]);
+  }, [activeSessionId, code]);
 
   const removeImage = useCallback((id: string) => {
     setImageIds(prev => prev.filter(i => i !== id));
@@ -268,7 +269,10 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     const userText = overrideText ?? inputValue;
     if ((!userText.trim() && imageIds.length === 0) || streaming || !course || !activeSessionId) return;
     if (selectedDocs.length === 0 && selectedTopics.length === 0) return;
-    const userMsg: ChatMessage = { id: crypto.randomUUID(), role: 'user', text: userText, images: [...imageIds] };
+    const userMsg: ChatMessage = {
+      id: crypto.randomUUID(), role: 'user', text: userText,
+      images: imagePreviews.map(p => p.signedUrl).filter((u): u is string => !!u),
+    };
     setMessages(prev => [...prev, userMsg]);
     setInputValue('');
     setImageIds([]);
@@ -329,7 +333,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         },
       },
     );
-  }, [inputValue, streaming, course, code, activeSessionId, imageIds, bloomLevel, selectedDocs, selectedTopics, refreshSessions]);
+  }, [inputValue, streaming, course, code, activeSessionId, imageIds, imagePreviews, bloomLevel, selectedDocs, selectedTopics, refreshSessions]);
 
   const handleOpenSource = useCallback((path: string, page?: number) => {
     openAuthenticatedFile(path, page).catch(() => showToast('Failed to open PDF', 'error'));

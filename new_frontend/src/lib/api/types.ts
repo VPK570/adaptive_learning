@@ -221,7 +221,10 @@ export interface ChatMessage {
   text?: string;
   thinkingText?: string;
   content?: string;
+  /** Signed, short-lived image URLs to render (never raw image ids). */
   images?: string[];
+  /** Server-signed URLs for a user message's images (chat history). */
+  image_urls?: string[];
   paragraphs?: string[];
   bullets?: { label: string; text: string }[];
   sources?: { file?: string; page?: number; source_title?: string; file_url?: string }[];
