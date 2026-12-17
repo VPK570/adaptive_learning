@@ -202,3 +202,42 @@ class TestAuthAndEndpointHardening:
             )
         assert resp.status_code == 403
 
+
+
+class TestImageEmbeddingAlignment:
+    """#115: a failed batch must not shift vectors onto other images."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fail_batch", [0, 1, 2])
+    async def test_failed_batch_keeps_positions(self, fail_batch):
+        router = ProviderRouter()
+        items = [{"text": f"img{i}", "image_b64": "A" * 100, "mime_type": "image/png"} for i in range(5)]
+        calls = {"n": 0}
+
+        async def batches(batch):
+            n = calls["n"]
+            calls["n"] += 1
+            if n == fail_batch:
+                raise RuntimeError("boom")
+            return [[float(items.index(b))] for b in batch]
+
+        with patch.object(router, "_embed_image_batch", new=AsyncMock(side_effect=batches)):
+            res = await router.embed_images(items, max_batch_size=2)
+
+        embs = res["embeddings"]
+        assert len(embs) == 5
+        failed = set(range(fail_batch * 2, min(fail_batch * 2 + 2, 5)))
+        for i, e in enumerate(embs):
+            assert (e is None) if i in failed else (e == [float(i)])
+        assert res["skipped"] == len(failed)
+        await router.aclose()
+
+    @pytest.mark.asyncio
+    async def test_short_batch_response_is_treated_as_failure(self):
+        router = ProviderRouter()
+        items = [{"text": f"img{i}", "image_b64": "A" * 100, "mime_type": "image/png"} for i in range(2)]
+        with patch.object(router, "_embed_image_batch", new=AsyncMock(return_value=[[0.1]])):
+            res = await router.embed_images(items, max_batch_size=2)
+        assert res["embeddings"] == [None, None]
+        assert res["skipped"] == 2
+        await router.aclose()

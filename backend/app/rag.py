@@ -164,7 +164,14 @@ class RAGPipeline:
 
         db = await get_db()
         chunks_to_insert = []
+        if len(embeddings) != len(valid_items):
+            # Contract violation: a shortened list cannot be aligned to its images safely.
+            raise ValueError(
+                f"embed_images returned {len(embeddings)} embeddings for {len(valid_items)} images"
+            )
         for item, embedding in zip(valid_items, embeddings):
+            if embedding is None:
+                continue  # this image's batch failed; already counted in result["skipped"]
             text_desc = item.get("text", f"Image from {document_title}")
             chunk_data = {
                 "course_code": course_code,
