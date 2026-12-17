@@ -1,0 +1,49 @@
+"""Durable record of background ingestion tasks.
+
+Celery's result backend only says what a task id is doing; it does not say who
+started it, and it forgets results after ``result_expires``. Each enqueued task
+gets an ``ingest_task`` row recording its owner and course, and the worker writes
+the terminal outcome there, so status checks can enforce ownership and still
+answer after Celery has expired the result.
+"""
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from app.db import get_db
+
+TERMINAL_STATES = {"SUCCESS", "FAILURE", "REVOKED"}
+
+
+async def record_task(task_id: str, *, owner_email: str, course_code: str, kind: str) -> None:
+    db = await get_db()
+    await db.query(
+        "CREATE ingest_task CONTENT {"
+        " task_id: $tid, owner_email: $owner, course_code: $code, kind: $kind,"
+        " status: 'PENDING', created_at: $now }",
+        {"tid": task_id, "owner": owner_email, "code": course_code, "kind": kind, "now": time.time()},
+    )
+
+
+async def get_task(task_id: str) -> dict[str, Any] | None:
+    db = await get_db()
+    rows = await db.query("SELECT * FROM ingest_task WHERE task_id = $tid LIMIT 1", {"tid": task_id}) or []
+    return rows[0] if rows else None
+
+
+async def finish_task(task_id: str, status: str, *, result: Any = None, error: str | None = None) -> None:
+    db = await get_db()
+    await db.query(
+        "UPDATE ingest_task MERGE {"
+        " status: $status, result: $result, error: $error, finished_at: $now } WHERE task_id = $tid",
+        {"tid": task_id, "status": status, "result": result, "error": error, "now": time.time()},
+    )
+
+
+def can_access(user: dict[str, Any], record: dict[str, Any] | None) -> bool:
+    if record is None:
+        return False
+    if user.get("role") == "admin":
+        return True
+    return bool(user.get("email")) and record.get("owner_email") == user.get("email")
