@@ -1,0 +1,106 @@
+# Python
+venv/
+.venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.ruff_cache/
+coverage/
+.coverage
+*.egg-info/
+
+# Node
+node_modules/
+.next/
+out/
+.cache/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Environment
+.env
+.env.local
+.env.*.local
+*.pem
+!*.env.example
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Database / Storage
+*.db
+*.sqlite
+*.sqlite3
+chroma_db/
+chroma_data/
+chromadb/
+backend/storage/
+
+# Build
+dist/
+build/
+
+# TypeScript
+*.tsbuildinfo
+.mypy_cache/
+
+# Backup
+*.bak
+*.backup
+
+# Project-specific
+saved_flashcards.json.bak
+saved_quizzes.json.bak
+chat_history.json.bak
+legacy_data/
+
+# Git worktrees
+.worktrees/
+
+# Agent artifacts
+.opencode/
+
+# Local doc/plan artifacts
+STATUS.md
+ponytail-audit.md
+prompts/
+specs/
+seed.spec.ts
+docs/CURRICULUM_FEATURES_PLAN.md
+docs/context-for-claude.md
+docs/superpowers/
+
+# Playwright test artifacts
+new_frontend/.auth/
+new_frontend/playwright-report/
+new_frontend/test-results/
+
+# RAG documentation
+docs/RAG_FIX_PLAN.md
+
+# Generated artifacts
+graphify-out/
+
+# LaTeX build artifacts
+*.aux
+*.out
+*.toc
+
+# Self-hosted GPU models and optional bind-mounted data
+models/
+data/
