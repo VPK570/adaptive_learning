@@ -481,9 +481,12 @@ class ProviderRouter:
         max_batch_size: int = 5,
         on_progress: Callable[[int, int], None] | None = None,
     ) -> dict[str, Any]:
+        """Embed images in batches. ``embeddings`` is always the same length as ``items`` and
+        positionally aligned with it: an item whose batch failed gets ``None`` rather than being
+        dropped, so callers can never attach one image's vector to another image."""
         if not items:
             return {"embeddings": [], "skipped": 0, "failed_batches": 0}
-        all_embeddings: list[list[float]] = []
+        all_embeddings: list[list[float] | None] = [None] * len(items)
         skipped = 0
         failed_batches = 0
         for i in range(0, len(items), max_batch_size):
@@ -491,7 +494,9 @@ class ProviderRouter:
             batch_num = i // max_batch_size + 1
             try:
                 embeds = await self._embed_image_batch(batch)
-                all_embeddings.extend(embeds)
+                if len(embeds) != len(batch):
+                    raise ValueError(f"expected {len(batch)} embeddings, got {len(embeds)}")
+                all_embeddings[i:i + len(batch)] = embeds
             except Exception as e:
                 failed_batches += 1
                 skipped += len(batch)
@@ -526,7 +531,10 @@ class ProviderRouter:
                 raise
         if "data" not in data:
             raise ValueError(f"No 'data' in response: {str(data)[:200]}")
-        return [item["embedding"] for item in data["data"]]
+        rows = data["data"]
+        if all(isinstance(r.get("index"), int) for r in rows):
+            rows = sorted(rows, key=lambda r: r["index"])  # OpenAI-style responses may be unordered
+        return [item["embedding"] for item in rows]
 
     async def rerank(self, query: str, documents: list[str], top_n: int) -> list[dict[str, Any]]:
         if not settings.RERANK_URL:
