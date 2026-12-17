@@ -273,15 +273,19 @@ class RAGPipeline:
 
         # Check if already ingested
         existing = await db.query(
-            "SELECT id FROM document WHERE course_code = $course AND content_hash = $hash",
+            "SELECT id, file_path FROM document WHERE course_code = $course AND content_hash = $hash",
             {"course": course_code, "hash": content_hash}
         )
         if existing:
             existing_id = existing[0]["id"]
+            old_path = existing[0].get("file_path")
             await db.query(
                 "UPDATE $id SET file_path = $fp, file_url = $fu, file_size = $fs",
                 {"id": existing_id, "fp": filepath, "fu": file_url, "fs": file_size}
             )
+            # The row now points at the new copy; drop the old file if nothing else uses it.
+            if old_path and old_path != filepath:
+                await _remove_unreferenced_file(db, old_path)
             return {
                 "text_chunks": 0, "image_chunks": 0, "total_chunks": 0,
                 "course_code": course_code, "document_title": document_title,

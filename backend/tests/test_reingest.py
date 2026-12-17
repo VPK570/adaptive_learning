@@ -281,3 +281,24 @@ async def test_superseded_file_removed_only_inside_storage(db, tmp_path, monkeyp
     await rag.ingest_pdf(course_code=COURSE, document_title="Outside Title", filepath=o2)
     assert os.path.exists(o1)
     assert os.path.exists(o2)
+
+
+@pytest.mark.asyncio
+async def test_identical_reupload_at_new_path_removes_old_file(db, tmp_path, monkeypatch):
+    from app.config import settings
+
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    monkeypatch.setattr(settings, "STORAGE_DIR", str(storage))
+    rag = RAGPipeline()
+
+    first = _write_pdf(storage, "first.pdf", TEXT_V1)
+    second = _write_pdf(storage, "second.pdf", TEXT_V1)
+    await rag.ingest_pdf(course_code=COURSE, document_title=TITLE, filepath=first)
+    result = await rag.ingest_pdf(course_code=COURSE, document_title=TITLE, filepath=second)
+
+    assert result["status"] == "already_ingested"
+    assert not os.path.exists(first)
+    assert os.path.exists(second)
+    docs = await _docs(db)
+    assert len(docs) == 1 and docs[0]["file_path"] == second
