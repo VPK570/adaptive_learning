@@ -1,0 +1,39 @@
+{
+  "_comment": "Single source of truth for paths served by the backend. next.config.mjs builds its rewrites from this file, and the @api matcher in the root Caddyfile must list the same paths (backend/tests/test_route_parity.py checks both). 'prefixes' match the path itself and everything below it; 'exact' match only that path. Keep /admin limited to API paths so /admin/dashboard and /admin/profile stay frontend pages.",
+  "prefixes": [
+    "/auth",
+    "/query",
+    "/chat",
+    "/chat-history",
+    "/chat-sessions",
+    "/chat-images",
+    "/courses",
+    "/curriculum",
+    "/flashcards",
+    "/quiz",
+    "/review",
+    "/analytics",
+    "/students",
+    "/users",
+    "/scheduler",
+    "/tasks",
+    "/materials",
+    "/pdfs",
+    "/admin/metrics",
+    "/admin/stats",
+    "/admin/users"
+  ],
+  "exact": [
+    "/ingest",
+    "/chunks",
+    "/health",
+    "/healthz",
+    "/generate-paper",
+    "/export-paper",
+    "/questions",
+    "/stats",
+    "/docs",
+    "/redoc",
+    "/openapi.json"
+  ]
+}

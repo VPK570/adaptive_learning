@@ -123,6 +123,8 @@ class Settings:
     def __init__(self):
         if self.ENV == "production" and (not self.JWT_SECRET or len(self.JWT_SECRET) < 32):
             raise RuntimeError("JWT_SECRET must be set to at least 32 characters in production")
+        if self.ENV == "production" and "*" in [o.strip() for o in self.CORS_ORIGINS.split(",")]:
+            raise RuntimeError("CORS_ORIGINS must list explicit origins in production, not '*'")
         if self.ENV == "production" and self.SURREAL_PASS == "root":
             logger.warning("SURREAL_PASS is the default 'root' in production — change it")
         if not self.JWT_SECRET:

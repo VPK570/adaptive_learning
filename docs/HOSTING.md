@@ -15,7 +15,12 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
 - Never run `make deploy` (that deploys the EC2 demo; `publish.yml` publishes from `main` only).
 - Images: `ghcr.io/vpk570/adaptive_learning-backend|frontend:${TAG:-latest}`; pin with `TAG=sha-<short>`.
 - Services: caddy (host 80/443), frontend :3000, backend :8001, worker (Celery, `--concurrency=4`),
-  beat, redis, surrealdb (SurrealKV), chat (vLLM), embed (llama.cpp), storage-init (chown sidecar).
+  beat, redis, surrealdb (SurrealKV), chat (vLLM), embed (llama.cpp), storage-init.
+- storage-init (in the base compose file, so every deployment gets it) runs as root once per `up` and
+  chowns `backend/storage` and `backend/uploads` to `appuser`; backend and worker wait for it.
+  Re-running is safe. Existing root-owned host directories are fixed on the next `up`.
+- Run `make check-config` before deploying: it validates both compose files, the Caddyfile, and
+  Caddy/Next/backend route parity.
 
 ## Local models (no cloud LLM/embedding)
 - chat: vLLM `v0.34.0`; model `cyankiwi/Qwen3-VL-8B-Instruct-AWQ-4bit`; alias `local-vlm`;
@@ -25,9 +30,17 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
 - Model files: `~/workspace/adaptive_learning/models/` (`gguf/` + `hf-cache/`). Pre-download on host.
 
 ## Networking & access
-- `Caddyfile`: `SITE_ADDRESS=:80` (HTTP only). API paths (`/auth* /query* /chat* /courses* /tasks* /materials* ...`)
-  → `backend:8001` with `flush_interval -1` (SSE); everything else → `frontend:3000`.
+- Route map: `new_frontend/backend-routes.json` is the single list of backend paths. `next.config.mjs`
+  builds its rewrites from it, and the `@api` matcher in `Caddyfile` must list the same paths
+  (`backend/tests/test_route_parity.py` fails on drift, on an unproxied backend route, or on a frontend
+  page routed to the backend). `/admin` is split: `/admin/metrics|stats|users` go to the backend,
+  `/admin/dashboard` and `/admin/profile` stay frontend pages.
+- `Caddyfile`: `SITE_ADDRESS=:80` (HTTP only); API paths → `{$BACKEND_UPSTREAM:backend:8001}` with
+  `flush_interval -1` (SSE); everything else → `{$FRONTEND_UPSTREAM:frontend:3000}`. `prod.sh` runs
+  this same file with local upstreams instead of generating its own.
 - Next.js rewrites via `API_PROXY_TARGET=http://backend:8001`.
+- CORS: Caddy serves app and API from one origin, so no CORS is needed. `CORS_ORIGINS` must list
+  explicit origins; `*` is refused at startup when `ENV=production`.
 - Local access: `ssh -L 8080:localhost:80 <user>@<gpu-host>` → `http://localhost:8080`.
 - Temporary external share: `cloudflared tunnel --url http://localhost:8080` (random trycloudflare.com URL;
   keep SSH session and cloudflared alive; no auth in front of the login page).
