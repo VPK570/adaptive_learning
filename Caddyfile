@@ -8,6 +8,15 @@
 		-Server
 	}
 
+	# API docs are never served through the public proxy (the backend also disables them when
+	# ENV=production). Use http://localhost:8001/docs on the host or in local dev instead.
+	@apidocs {
+		path /docs /docs/* /redoc /redoc/* /openapi.json
+	}
+	handle @apidocs {
+		respond 404
+	}
+
 	# Must match new_frontend/backend-routes.json (checked by backend/tests/test_route_parity.py).
 	@api {
 		path /auth /auth/* /query /query/* /chat /chat/* /chat-history /chat-history/* /chat-sessions /chat-sessions/* /chat-images /chat-images/* /courses /courses/* /curriculum /curriculum/* /flashcards /flashcards/* /quiz /quiz/* /review /review/* /analytics /analytics/* /students /students/* /users /users/* /scheduler /scheduler/* /tasks /tasks/* /materials /materials/* /pdfs /pdfs/* /admin/metrics /admin/metrics/* /admin/stats /admin/stats/* /admin/users /admin/users/* /ingest /chunks /health /healthz /readyz /generate-paper /export-paper /questions /stats /docs /redoc /openapi.json

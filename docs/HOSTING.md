@@ -51,8 +51,13 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
   `flush_interval -1` (SSE); everything else → `{$FRONTEND_UPSTREAM:frontend:3000}`. `prod.sh` runs
   this same file with local upstreams instead of generating its own.
 - Next.js rewrites via `API_PROXY_TARGET=http://backend:8001`.
-- CORS: Caddy serves app and API from one origin, so no CORS is needed. `CORS_ORIGINS` must list
-  explicit origins; `*` is refused at startup when `ENV=production`.
+- API docs: Caddy answers 404 for `/docs`, `/redoc` and `/openapi.json`, whatever `ENV` is, and the
+  backend disables them when `ENV=production`. Open them on the host at `http://localhost:8001/docs`.
+- CORS: Caddy serves app and API from one origin, so no CORS is needed. `CORS_ORIGINS` should list
+  explicit origins. **Upgrade note:** with `ENV=production`, a `*` entry is now dropped at startup
+  (logged at ERROR, `CORS_ORIGINS contains '*'`) and only the explicit origins are allowed; with `*`
+  alone, cross-origin requests stop working and same-origin traffic through Caddy is unaffected. The
+  backend still starts. Replace `*` in `backend/.env` with the real origin(s) to clear the error.
 - Local access: `ssh -L 8080:localhost:80 <user>@<gpu-host>` → `http://localhost:8080`.
 - Temporary external share: `cloudflared tunnel --url http://localhost:8080` (random trycloudflare.com URL;
   keep SSH session and cloudflared alive; no auth in front of the login page).

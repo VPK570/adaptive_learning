@@ -19,12 +19,20 @@ class TestProductionConfig:
         with pytest.raises(RuntimeError, match="JWT_SECRET"):
             Settings()
 
-    def test_production_rejects_cors_wildcard(self, monkeypatch):
+    def test_production_drops_cors_wildcard(self, monkeypatch, caplog):
         monkeypatch.setattr(Settings, "ENV", "production")
         monkeypatch.setattr(Settings, "JWT_SECRET", "a" * 32)
         monkeypatch.setattr(Settings, "CORS_ORIGINS", "https://app.example.edu, *")
-        with pytest.raises(RuntimeError, match="CORS_ORIGINS"):
-            Settings()
+        with caplog.at_level("ERROR"):
+            s = Settings()
+        assert s.CORS_ORIGINS == "https://app.example.edu"
+        assert "CORS_ORIGINS" in caplog.text
+
+    def test_production_wildcard_only_falls_back_to_same_origin(self, monkeypatch):
+        monkeypatch.setattr(Settings, "ENV", "production")
+        monkeypatch.setattr(Settings, "JWT_SECRET", "a" * 32)
+        monkeypatch.setattr(Settings, "CORS_ORIGINS", "*")
+        assert Settings().CORS_ORIGINS == ""
 
     def test_development_allows_cors_wildcard(self, monkeypatch):
         monkeypatch.setattr(Settings, "ENV", "development")

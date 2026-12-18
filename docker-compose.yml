@@ -175,6 +175,8 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      storage-init:
+        condition: service_completed_successfully
 
   frontend:
     image: ghcr.io/vpk570/adaptive_learning-frontend:${TAG:-latest}
