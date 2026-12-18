@@ -53,8 +53,11 @@ def verify_signature(record: dict[str, Any], exp: str, sig: str, now: float | No
         return False
     if exp_i < (now if now is not None else time.time()):
         return False
+    if not isinstance(sig, str) or not sig.isascii():
+        # compare_digest raises TypeError on non-ASCII str; a forged sig is a 403, not a 500.
+        return False
     expected = _signature(key, record["image_id"], record["user_id"], record["course_code"], exp_i)
-    return hmac.compare_digest(expected, sig or "")
+    return hmac.compare_digest(expected.encode(), sig.encode())
 
 
 async def session_belongs_to(user_id: str, course_code: str, session_id: str) -> bool:

@@ -164,3 +164,45 @@ async def test_history_returns_signed_urls_and_hides_legacy(surreal_db, env):
             urls = msgs[0]["image_urls"]
             assert len(urls) == 1 and urls[0].startswith(f"/chat-images/{image_id}?exp=")
             assert (await ac.get(urls[0])).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_non_ascii_and_malformed_signatures_are_403(surreal_db, env):
+    await _setup_courses()
+    with _user_lookup():
+        async with _client() as ac:
+            body = (await _upload(ac, "owner@test.com")).json()
+            image_id = body["image_id"]
+            exp = parse_qs(urlparse(body["url"]).query)["exp"][0]
+            # non-ASCII used to raise TypeError in hmac.compare_digest -> HTTP 500
+            for bad_sig in ("é" * 64, "%C3%A9", "\u202e", "not-hex", "0" * 63, "x" * 5000):
+                resp = await ac.get(f"/chat-images/{image_id}?exp={exp}&sig={bad_sig}")
+                assert resp.status_code == 403, (bad_sig, resp.status_code)
+            for bad_exp in ("abc", "١٢", "1e9", "-1"):
+                resp = await ac.get(f"/chat-images/{image_id}?exp={bad_exp}&sig={'0' * 64}")
+                assert resp.status_code == 403, (bad_exp, resp.status_code)
+
+
+def test_verify_signature_rejects_non_ascii_without_raising(env):
+    record = {"image_id": "s/a.png", "user_id": "u@test.com", "course_code": "C1"}
+    url = chat_images.signed_url(record)
+    q = parse_qs(urlparse(url).query)
+    assert chat_images.verify_signature(record, q["exp"][0], q["sig"][0]) is True
+    assert chat_images.verify_signature(record, q["exp"][0], "é" * 64) is False
+    assert chat_images.verify_signature(record, q["exp"][0], "") is False
+
+
+def test_load_chat_images_rejects_sibling_prefix_dir(monkeypatch, tmp_path):
+    """`<root>/chat` must not accept `<root>/chat10/...` (prefix confusion) or `..` traversal."""
+    from app.routers.query import _load_chat_images
+
+    root = tmp_path / "user1"
+    sibling = tmp_path / "user10"
+    root.mkdir()
+    sibling.mkdir()
+    (root / "ok.png").write_bytes(PNG)
+    (sibling / "leak.png").write_bytes(PNG)
+    monkeypatch.setattr(chat_images, "UPLOAD_DIR", root)
+    assert _load_chat_images([str(sibling / "leak.png")]) is None
+    assert _load_chat_images([str(root / ".." / "user10" / "leak.png")]) is None
+    assert len(_load_chat_images([str(root / "ok.png")])) == 1
