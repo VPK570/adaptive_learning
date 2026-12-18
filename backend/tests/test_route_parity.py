@@ -29,6 +29,14 @@ def test_caddy_matcher_matches_route_map():
     assert sorted(_caddy_api_paths()) == sorted(expected)
 
 
+def test_caddy_blocks_api_docs_before_proxying():
+    text = (REPO / "Caddyfile").read_text()
+    m = re.search(r"@apidocs \{\s*path ([^\n]+)\n", text)
+    assert m, "Caddyfile must 404 the API docs"
+    assert {"/docs", "/redoc", "/openapi.json"} <= set(m.group(1).split())
+    assert text.index("handle @apidocs") < text.index("handle @api {")
+
+
 def test_next_config_reads_route_map():
     cfg = (REPO / "new_frontend" / "next.config.mjs").read_text()
     assert "backend-routes.json" in cfg
