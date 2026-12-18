@@ -3,7 +3,7 @@
 ## Overview
 RESTful API built with FastAPI. Base URL: `http://localhost:8001` (or backend container).
 
-Auth is enforced via middleware on all routes except `/auth`, `/health`, `/healthz`, `/docs`, `/openapi.json`, `/redoc`, and `GET /chat-images/*`. JWT tokens are validated on every request.
+Auth is enforced via middleware on all routes except `/auth`, `/health`, `/healthz`, `/docs`, `/openapi.json`, `/redoc`, and `GET /chat-images/*` (which requires a signed URL instead). JWT tokens are validated on every request.
 
 ---
 
@@ -556,11 +556,11 @@ Replace a student's course assignments. Request body: `{"course_codes": ["CSET10
 
 **`POST /chat-images`**
 
-Upload a JPEG or PNG image (max 5MB) for multimodal chat. Form fields: `file`, `session_id`. Returns `{"image_id": "..."}`.
+Upload a JPEG or PNG image (max 5MB) for multimodal chat. Form fields: `file`, `session_id`, `course_code`. The caller needs access to the course, and the session must not belong to another user or course (403). Records a `chat_image` ownership row. Returns `{"image_id": "...", "url": "/chat-images/...?exp=...&sig=..."}`.
 
-**`GET /chat-images/{session_id}/{file_name}`**
+**`GET /chat-images/{session_id}/{file_name}?exp=...&sig=...`**
 
-Serve an uploaded chat image (public).
+Serve an uploaded chat image. No bearer token (it is used as `<img src>`); the signed URL is the credential: an HMAC (key derived from `JWT_SECRET`) over image id, owner, course and expiry, valid for `CHAT_IMAGE_URL_TTL_SECONDS` (default 600). Missing signature: 401; invalid, expired, or image without an ownership record: 403. Signed URLs come from the upload response and from `GET /chat-history` (`image_urls` on user messages). WebSocket queries may only reference `image_ids` the user uploaded in the same course and session.
 
 ---
 

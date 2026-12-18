@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 
+from app import chat_images
 from app.auth import get_current_user_from_request
 from app.config import settings
 from app.courses import ensure_course_access
@@ -21,9 +22,6 @@ from app.validation import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-UPLOAD_DIR = Path(settings.UPLOAD_DIR) / "chat"
-
 
 @router.get("/health")
 async def health():
@@ -156,6 +154,7 @@ async def query_ws(websocket: WebSocket):
                         if not data["question"]:
                             raise ValueError("Question is required")
                         await ensure_course_access(user, data["course_code"])
+                        data["image_paths"] = await _owned_image_paths(user, data)
                     except (ValueError, TypeError) as e:
                         await websocket.send_json({"type": "error", "content": f"Invalid query: {e}"})
                         continue
@@ -194,7 +193,7 @@ async def query_ws(websocket: WebSocket):
                     limit=settings.MAX_HISTORY_TURNS * 2,
                 )
                 image_ids = data.get("image_ids") or []
-                image_data = await asyncio.to_thread(_load_chat_images, image_ids)
+                image_data = await asyncio.to_thread(_load_chat_images, data.get("image_paths") or [])
 
                 async for chunk in engine.query_stream(
                     query=data.get("question", ""),
@@ -252,12 +251,26 @@ async def query_ws(websocket: WebSocket):
 
 
 
-def _load_chat_images(image_ids: list[str]) -> list[dict] | None:
+async def _owned_image_paths(user: dict, data: dict) -> list[str]:
+    """Paths of the query's image_ids, which must all be the user's uploads in this course and
+    session (#116). Raises ValueError on any unknown or foreign id."""
+    image_ids = data.get("image_ids") or []
+    if not image_ids:
+        return []
+    records = await chat_images.owned_records(
+        user.get("email", ""), data["course_code"], image_ids, session_id=data["session_id"],
+    )
+    if len(records) != len(set(image_ids)):
+        raise ValueError("unknown image")
+    return [str(chat_images.UPLOAD_DIR / r["image_id"]) for r in records]
+
+
+def _load_chat_images(paths: list[str]) -> list[dict] | None:
     loaded = []
-    root = UPLOAD_DIR.resolve()
-    for img_id in image_ids:
-        img_path = (UPLOAD_DIR / img_id).resolve()
-        if not str(img_path).startswith(str(root)) or not img_path.is_file():
+    root = chat_images.UPLOAD_DIR.resolve()
+    for p in paths:
+        img_path = Path(p).resolve()
+        if not img_path.is_relative_to(root) or not img_path.is_file():
             continue
         ext = img_path.suffix.lower()
         mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"

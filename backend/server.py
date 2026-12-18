@@ -159,6 +159,8 @@ async def request_id_middleware(request: Request, call_next):
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
+    # GET /chat-images/... carries no bearer token (it is an <img src>); the route itself
+    # requires a valid, unexpired signed URL instead (app/chat_images.py, #116).
     if path.startswith(PUBLIC_PREFIXES) or request.method == "OPTIONS" or \
        (request.method == "GET" and path.startswith("/chat-images/")):
         return await call_next(request)

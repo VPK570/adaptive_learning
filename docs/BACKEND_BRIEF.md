@@ -359,6 +359,6 @@ flowchart LR
 4. **Trust boundary**: quiz `is_correct` comes from the client at save time; chat feedback records mastery at `bloom=0`, `topic="general"` (`routers/query.py:61-62`), polluting the course-average mastery used by the tutor.
 5. **Mastery aggregation**: `get_course_mastery` averages every bucket including the degenerate one; student map takes max across Bloom levels (overstates partial mastery, acknowledged in code).
 6. **Analytics heuristics**: weak topics = topic-name substring in question text; no per-topic Bloom analytics.
-7. **Security edges**: `/pdfs/*` requires login but not course access; `/chat-images/*` GET is public by design (UUID names); login has no dedicated rate limit beyond 60/min/IP.
+7. **Security edges**: `/pdfs/*` requires login but not course access; `/chat-images/*` GET needs a short-lived signed URL (#116); login has no dedicated rate limit beyond 60/min/IP.
 8. **Operational**: single DB connection singleton; schema changes are manual `DEFINE`s; check-then-act mastery updates serialized only in quiz save; Celery tasks each block a worker process via a shared loop; no pagination on admin/log listings.
 9. **Research blockers**: no eval set, no annotation protocol, no leakage/equity instrumentation, no per-student forgetting parameters — the contributions in `docs/RESEARCH_BRIEF.md` have hooks but no implementation.
