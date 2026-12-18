@@ -1,8 +1,11 @@
 import asyncio
 import logging
 import os
+import random
 
+import httpx
 from celery import Celery, signals
+from celery.exceptions import Retry
 from celery.schedules import crontab
 
 from app.config import settings
@@ -72,14 +75,118 @@ async def _remove_if_unreferenced(file_path: str) -> None:
         _remove_upload(file_path)
 
 
-def _persist_outcome(task_id: str, status: str, *, result=None, error: str | None = None) -> None:
+def _persist_outcome(
+    task_id: str, status: str, *, result=None, error: str | None = None, files_kept: bool = False,
+) -> None:
     """Save the terminal state so it outlives Celery's result_expires."""
     from app.task_registry import finish_task
 
     try:
-        _worker_loop.run_until_complete(finish_task(task_id, status, result=result, error=error))
+        _worker_loop.run_until_complete(
+            finish_task(task_id, status, result=result, error=error, files_kept=files_kept))
     except Exception:
         logger.exception("Could not persist outcome of task %s", task_id)
+
+
+# Failed ingestions retry at most this many times, only for transient errors,
+# waiting roughly these many seconds (+/-20% jitter) before each retry.
+INGEST_MAX_RETRIES = 2
+INGEST_RETRY_BACKOFF = (30, 120)
+
+
+def _transient_types() -> tuple[type[BaseException], ...]:
+    from surrealdb.errors import ConnectionUnavailableError
+    from websockets.exceptions import ConnectionClosed
+
+    from app.provider_router import ProviderTransientError
+
+    return (
+        ProviderTransientError,       # LLM/embedding 429, 5xx, timeouts, keys cooling down
+        httpx.TimeoutException,
+        httpx.NetworkError,           # connect/read/write errors
+        httpx.RemoteProtocolError,    # server dropped the connection mid-response
+        asyncio.TimeoutError,         # also covers SurrealDB query timeouts
+        ConnectionError,              # SurrealDB reconnect exhausted, sockets reset
+        ConnectionUnavailableError,
+        ConnectionClosed,             # SurrealDB websocket dropped
+    )
+
+
+def is_transient(exc: BaseException | None) -> bool:
+    """True if ``exc`` (or an exception it was raised ``from``) may succeed on retry.
+
+    Bad PDFs, validation errors, missing files and other 4xx-style failures are
+    permanent. Only explicit ``raise ... from`` causes are followed, so a permanent
+    error raised while handling a transient one stays permanent.
+    """
+    from app.provider_router import ProviderRetriesExhaustedError
+
+    transient = _transient_types()
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, ProviderRetriesExhaustedError):
+            # The provider answered 5xx on every in-layer attempt. Re-running the
+            # task would multiply the calls against a failing provider (3 x 3).
+            return False
+        if isinstance(exc, httpx.HTTPStatusError):
+            code = exc.response.status_code
+            if code == 429 or code >= 500:
+                return True
+        elif isinstance(exc, transient):
+            return True
+        exc = exc.__cause__
+    return False
+
+
+def _mark_retrying(task_id: str, message: str) -> None:
+    from app.task_registry import mark_retrying
+
+    try:
+        _worker_loop.run_until_complete(mark_retrying(task_id, message))
+    except Exception:
+        logger.exception("Could not record retry of task %s", task_id)
+
+
+# _schedule_retry outcomes when it does not raise celery's Retry.
+RETRY_FINAL = "final"              # permanent error or retries used up: fail and clean up
+RETRY_UNSCHEDULED = "unscheduled"  # retryable, but re-queueing failed (broker blip): fail, keep files
+
+
+def _schedule_retry(task, exc: Exception, **kwargs) -> str:
+    """Re-queue ``task`` after a backoff if ``exc`` is transient and retries remain.
+
+    Raises celery's ``Retry`` when a retry was scheduled (the caller must then keep
+    its files). Returns RETRY_FINAL when the failure is final, or RETRY_UNSCHEDULED
+    when a retry was due but ``task.retry()`` itself failed (e.g. the broker was
+    unreachable): the failure is not the upload's fault, so the caller keeps the
+    files instead of turning a retryable error into a cleanup.
+    ``kwargs`` are merged into the retried call's keyword arguments.
+    """
+    retries = task.request.retries or 0
+    if retries >= INGEST_MAX_RETRIES or not is_transient(exc):
+        return RETRY_FINAL
+    base = INGEST_RETRY_BACKOFF[min(retries, len(INGEST_RETRY_BACKOFF) - 1)]
+    countdown = max(1, round(base * random.uniform(0.8, 1.2)))
+    message = (f"Temporary error ({type(exc).__name__}); retrying in {countdown}s "
+               f"(retry {retries + 1} of {INGEST_MAX_RETRIES})")
+    logger.warning("Task %s: %s: %s", task.request.id, message, exc)
+    _mark_retrying(task.request.id, message)
+    try:
+        task.retry(exc=exc, countdown=countdown, max_retries=INGEST_MAX_RETRIES,
+                   kwargs={**(task.request.kwargs or {}), **kwargs})
+    except Retry:
+        raise
+    except Exception:
+        logger.exception("Could not schedule retry of task %s; failing it but keeping its files",
+                         task.request.id)
+        return RETRY_UNSCHEDULED
+    return RETRY_FINAL  # pragma: no cover - retry() always raises
+
+
+def _unscheduled_error(exc: Exception) -> str:
+    return (f"{exc} (temporary error; the automatic retry could not be queued, "
+            "so the uploaded file was kept: upload it again to retry)")
 
 
 def _progress_reporter(task):
@@ -106,17 +213,33 @@ def _progress_reporter(task):
 
 @signals.task_revoked.connect
 def cleanup_revoked_upload(request=None, **kwargs):
-    """A queued ingestion that was cancelled never runs, so drop its upload here."""
+    """A queued (or retry-waiting) ingestion that was cancelled never runs again,
+    so drop its upload, and the permanent copy an earlier attempt made, here."""
     if request is None or request.task not in (ingest_pdf_task.name, ingest_curriculum_task.name):
         return
-    _remove_upload((request.kwargs or {}).get("filepath", ""))
+    task_kwargs = request.kwargs or {}
+    _remove_upload(task_kwargs.get("filepath", ""))
+    owned = task_kwargs.get("owned_permanent", "")
+    if owned:
+        try:
+            _worker_loop.run_until_complete(_remove_if_unreferenced(owned))
+        except Exception:
+            logger.exception("Could not clean up %s after revoke", owned)
 
 
-# Ingestion tasks do not retry automatically: a failure is terminal, and the
-# upload is kept until then. With acks_late a task interrupted by a worker crash
-# is redelivered and finds its upload still in place.
-@celery_app.task(bind=True)
-def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, topic: str = "", metadata: dict | None = None) -> dict:
+# Ingestion tasks retry up to INGEST_MAX_RETRIES times, with backoff, but only
+# when is_transient() says the error may clear up (provider 429/5xx, timeouts,
+# dropped network or SurrealDB connections). Re-running is safe: material
+# ingestion is atomic and versioned, curriculum writes are one transaction.
+# While a retry is pending the upload (and any permanent copy) is kept and the
+# registry shows RETRYING; only the final failure cleans up and records FAILURE.
+# With acks_late a task interrupted by a worker crash is also redelivered and
+# finds its upload still in place.
+@celery_app.task(bind=True, max_retries=INGEST_MAX_RETRIES)
+def ingest_pdf_task(
+    self, course_code: str, document_title: str, filepath: str, topic: str = "",
+    metadata: dict | None = None, owned_permanent: str = "",
+) -> dict:
     import shutil
     from pathlib import Path
 
@@ -132,11 +255,13 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
     file_size = os.path.getsize(filepath)
 
     # Copy rather than move: the upload stays put until the task reaches a final outcome.
-    created_permanent = not permanent_path.exists()
-    if created_permanent:
+    # owned_permanent: an earlier attempt of this task created the permanent copy.
+    created_permanent = not permanent_path.exists() or owned_permanent == str(permanent_path)
+    if not permanent_path.exists():
         shutil.copyfile(filepath, str(permanent_path))
 
     _progress = _progress_reporter(self)
+    keep_files = False
 
     try:
         _progress("extracting", 0, 1, message="Extracting pages…", percent=0)
@@ -153,6 +278,15 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
         ))
         result["doc_id"] = doc_id
     except Exception as exc:
+        try:
+            outcome = _schedule_retry(self, exc, owned_permanent=str(permanent_path) if created_permanent else "")
+        except Retry:
+            keep_files = True
+            raise
+        if outcome == RETRY_UNSCHEDULED:
+            keep_files = True
+            _persist_outcome(self.request.id, "FAILURE", error=_unscheduled_error(exc), files_kept=True)
+            raise
         if created_permanent:
             try:
                 _worker_loop.run_until_complete(_remove_if_unreferenced(str(permanent_path)))
@@ -161,15 +295,17 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
         _persist_outcome(self.request.id, "FAILURE", error=str(exc))
         raise
     finally:
-        _remove_upload(filepath)
+        if not keep_files:
+            _remove_upload(filepath)
     _persist_outcome(self.request.id, "SUCCESS", result=result)
     return result
 
 
-@celery_app.task(bind=True)
+@celery_app.task(bind=True, max_retries=INGEST_MAX_RETRIES)
 def ingest_curriculum_task(self, course_code: str, document_title: str, filepath: str, topic: str = "") -> dict:
     from app.curriculum import CurriculumManager
     cm = CurriculumManager()
+    keep_files = False
     try:
         result = _worker_loop.run_until_complete(cm.ingest_curriculum(
             course_code=course_code,
@@ -179,10 +315,20 @@ def ingest_curriculum_task(self, course_code: str, document_title: str, filepath
             progress_cb=_progress_reporter(self),
         ))
     except Exception as exc:
+        try:
+            outcome = _schedule_retry(self, exc)
+        except Retry:
+            keep_files = True
+            raise
+        if outcome == RETRY_UNSCHEDULED:
+            keep_files = True
+            _persist_outcome(self.request.id, "FAILURE", error=_unscheduled_error(exc), files_kept=True)
+            raise
         _persist_outcome(self.request.id, "FAILURE", error=str(exc))
         raise
     finally:
-        _remove_upload(filepath)
+        if not keep_files:
+            _remove_upload(filepath)
     _persist_outcome(self.request.id, "SUCCESS", result=result)
     return result
 
@@ -192,8 +338,6 @@ def nightly_scheduler_task() -> dict:
     from app.scheduler import run_nightly_scheduler
     _worker_loop.run_until_complete(run_nightly_scheduler())
     return {"status": "ok"}
-
-
 
 
 @celery_app.task(name="app.tasks.reap_staging_task")
