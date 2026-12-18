@@ -34,9 +34,9 @@ async def test_curriculum_ingest_reports_stages(surreal_db, tmp_path):
     pages = [SimpleNamespace(page_num=i, text=f"Unit {i} content") for i in range(1, 21)]
     events = []
     with patch("app.pdf_extractor.extract_all_pages", new=AsyncMock(return_value=pages)), \
-         patch("app.topics.extract_topics_from_syllabus", new=AsyncMock(return_value=[])), \
-         patch("app.topics.store_course_topics", new=AsyncMock()), \
-         patch("app.topics.embed_course_topics", new=AsyncMock()):
+         patch("app.curriculum_extract.syllabus_text", new=AsyncMock(return_value="text")), \
+         patch("app.curriculum_extract.build_draft",
+               new=AsyncMock(return_value={"method": "rules", "modules": [], "outcomes": []})):
         result = await curriculum.CurriculumManager().ingest_curriculum(
             "CS106", "Syllabus", str(pdf),
             progress_cb=lambda stage, done, total, **kw: events.append((stage, kw["percent"], kw["message"])),
@@ -44,7 +44,7 @@ async def test_curriculum_ingest_reports_stages(surreal_db, tmp_path):
     assert result["status"] == "success"
     stages = [e[0] for e in events]
     assert stages[0] == "extracting" and stages[-1] == "finalizing"
-    assert {"embedding", "storing", "topics"} <= set(stages)
+    assert {"structuring", "embedding", "storing"} <= set(stages)
     # 20 pages in batches of 16 -> two embedding updates after the initial one
     assert stages.count("embedding") == 3
     percents = [e[1] for e in events]

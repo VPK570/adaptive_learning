@@ -3,15 +3,17 @@
 import React, { useState, useCallback, use } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import { Upload, FileText, Trash2 } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import Dropzone from '@/app/components/Dropzone';
 import Badge from '@/app/components/Badge';
 import Modal from '@/app/components/Modal';
+import CurriculumView from '@/app/components/CurriculumView';
 import { useToast } from '@/app/components/ToastContext';
 import { ingestionApi } from '@/lib/api/ingestion';
 import { coursesApi } from '@/lib/api/courses';
-import { BookOpen, Layers } from 'lucide-react';
+import { BookOpen, ClipboardCheck } from 'lucide-react';
 import styles from './UploadMaterials.module.css';
 
 interface UploadFile {
@@ -71,6 +73,8 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   const [selectedTopic, setSelectedTopic] = useState('');
   const [topicAnalysis, setTopicAnalysis] = useState<TopicAnalysis | null>(null);
   const [analysisDocId, setAnalysisDocId] = useState<number | null>(null);
+  // A course holds one curriculum; a second upload asks before replacing it.
+  const [pendingReplace, setPendingReplace] = useState<File | null>(null);
 
   const queryClient = useQueryClient();
   const { showToast } = useToast();
@@ -85,6 +89,21 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     queryKey: ['topics', courseCode],
     queryFn: () => coursesApi.getStructuredTopics(courseCode),
     staleTime: 30_000,
+  });
+
+  const { data: curriculum } = useQuery({
+    queryKey: ['curriculum', courseCode],
+    queryFn: () => coursesApi.getCurriculum(courseCode),
+    staleTime: 30_000,
+  });
+
+  const { data: draft } = useQuery({
+    queryKey: ['curriculumDraft', courseCode],
+    queryFn: () => ingestionApi.getCurriculumDraft(courseCode).catch((err: any) => {
+      if (err?.response?.status === 404) return null;
+      throw err;
+    }),
+    staleTime: 10_000,
   });
 
   const { data: stats } = useQuery({
@@ -106,6 +125,8 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       }
       queryClient.invalidateQueries({ queryKey: ['stats', courseCode] });
       queryClient.invalidateQueries({ queryKey: ['topics', courseCode] });
+      queryClient.invalidateQueries({ queryKey: ['curriculum', courseCode] });
+      queryClient.invalidateQueries({ queryKey: ['curriculumDraft', courseCode] });
       showToast('Document deleted', 'success');
     } catch {
       showToast('Failed to delete document', 'error');
@@ -201,9 +222,36 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     });
   }, [startUploads]);
 
+  const onCurriculumIngested = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['curriculumDraft', courseCode] });
+    showToast('Curriculum extracted: review the draft before it goes live', 'success');
+  }, [courseCode, queryClient, showToast]);
+
+  // POST answers 409 when the course already has a curriculum: ask before replacing.
+  const uploadOrAskReplace = useCallback<typeof ingestionApi.uploadCurriculum>(
+    (file, code, topic, onProgress) =>
+      ingestionApi.uploadCurriculum(file, code, topic, onProgress).catch((err: any) => {
+        if (err?.response?.status === 409) {
+          setPendingReplace(file);
+          err.response.data = { detail: 'This course already has a curriculum' };
+        }
+        throw err;
+      }),
+    [],
+  );
+
   const handleCurriculumDrop = useCallback((newFiles: File[]) => {
-    startUploads(newFiles, ingestionApi.uploadCurriculum);
-  }, [startUploads]);
+    // One curriculum per course: only the first file is used.
+    startUploads(newFiles.slice(0, 1), uploadOrAskReplace, onCurriculumIngested);
+  }, [startUploads, uploadOrAskReplace, onCurriculumIngested]);
+
+  const confirmReplace = useCallback(() => {
+    if (!pendingReplace) return;
+    const file = pendingReplace;
+    setPendingReplace(null);
+    setUploadingFiles(prev => prev.filter(f => !(f.status === 'error' && f.name === file.name)));
+    startUploads([file], ingestionApi.replaceCurriculum, onCurriculumIngested);
+  }, [pendingReplace, startUploads, onCurriculumIngested]);
 
   const tabs = [
     { key: 'materials', label: 'Materials' },
@@ -422,42 +470,33 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                     ))}
                   </div>
                 )}
+                {draft && (
+                  <div className={styles.topicCard} style={{ marginBottom: 'var(--space-4)', borderColor: 'var(--color-primary)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
+                      <span className={styles.topicName}>
+                        <ClipboardCheck size={16} style={{ marginRight: 6, verticalAlign: 'middle' }} />
+                        Draft waiting for review
+                      </span>
+                      <Link href={`/faculty/course/${courseCode}/curriculum`} className={styles.reviewLink}>Review draft</Link>
+                    </div>
+                    <p style={{ font: 'var(--text-body-sm)', color: 'var(--color-on-surface-variant)', margin: '6px 0 0' }}>
+                      {draft.payload.modules.length} modules, {draft.payload.modules.reduce((n, m) => n + m.topics.length, 0)} topics, {draft.payload.outcomes.length} course outcomes
+                      {draft.method === 'llm_fallback' ? ' · extracted by the AI fallback, check carefully' : ''}.
+                      Students see it only after you approve it.
+                    </p>
+                  </div>
+                )}
                 <div style={{ marginTop: 'var(--space-6)' }}>
                   <h3 className={styles.sectionTitle}>
                     <BookOpen size={18} style={{ marginRight: 6, verticalAlign: 'middle' }} />
-                    Extracted Topics
+                    Approved curriculum
                   </h3>
-                  {topics.length === 0 ? (
-                    <p style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)', textAlign: 'center', padding: 'var(--space-4)' }}>
-                      No topics extracted yet. Topics are extracted during curriculum processing.
-                    </p>
+                  {curriculum?.has_curriculum ? (
+                    <CurriculumView curriculum={curriculum} />
                   ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
-                      {topics.map((topic, i) => (
-                        <div key={i} className={styles.topicCard}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                            <span className={styles.topicName}>{topic.topic_name}</span>
-                            <Badge variant="solid" color="secondary">{topic.bloom_level}</Badge>
-                          </div>
-                          {topic.subtopics?.length > 0 && (
-                            <div style={{ font: 'var(--text-body-sm)', color: 'var(--color-on-surface-variant)', marginBottom: 4 }}>
-                              <Layers size={14} style={{ marginRight: 4, verticalAlign: 'middle' }} />
-                              {topic.subtopics.join(', ')}
-                            </div>
-                          )}
-                          {topic.learning_objectives?.length > 0 && (
-                            <ul style={{ margin: '4px 0 0', paddingLeft: 16, font: 'var(--text-body-sm)', color: 'var(--color-on-surface-variant)' }}>
-                              {topic.learning_objectives.slice(0, 3).map((obj: string, j: number) => (
-                                <li key={j}>{obj}</li>
-                              ))}
-                              {topic.learning_objectives.length > 3 && (
-                                <li style={{ listStyle: 'none', fontStyle: 'italic' }}>+{topic.learning_objectives.length - 3} more</li>
-                              )}
-                            </ul>
-                          )}
-                        </div>
-                      ))}
-                    </div>
+                    <p style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)', textAlign: 'center', padding: 'var(--space-4)' }}>
+                      No approved curriculum yet. Upload the syllabus, then review and approve the extracted draft.
+                    </p>
                   )}
                 </div>
               </>
@@ -465,6 +504,23 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
           </div>
         </div>
       </div>
+
+      <Modal
+        isOpen={pendingReplace !== null}
+        onClose={() => setPendingReplace(null)}
+        title="Replace curriculum"
+        footer={
+          <>
+            <button className={styles.modalCancel} onClick={() => setPendingReplace(null)}>Cancel</button>
+            <button className={styles.modalConfirm} onClick={confirmReplace}>Replace</button>
+          </>
+        }
+      >
+        <p className={styles.modalText}>
+          {courseCode} already has a curriculum. Replace it with &ldquo;{pendingReplace?.name}&rdquo;? The old syllabus
+          file is removed now; the current modules and topics stay live until you approve the new draft.
+        </p>
+      </Modal>
 
       <Modal
         isOpen={pendingDelete !== null}

@@ -1,3 +1,4 @@
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -12,13 +13,16 @@ async def mock_client():
         mock.embed_text = AsyncMock(return_value=[0.1] * 1536)
         mock.embed_text_batch = AsyncMock(side_effect=lambda texts: [[0.1] * 1536 for _ in texts])
         with patch("app.provider_router.router.embed_text", new=AsyncMock(return_value=[0.1] * 1536)):
-            with patch("app.provider_router.router.chat_with_schema", new=AsyncMock(return_value={
-                "topics": [
-                    {"topic_name": "Introduction to AI", "subtopics": ["AI basics"], "prerequisites": [], "bloom_level": "Remember", "learning_objectives": []},
-                    {"topic_name": "Neural Networks", "subtopics": ["NN basics"], "prerequisites": ["Introduction to AI"], "bloom_level": "Understand", "learning_objectives": []},
-                    {"topic_name": "Deep Learning", "subtopics": ["DL basics"], "prerequisites": ["Neural Networks"], "bloom_level": "Apply", "learning_objectives": []},
-                ]
-            })):
+            # Unrecognised layout -> LLM fallback (#105); quotes must be grounded in the text.
+            with patch("app.provider_router.router.chat", new=AsyncMock(return_value=json.dumps({
+                "modules": [{"module_no": 1, "title": "AI", "hours": None, "topics": [
+                    {"topic_name": "Introduction to AI", "source_quote": "Introduction to AI"},
+                    {"topic_name": "Neural Networks", "source_quote": "Neural Networks",
+                     "prerequisites": ["Introduction to AI"]},
+                    {"topic_name": "Deep Learning", "source_quote": "Deep Learning"},
+                ]}],
+                "outcomes": [],
+            }))):
                 yield mock
 
 
@@ -139,7 +143,9 @@ async def test_curriculum_missing_field_auto_fix(surreal_db, mock_client, mock_f
         return await original_query(query_str, vars)
 
     with patch.object(surreal_db, 'query', side_effect=side_effect):
-        with patch("app.curriculum.get_db", return_value=surreal_db):
+        with patch("app.curriculum.get_db", return_value=surreal_db), \
+             patch("app.curriculum_extract.build_draft",
+                   new=AsyncMock(return_value={"method": "rules", "modules": [], "outcomes": []})):
             mock_pdf_extractor.return_value = [
                 type('Page', (), {'text': 'Some text', 'page_num': 1})()
             ]
@@ -308,11 +314,11 @@ async def test_topic_coverage_covered_and_missing(surreal_db):
     db = await get_db()
 
     await db.query(
-        "INSERT INTO course_topic {course_code: $cc, topic_name: $tn, order_index: 0, subtopics: [], prerequisites: [], bloom_level: 'Remember', learning_objectives: []}",
+        "INSERT INTO course_topic {course_code: $cc, topic_name: $tn, order_index: 0, subtopics: [], prerequisites: [], learning_objectives: []}",
         {"cc": "COV101", "tn": "CoveredTopic"},
     )
     await db.query(
-        "INSERT INTO course_topic {course_code: $cc, topic_name: $tn, order_index: 1, subtopics: [], prerequisites: [], bloom_level: 'Remember', learning_objectives: []}",
+        "INSERT INTO course_topic {course_code: $cc, topic_name: $tn, order_index: 1, subtopics: [], prerequisites: [], learning_objectives: []}",
         {"cc": "COV101", "tn": "MissingTopic"},
     )
 
@@ -331,8 +337,8 @@ async def test_topic_coverage_covered_and_missing(surreal_db):
 async def test_get_course_topics_order(surreal_db):
     from app.topics import get_course_topics, store_course_topics
     topics = [
-        {"topic_name": "B_topic", "subtopics": [], "prerequisites": [], "bloom_level": "Remember", "learning_objectives": []},
-        {"topic_name": "A_topic", "subtopics": [], "prerequisites": [], "bloom_level": "Understand", "learning_objectives": []},
+        {"topic_name": "B_topic", "subtopics": [], "prerequisites": [], "learning_objectives": []},
+        {"topic_name": "A_topic", "subtopics": [], "prerequisites": [], "learning_objectives": []},
     ]
     await store_course_topics("ORD101", topics)
     stored = await get_course_topics("ORD101")

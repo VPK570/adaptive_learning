@@ -9,9 +9,6 @@ import { Sparkles } from 'lucide-react';
 import type { Flashcard, SavedFlashcardSet, Course, StructuredTopic } from '@/lib/api/types';
 import { useToast } from '@/app/components/ToastContext';
 
-const BLOOM_MAP: Record<string, string> = {
-  Remember: '1', Understand: '2', Apply: '3', Analyze: '4', Evaluate: '5', Create: '6',
-};
 import styles from './Flashcards.module.css';
 
 export default function FlashcardsPage() {
@@ -60,15 +57,11 @@ export default function FlashcardsPage() {
   });
 
   const topic = selectedTopic || (Array.isArray(topics) && topics.length > 0 ? topics[0].topic_name : '');
-  const bloomLevel = selectedBloomLevel || (Array.isArray(topics) && topics.length > 0 ? BLOOM_MAP[topics[0].bloom_level] || '1' : '1');
+  // Topics carry no Bloom level (#105); default to Remember until the student picks one.
+  const bloomLevel = selectedBloomLevel || '1';
 
   const handleTopicChange = (value: string) => {
     setSelectedTopic(value);
-    const match = topics.find(t => t.topic_name === value);
-    if (match) {
-      const bl = BLOOM_MAP[match.bloom_level];
-      if (bl) setSelectedBloomLevel(bl);
-    }
   };
 
   useEffect(() => {
@@ -240,7 +233,7 @@ export default function FlashcardsPage() {
                     />
                     <datalist id="fc-topics">
                       {topics.map(t => (
-                        <option key={t.topic_name} value={t.topic_name} />
+                        <option key={t.topic_name} value={t.topic_name} label={t.module_no != null ? `Module ${t.module_no}: ${t.topic_name}` : undefined} />
                       ))}
                     </datalist>
                   </div>

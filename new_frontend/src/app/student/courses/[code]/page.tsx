@@ -11,6 +11,8 @@ import { openAuthenticatedFile } from '@/lib/api/client';
 const BLOOM_LABELS = ['Remember', 'Understand', 'Apply', 'Analyze', 'Evaluate', 'Create'] as const;
 import AppShell from '@/app/components/AppShell';
 import ProgressBar from '@/app/components/ProgressBar';
+import Modal from '@/app/components/Modal';
+import CurriculumView from '@/app/components/CurriculumView';
 import { coursesApi } from '@/lib/api/courses';
 import { chatApi } from '@/lib/api/chat';
 import type { Course, ChatMessage, ChatSession, StudentCourseMap } from '@/lib/api/types';
@@ -189,6 +191,31 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     queryFn: () => coursesApi.getStructuredTopics(code),
     staleTime: 30_000,
   });
+
+  // Approved curriculum only; drafts never reach students.
+  const { data: curriculum } = useQuery({
+    queryKey: ['curriculum', code],
+    queryFn: () => coursesApi.getCurriculum(code),
+    staleTime: 60_000,
+  });
+  const [showCurriculum, setShowCurriculum] = useState(false);
+
+  // Topic checkboxes grouped by module (topics from before modules existed form one group).
+  const topicGroups = React.useMemo(() => {
+    const groups: { key: string; label: string; topics: typeof structuredTopics }[] = [];
+    for (const t of structuredTopics) {
+      const key = t.module_no != null ? String(t.module_no) : 'other';
+      let g = groups.find(x => x.key === key);
+      if (!g) {
+        const title = curriculum?.modules.find(m => m.module_no === t.module_no)?.title;
+        const label = t.module_no != null ? `Module ${t.module_no}${title ? `: ${title}` : ''}` : '';
+        g = { key, label, topics: [] };
+        groups.push(g);
+      }
+      g.topics.push(t);
+    }
+    return groups;
+  }, [structuredTopics, curriculum]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -507,6 +534,11 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
               <h3 className={styles.materialsTitle}>
                 <BookOpen size={16} />
                 <span>Topics</span>
+                {curriculum?.has_curriculum && (
+                  <button type="button" className={styles.curriculumBtn} onClick={() => setShowCurriculum(true)}>
+                    View curriculum
+                  </button>
+                )}
               </h3>
               <label className={styles.sourceItem}>
                 <input
@@ -523,26 +555,35 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
                 />
                 <span className={styles.selectAllLabel}>Select all</span>
               </label>
-              {structuredTopics.map(topic => (
-                <label key={topic.topic_name} className={styles.sourceItem}>
-                  <input
-                    type="checkbox"
-                    className={styles.sourceCheckbox}
-                    checked={selectedTopics.includes(topic.topic_name)}
-                    onChange={() => {
-                      setSelectedTopics(prev =>
-                        prev.includes(topic.topic_name)
-                          ? prev.filter(n => n !== topic.topic_name)
-                          : [...prev, topic.topic_name]
-                      );
-                    }}
-                  />
-                  <span className={styles.sourceName}>{topic.topic_name}</span>
-                </label>
+              {topicGroups.map(group => (
+                <React.Fragment key={group.key}>
+                  {group.label && <div className={styles.moduleLabel}>{group.label}</div>}
+                  {group.topics.map(topic => (
+                    <label key={topic.topic_name} className={styles.sourceItem}>
+                      <input
+                        type="checkbox"
+                        className={styles.sourceCheckbox}
+                        checked={selectedTopics.includes(topic.topic_name)}
+                        onChange={() => {
+                          setSelectedTopics(prev =>
+                            prev.includes(topic.topic_name)
+                              ? prev.filter(n => n !== topic.topic_name)
+                              : [...prev, topic.topic_name]
+                          );
+                        }}
+                      />
+                      <span className={styles.sourceName}>{topic.topic_name}</span>
+                    </label>
+                  ))}
+                </React.Fragment>
               ))}
             </div>
           )}
         </aside>
+
+        <Modal isOpen={showCurriculum} onClose={() => setShowCurriculum(false)} title={`${code} curriculum`}>
+          {curriculum && <CurriculumView curriculum={curriculum} />}
+        </Modal>
 
         <section className={styles.chatPanel}>
           <div className={styles.chatHeader}>
