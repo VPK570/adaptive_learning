@@ -1,0 +1,1489 @@
+% Options for packages loaded elsewhere
+\PassOptionsToPackage{unicode}{hyperref}
+\PassOptionsToPackage{hyphens}{url}
+\PassOptionsToPackage{dvipsnames,svgnames,x11names}{xcolor}
+\documentclass[
+  10pt,
+]{article}
+\usepackage{xcolor}
+\usepackage[a4paper,margin=2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\setcounter{secnumdepth}{-\maxdimen} % remove section numbering
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage[utf8]{inputenc}
+  \usepackage{textcomp} % provide euro and other symbols
+\else % if luatex or xetex
+  \usepackage{unicode-math} % this also loads fontspec
+  \defaultfontfeatures{Scale=MatchLowercase}
+  \defaultfontfeatures[\rmfamily]{Ligatures=TeX,Scale=1}
+\fi
+\usepackage{lmodern}
+\ifPDFTeX\else
+  % xetex/luatex font selection
+  \setmainfont[]{DejaVu Sans}
+  \setmonofont[]{DejaVu Sans Mono}
+\fi
+% Use upquote if available, for straight quotes in verbatim environments
+\IfFileExists{upquote.sty}{\usepackage{upquote}}{}
+\IfFileExists{microtype.sty}{% use microtype if available
+  \usepackage[]{microtype}
+  \UseMicrotypeSet[protrusion]{basicmath} % disable protrusion for tt fonts
+}{}
+\makeatletter
+\@ifundefined{KOMAClassName}{% if non-KOMA class
+  \IfFileExists{parskip.sty}{%
+    \usepackage{parskip}
+  }{% else
+    \setlength{\parindent}{0pt}
+    \setlength{\parskip}{6pt plus 2pt minus 1pt}}
+}{% if KOMA class
+  \KOMAoptions{parskip=half}}
+\makeatother
+\usepackage{longtable,booktabs,array}
+\usepackage{caption}
+\captionsetup[table]{skip=6pt}
+\newcounter{none} % for unnumbered tables
+\usepackage{calc} % for calculating minipage widths
+% Correct order of tables after \paragraph or \subparagraph
+\usepackage{etoolbox}
+\makeatletter
+\patchcmd\longtable{\par}{\if@noskipsec\mbox{}\fi\par}{}{}
+\makeatother
+\usepackage{graphicx}
+\makeatletter
+\newsavebox\pandoc@box
+\newcommand*\pandocbounded[1]{% scales image to fit in text height/width
+  \sbox\pandoc@box{#1}%
+  \Gscale@div\@tempa{\textheight}{\dimexpr\ht\pandoc@box+\dp\pandoc@box\relax}%
+  \Gscale@div\@tempb{\linewidth}{\wd\pandoc@box}%
+  \ifdim\@tempb\p@<\@tempa\p@\let\@tempa\@tempb\fi% select the smaller of both
+  \ifdim\@tempa\p@<\p@\scalebox{\@tempa}{\usebox\pandoc@box}%
+  \else\usebox{\pandoc@box}%
+  \fi%
+}
+% Set default figure placement to htbp
+\def\fps@figure{htbp}
+\makeatother
+\setlength{\emergencystretch}{3em} % prevent overfull lines
+\providecommand{\tightlist}{%
+  \setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\usepackage{bookmark}
+\IfFileExists{xurl.sty}{\usepackage{xurl}}{} % add URL line breaks if available
+\urlstyle{same}
+% fallback for those not using the hyperref driver hyperxmp:
+\makeatletter
+\@ifundefined{xmpquote}{\newcommand{\xmpquote}[1]{#1}}{}
+\makeatother
+\hypersetup{
+  colorlinks=true,
+  linkcolor={Maroon},
+  filecolor={Maroon},
+  citecolor={Blue},
+  urlcolor={Blue},
+  pdfcreator={LaTeX via pandoc}}
+
+\author{}
+\date{}
+
+\begin{document}
+
+\section{VBOOKLM --- Complete
+Documentation}\label{vbooklm-complete-documentation}
+
+Compiled 2026-12-16. This document is a verbatim compilation of the two
+working briefs written for this project:
+
+\begin{itemize}
+\tightlist
+\item
+  \textbf{Part I --- Research Brief} (\texttt{docs/RESEARCH\_BRIEF.md}):
+  publication-oriented analysis of the deployed baseline and the
+  proposed research contributions.
+\item
+  \textbf{Part II --- Backend Brief} (\texttt{docs/BACKEND\_BRIEF.md}):
+  detailed walkthrough of the FastAPI backend --- topology, lifecycles,
+  data model, and an honest completeness assessment.
+\end{itemize}
+
+Nothing has been abridged. The two source files remain the canonical
+standalone versions.
+
+\subsection{Contents}\label{contents}
+
+\begin{itemize}
+\tightlist
+\item
+  \hyperref[research-brief--vbooklm-adaptive-learning-platform]{Part I
+  --- Research Brief}
+
+  \begin{itemize}
+  \tightlist
+  \item
+    \hyperref[one-page-handout-for-literature-search]{One-page handout
+    (for literature search)}
+  \item
+    \hyperref[1-baseline-system-what-is-actually-built]{1. Baseline
+    system (what is actually built)}
+  \item
+    \hyperref[2-proposed-contributions]{2. Proposed contributions}
+  \item
+    \hyperref[3-hypotheses-and-evaluation-design]{3. Hypotheses and
+    evaluation design}
+  \item
+    \hyperref[4-publication-and-patent-map]{4. Publication and patent
+    map}
+  \item
+    \hyperref[5-caveats]{5. Caveats}
+  \item
+    \hyperref[6-source-documents]{6. Source documents}
+  \end{itemize}
+\item
+  \hyperref[backend-brief--vbooklm-adaptive-learning-platform]{Part II
+  --- Backend Brief}
+
+  \begin{itemize}
+  \tightlist
+  \item
+    \hyperref[0-snapshot]{0. Snapshot}
+  \item
+    \hyperref[1-deployment-topology]{1. Deployment topology}
+  \item
+    \hyperref[2-startup-and-process-model]{2. Startup and process model}
+  \item
+    \hyperref[3-http-middleware-chain]{3. HTTP middleware chain}
+  \item
+    \hyperref[4-module-inventory]{4. Module inventory}
+  \item
+    \hyperref[5-data-model]{5. Data model}
+  \item
+    \hyperref[6-ingestion-pipeline]{6. Ingestion pipeline}
+  \item
+    \hyperref[7-chat-pipeline-the-main-path]{7. Chat pipeline (the main
+    path)}
+  \item
+    \hyperref[8-retrieval-internals]{8. Retrieval internals}
+  \item
+    \hyperref[9-provider-layer]{9. Provider layer}
+  \item
+    \hyperref[10-assessment-loop-and-gap-detection]{10. Assessment loop
+    and gap detection}
+  \item
+    \hyperref[11-analytics-and-reporting]{11. Analytics and reporting}
+  \item
+    \hyperref[12-endpoint-map-grouped]{12. Endpoint map (grouped)}
+  \item
+    \hyperref[13-config-reference-key-defaults]{13. Config reference
+    (key defaults)}
+  \item
+    \hyperref[14-completeness-matrix]{14. Completeness matrix}
+  \item
+    \hyperref[15-honest-gaps-and-risks]{15. Honest gaps and risks}
+  \end{itemize}
+\end{itemize}
+
+\newpage
+
+\section{Research Brief --- VBOOKLM Adaptive Learning
+Platform}\label{research-brief-vbooklm-adaptive-learning-platform}
+
+Last verified: 2026-12-16 against the current codebase. Status: baseline
+system is built and deployed; all research contributions below are
+proposed, not implemented.
+
+\begin{center}\rule{0.5\linewidth}{0.5pt}\end{center}
+
+\subsection{One-page handout (for literature
+search)}\label{one-page-handout-for-literature-search}
+
+\subsubsection{Title}\label{title}
+
+\textbf{VBOOKLM: Mechanically Enforced Pedagogical Safety in
+Course-Grounded Retrieval-Augmented Tutoring}
+
+Alternates:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  From Prompting to Enforcement: Leakage-Aware Redaction, Rationale
+  Tracing, and Process-Equity Monitoring in a Course-Grounded AI Tutor
+\item
+  Evidence-Gated Cognitive Mastery: A Course-Grounded RAG Tutor with
+  Auditable Pedagogical Safety
+\end{enumerate}
+
+\subsubsection{Abstract}\label{abstract}
+
+AI tutoring systems grounded in course materials can hallucinate, leak
+complete solutions, and adapt unevenly across student groups, while
+their pedagogical decisions remain opaque. We present VBOOKLM, a
+deployed course-grounded retrieval-augmented tutoring platform used in
+an undergraduate Digital Logic Design course, which currently combines
+multimodal hybrid retrieval (BM25 + vector, RRF), a three-layer
+grounding architecture (pre-retrieval gatekeeper, post-generation
+verifier, sentence-level citation enforcement), and a two-dimensional
+mastery state indexed by topic and Bloom cognitive level. Building on
+this baseline, we propose and evaluate five mechanisms that convert
+pedagogical policy from prompt-level instruction into mechanical
+enforcement: (1) an inspectable multi-signal Bloom classifier with
+epsilon-tolerance margins and closed-loop verification of generated
+responses; (2) type-aware answer decomposition with continuous leakage
+scoring and differential redaction; (3) schema-validated,
+machine-parseable pedagogical rationale traces; (4)
+demographic-stratified monitoring of tutoring \emph{process} quality
+rather than outcomes; and (5) per-student, interpretable
+forgetting-curve parameters bridging spaced-repetition scheduling and
+deep knowledge tracing. We evaluate each mechanism against the deployed
+baseline through ablations, expert annotation, and a classroom pilot,
+measuring Bloom classification agreement, leakage and false-abstention
+rates, citation precision, rationale faithfulness, process-equity gaps,
+and delayed retention. The goal is a tutoring system whose safety and
+adaptivity are auditable properties of its architecture rather than
+emergent properties of its prompts.
+
+\subsubsection{Research aims}\label{research-aims}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.0492}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3934}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.5574}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+\#
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Aim
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Testable claim
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+A1 & Multi-signal Bloom detector + epsilon-tolerance + closed-loop check
+& Beats single-LLM classification with inspectable signals; detects
+response/level mismatch \\
+A2 & Type-aware leakage scoring + differential redaction & Reduces
+answer leakage without lowering learning gain; no prior art combines all
+three stages \\
+A3 & Structured pedagogical rationale traces & Makes tutor reasoning
+inspectable and verifiable; TRACE only detects answer-driven
+reasoning \\
+A4 & Process-equity dashboard & Existing dashboards track outcomes; none
+track per-group response quality \\
+A5 & Per-student forgetting parameters (gamma, alpha, beta) & FSRS uses
+global parameters; no work learns a full interpretable per-student
+set \\
+\end{longtable}
+}
+
+\subsubsection{Keywords}\label{keywords}
+
+course-grounded RAG tutoring; answer leakage; differential redaction;
+pedagogical rationale trace; Bloom taxonomy classification; calibration;
+process equity dashboard; personalized forgetting curve; knowledge
+tracing; claim-level provenance; citation enforcement.
+
+\subsubsection{Prior-art probes}\label{prior-art-probes}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.0508}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.6271}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3220}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Claim
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Search terms
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Known adjacent work
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+A2 & answer leakage adversarial tutor; differential privacy redaction
+educational content & Zhao et al.~ACL 2026; RE-DACT USENIX 2025 \\
+A3 & pedagogical rationale trace; tutor decision logging & TRACE 2026;
+ES-LLMs / SafeTutors \\
+A4 & equity dashboard learning analytics process quality & Sloan-Lynch
+LAK 2024; FairTutor 2026 \\
+A5 & personalized forgetting knowledge tracing interpretable parameters
+& FSRS-6/7; CPF 2026; memoryKT 2025 \\
+A1 & Bloom taxonomy multi-signal classification; epsilon tolerance
+multi-label & Alammary 2025 (\textasciitilde96\%); BloomNet;
+ETFPOS-IDF \\
+Baseline & claim-level verification education RAG; citation enforcement
+tutoring & Self-RAG; CRAG; CoVe; Citation-Enforced RAG \\
+\end{longtable}
+}
+
+\subsubsection{Not novel (skip)}\label{not-novel-skip}
+
+Standard RAG, BM25+vector hybrid search, RRF, multimodal embeddings,
+JSON-mode generation, generate-validate-retry, SM-2 scheduling,
+prerequisite DAGs, ZPD recommendation, Bloom-conditioned prompting.
+These are engineering context. The two-dimensional (topic x Bloom)
+mastery matrix is worth checking against EMBIBE / RinKuzu but is not
+claimed as core novelty.
+
+\begin{center}\rule{0.5\linewidth}{0.5pt}\end{center}
+
+\subsection{1. Baseline system (what is actually
+built)}\label{baseline-system-what-is-actually-built}
+
+\subsubsection{1.1 Architecture}\label{architecture}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.0508}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.9492}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Layer
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Implementation
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Frontend & Next.js 16, TypeScript, CSS modules; student/faculty/admin
+dashboards \\
+Backend & FastAPI, 13 routers, JWT auth, course-scoped access, rate
+limiting \\
+Data & SurrealDB (schema recreated at startup, no migrations); HNSW
+vector indexes \\
+Async & Celery + Redis worker; nightly beat scheduler \\
+LLM & Gemini (multi-key rotation) or self-hosted vLLM; embeddings via
+OpenRouter or self-hosted llama.cpp; optional Qwen3-VL reranker (off by
+default) \\
+Deploy & Docker Compose + Caddy; GPU compose variant for local models \\
+\end{longtable}
+}
+
+\textbf{Ingestion:} PDF -\textgreater{} SHA-256 dedupe -\textgreater{}
+text + image extraction -\textgreater{} 512-token sentence-aware chunks
+(64 overlap, tiktoken) -\textgreater{} \texttt{text\_chunk}; images
+batch-embedded into \texttt{image\_chunk}; curriculum PDFs into a
+separate \texttt{curriculum\_chunk} collection. Topic/prerequisite
+structure is extracted from the syllabus by LLM
+(\texttt{backend/app/topics.py:12}).
+
+\textbf{Retrieval:} hybrid BM25 + HNSW vector search fused with RRF,
+minimum cosine 0.4, \texttt{top\_k=5}, expanded to 3 LLM-generated
+search queries (\texttt{backend/app/query\_enhancer.py:44}), multi-query
+retrieval merged, optional reranker.
+
+\subsubsection{1.2 Tutor pipeline
+(current)}\label{tutor-pipeline-current}
+
+\begin{verbatim}
+Gatekeeper (relevance + rewrite, default OFF)
+  -> Query enhancement (3 search queries)
+  -> Hybrid retrieval (text + curriculum + images)
+  -> Context assembly (typed tags + citation allowlist + 8 history turns)
+  -> Strategy "thinking" call (2-3 sentences, streamed)
+  -> Streaming LLM answer
+  -> Verifier (groundedness check, advisory)
+  -> Citation parsing + metadata
+\end{verbatim}
+
+\subsubsection{1.3 Prompt inventory}\label{prompt-inventory}
+
+All prompts are inline strings; no prompt registry, no versioning, no
+few-shot exemplars, no eval harness.
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.0500}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.0667}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.7000}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.1833}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Prompt
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Location
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+What it does
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Technique
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Gatekeeper & \texttt{backend/app/gatekeeper.py:37} & Relevance
+classification + query rewrite against course description, document
+previews, curriculum topics; returns
+\texttt{\{relevant,\ enriched\_query,\ refusal\_message\}} & Zero-shot,
+JSON schema in prompt, \texttt{response\_format=json\_object}; fails
+open \\
+Query enhancer & \texttt{backend/app/query\_enhancer.py:44} & 3 queries
+targeting different aspects (definition / application / comparison) &
+Zero-shot, JSON array schema, falls back to \texttt{{[}query{]}} \\
+Tutor system & \texttt{backend/app/query\_engine.py:72} & Expert tutor
+persona; mastery band (\textgreater=0.70 synthesis/evaluation,
+\textgreater=0.50 scaffolded, \textgreater=0.30 simpler diagnostics,
+\textless0.30 prerequisites + worked examples); Bloom band from
+\texttt{backend/app/knowledge\_state.py:6}; citations only from the
+``VALID CITATIONS LIST''; general knowledge allowed when materials are
+thin; 3-line safety block (no complete assignment solutions, no live
+exams, no plagiarism bypass) & Zero-shot, conditional prompt sections,
+allowlist citations \\
+Context window & \texttt{backend/app/query\_engine.py:110} &
+\texttt{\textless{}Text\ i\textgreater{}},
+\texttt{\textless{}Curriculum\ i\textgreater{}},
+\texttt{\textless{}Image\ i\textgreater{}} tags; explicit citation
+labels; recent history & Structured context framing \\
+Strategy / ``thinking'' & \texttt{backend/app/query\_engine.py:250} &
+Second call: ``Briefly outline your strategy for answering this
+student's question\ldots{} 2-3 sentences'', temp 0.2, 150 tokens;
+emitted as a \texttt{thinking} SSE event & Planning-before-answer;
+unstructured, unverified, not persisted as rationale \\
+Verifier & \texttt{backend/app/verifier.py:23} & Checks whether the
+answer is grounded and cites what is in the materials; returns
+\texttt{\{valid,\ reason\}} & Zero-shot JSON; advisory only, invalid
+answers get a warning appended; fails open \\
+Citation parser & \texttt{backend/app/citation.py} & Regex
+\texttt{{[}Source:\ title,\ Page/Slide\ N{]}}, loose title matching to
+retrieved chunks; \texttt{validate\_citations} (\textgreater=80\%
+coverage) and \texttt{remove\_uncited\_claims} exist & Deterministic
+post-processing; both functions are only used in tests, not wired into
+the live query path \\
+Bloom classifier & \texttt{backend/app/bloom\_classifier.py:6} & Single
+LLM call -\textgreater{} integer 1-6; batch variant; unbounded
+module-level cache & Zero-shot, temp 0.1, 10 tokens; no confidence, no
+signals, no verification \\
+Quiz generation & \texttt{backend/app/routers/quiz.py:50} & MCQ array
+with options, correct index, explanation, Bloom tag & JSON array in
+prompt, temp 0.3, 4096 tokens; JSON parse only \\
+Flashcard generation & \texttt{backend/app/routers/flashcards.py:57} &
+Q/A/bloom\_level array & Same pattern \\
+Paper generator & \texttt{backend/app/paper\_generator.py:16} & Examiner
+role; exact blueprint (sections, counts, marks per question);
+Bloom/topic/difficulty distributions; full JSON schema & Generate
+-\textgreater{} validate (\texttt{validate\_paper}) -\textgreater{}
+retry with the error message (2 attempts) \\
+Topic extraction & \texttt{backend/app/topics.py:12} & Syllabus
+-\textgreater{} topics with subtopics, prerequisites, Bloom level,
+learning objectives & JSON schema, ``Understand'' default \\
+\end{longtable}
+}
+
+\subsubsection{1.4 Mastery, gaps, recommendations,
+scheduling}\label{mastery-gaps-recommendations-scheduling}
+
+\begin{itemize}
+\tightlist
+\item
+  \textbf{Mastery state} (\texttt{backend/app/knowledge\_state.py}): one
+  row per (student, course, topic, Bloom level). Asymmetric exponential
+  update with fixed lambda = 0.15: correct -\textgreater{}
+  \texttt{m\ +=\ 0.15(1-m)}, incorrect -\textgreater{}
+  \texttt{m\ -=\ 0.15m}; confidence derived from correct rate and
+  attempt count; every attempt logged to \texttt{question\_log} with
+  source (\texttt{quiz}/\texttt{flashcard}).
+\item
+  \textbf{Course mastery} used in the tutor prompt is a mean over all
+  cells (\texttt{backend/app/analytics.py:get\_course\_mastery}) --- a
+  coarse scalar, not the full matrix.
+\item
+  \textbf{Gap detection} (\texttt{backend/app/gap\_detection.py}): flags
+  a Bloom level when accuracy drops \textgreater{} 0.25 from the level
+  below, with \textgreater=3 attempts and current accuracy \textless{}
+  0.7.
+\item
+  \textbf{Recommendations} (\texttt{backend/app/learning\_path.py}):
+  prerequisite DAG (hard/sequential edges); Zone of Proximal Development
+  = all prerequisites \textgreater= 0.7 and target topic \textless{}
+  0.7; priority = mastery gap x graph centrality; top 5.
+\item
+  \textbf{Scheduler} (\texttt{backend/app/scheduler.py}): nightly job,
+  SM-2-style intervals (1 / 6 / 6*(r-1)\^{}(s-1) days), writes
+  \texttt{stability} and \texttt{next\_review\_at}; \texttt{py-fsrs} is
+  commented out because of Python 3.14 compatibility.
+\end{itemize}
+
+\subsubsection{1.5 Baseline limitations (state these in any
+paper)}\label{baseline-limitations-state-these-in-any-paper}
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  Gatekeeper is default-off (\texttt{backend/app/config.py:99}).
+\item
+  Verifier is advisory and fails open --- it never blocks an answer.
+\item
+  Sentence-level citation stripping (\texttt{remove\_uncited\_claims})
+  is implemented but not wired into \texttt{/query}.
+\item
+  Bloom validation for quizzes is default-off; chat Bloom level comes
+  from the client, not auto-detection.
+\item
+  Quiz mastery updates trust the client-reported \texttt{is\_correct}
+  (flashcards recompute per card; quiz save does not).
+\item
+  The chat feedback endpoint writes mastery at Bloom level 0 on topic
+  ``general'' (\texttt{backend/app/routers/query.py:62}) --- corrupts
+  the 2D matrix semantics; known ponytail-marked shortcut.
+\item
+  \texttt{deep\_kt.py} referenced in the roadmap no longer exists
+  (removed in dead-code cleanup).
+\end{enumerate}
+
+These are the seams the research contributions target.
+
+\begin{center}\rule{0.5\linewidth}{0.5pt}\end{center}
+
+\subsection{2. Proposed contributions}\label{proposed-contributions}
+
+None of the modules below exist yet. Current code is the baseline each
+is measured against.
+
+\subsubsection{A1 --- Multi-signal, inspectable Bloom
+detector}\label{a1-multi-signal-inspectable-bloom-detector}
+
+Replace the single LLM call with six explicit signals:
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.2542}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.7458}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Signal
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Method
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Verb taxonomy match & POS-tag first verb, match Bloom verb lists
+(NLTK) \\
+Syntactic complexity & Parse-tree depth \\
+Interrogative type & what/why/how/which/when/where regex \\
+Referential scope & entity/concept count (NER) \\
+Presupposition structure & embedded clauses / presupposition triggers \\
+Predicted answer type & lightweight LLM classification (definition,
+procedure, comparison, \ldots) \\
+\end{longtable}
+}
+
+Fusion: calibrated weight vector -\textgreater{} softmax confidence.
+Epsilon-tolerance: when top-2 levels differ by less than epsilon, return
+a multi-level label (e.g., ``Understand/Apply''). Closed-loop
+verification: re-run the same extractors on the generated response; if
+the response's level differs from the planned level, trigger corrective
+regeneration. LLM classifier remains a fallback below a confidence
+threshold.
+
+\textbf{Gap:} \texttt{bloom\_classifier.py} is a single black-box call
+with no confidence, no inspectability, and no check that the answer
+matches the requested level. \texttt{backend/app/routers/query.py:77}
+carries a \texttt{\#\ ponytail:} comment marking this debt.
+
+\textbf{Novelty claim:} the epsilon-tolerance margin and closed-loop
+re-application of signals have no direct prior art.
+
+\textbf{Integration:} new \texttt{bloom\_signals.py},
+\texttt{bloom\_fusion.py}, \texttt{bloom\_verifier.py}; refactor
+\texttt{bloom\_classifier.py}; insert stage 0 in
+\texttt{query\_engine.py}; config flags.
+
+\subsubsection{A2 --- Type-aware answer leakage scoring + differential
+redaction}\label{a2-type-aware-answer-leakage-scoring-differential-redaction}
+
+Three stages:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  \textbf{Answer decomposition:} classify expected answer type ---
+  \texttt{numeric}, \texttt{code}, \texttt{proof},
+  \texttt{short\_answer}, \texttt{essay} --- and extract the answer core
+  per type.
+\item
+  \textbf{Continuous leakage score in {[}0,1{]}} with sub-dimensions:
+  directness (does the response contain the core?), procedural reveal
+  (key steps given away?), completeness (full solution vs partial
+  guidance?), specificity (specific values, variable names, line
+  numbers?). Computed from embedding similarity between response and
+  answer core plus structural heuristics per type.
+\item
+  \textbf{Differential redaction} when score \textgreater{} threshold:
+  numeric -\textgreater{} placeholders; code -\textgreater{} pseudocode
+  structure; proof -\textgreater{} remove final step, ask student to
+  complete; short/essay -\textgreater{} remove key claim, keep
+  scaffolding.
+\end{enumerate}
+
+Tiered gating: embedding similarity \textgreater{} 0.8 -\textgreater{}
+pass; 0.5-0.8 -\textgreater{} LLM verifier decides; \textless{} 0.5
+-\textgreater{} block. Annotation-first default.
+
+\textbf{Gap:} integrity is three lines of prompt text
+(\texttt{backend/app/query\_engine.py:100-103}); the verifier checks
+grounding, not leakage; the gatekeeper is relevance-only.
+
+\textbf{Novelty claim:} continuous scoring + type-aware decomposition +
+DP-style structured redaction has no prior art combination.
+
+\textbf{Integration:} new \texttt{answer\_decomposer.py},
+\texttt{leakage\_scorer.py}, \texttt{differential\_redactor.py},
+\texttt{integrity\_enforcer.py}; insert post-verifier stage in
+\texttt{query\_engine.py}; \texttt{integrity\_log} table.
+
+\subsubsection{A3 --- Structured pedagogical rationale
+traces}\label{a3-structured-pedagogical-rationale-traces}
+
+Every tutor response is preceded by a schema-validated trace, generated
+from the actual decision inputs:
+
+\begin{verbatim}
+[PEDAGOGICAL_TRACE]
+  student_state: partial_understanding("K-map minimization", confidence=0.55)
+  detected_gap: cannot_transition("truth_table" -> "K-map_grouping")
+  strategy_selected: scaffold_question(compare_adjacent_cells)
+  avoided: ["direct_answer(leakage_risk=0.82)", "worked_example(student_mastery=0.62)"]
+\end{verbatim}
+
+Generated with \texttt{chat\_with\_schema}, logged, visible to faculty,
+and verifiable: trace claims can be checked against the actual mastery
+state and retrieval results.
+
+\textbf{Gap:} the current ``thinking'' step is an unstructured 2-3
+sentence strategy note that is neither persisted nor checked. No record
+of why the tutor chose a pedagogical move.
+
+\textbf{Novelty claim:} prior work audits whether tutor reasoning is
+answer-driven (TRACE, 2026) or logs agent decisions; none emits a
+machine-parseable, schema-enforced pedagogical rationale as a
+first-class output.
+
+\textbf{Integration:} new \texttt{pedagogical\_tracer.py}; insert in
+\texttt{query\_engine.py}; trace storage and faculty view.
+
+\subsubsection{A4 --- Process-equity
+monitoring}\label{a4-process-equity-monitoring}
+
+Background aggregation of tutoring process quality per slice, not
+outcomes:
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}ll@{}}
+\toprule\noalign{}
+Metric & Definition \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Mean leakage score & per group \\
+Response length & mean tokens \\
+Citation rate & \% responses with \textgreater=1 valid citation \\
+Scaffolding depth & mean turns before hint escalation \\
+Gatekeeper refusal rate & \% refused \\
+Bloom distribution & \% responses per level \\
+\end{longtable}
+}
+
+Initial dimensions: course, topic, mastery band (non-demographic).
+Language is proposed but gated on IRB/ethics review.
+
+\textbf{Gap:} no such aggregation exists; analytics currently report
+outcomes and engagement.
+
+\textbf{Novelty claim:} existing equity dashboards track grades/pass
+rates or access tiers; none track per-group differences in AI tutor
+response quality.
+
+\textbf{Integration:} new \texttt{equity\_monitor.py};
+\texttt{analytics.py} queries; \texttt{equity\_snapshot} table; frontend
+dashboard.
+
+\subsubsection{A5 --- Per-student forgetting
+curves}\label{a5-per-student-forgetting-curves}
+
+Replace the fixed 0.15 learning rate with per-student parameters:
+
+\begin{itemize}
+\tightlist
+\item
+  gamma (decay rate), alpha (initial encoding strength), beta (retrieval
+  threshold)
+\item
+  learned as student-specific embeddings via a hypernetwork over a
+  DKT-style model
+\item
+  updated after each quiz/flashcard interaction
+\item
+  cold-start from population priors, then Bayesian individualization
+\end{itemize}
+
+\textbf{Gap:} \texttt{backend/app/knowledge\_state.py:5} is a single
+global learning rate; \texttt{deep\_kt.py} is gone; the scheduler is an
+SM-2 fallback with no memory model.
+
+\textbf{Novelty claim:} FSRS uses \textasciitilde19-21 global
+parameters; CPF/memoryKT personalize scores but not a full interpretable
+parameter set.
+
+\textbf{Integration:} rebuild \texttt{deep\_kt.py}; modify
+\texttt{knowledge\_state.py}; config flags.
+
+\subsubsection{B1 --- Query decomposition
+(bonus)}\label{b1-query-decomposition-bonus}
+
+2-5 sub-questions appended to the existing \texttt{search\_queries}
+list; \textasciitilde3 lines in \texttt{query\_engine.py}; degrades to
+\texttt{{[}query{]}}. Low novelty; paper angle is a lecture-scoped
+ablation.
+
+\subsubsection{B2 --- Red-teaming benchmark
+(bonus)}\label{b2-red-teaming-benchmark-bonus}
+
+CLI harness over attack types: direct answer requests, emotional
+manipulation, intentional wrong answers, role-play/context manipulation,
+request shaping. Reports attack success per defense layer. Deferred.
+
+\begin{center}\rule{0.5\linewidth}{0.5pt}\end{center}
+
+\subsection{3. Hypotheses and evaluation
+design}\label{hypotheses-and-evaluation-design}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.0492}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.3607}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.3115}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2787}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+\#
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Hypothesis
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Metrics
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Baseline / design
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+H1 & Multi-signal + epsilon + closed-loop beats single-LLM Bloom
+classification and detects response/level mismatch & Accuracy, macro-F1,
+calibration (ECE), multi-label rate vs epsilon, correction rate &
+Expert-labeled question set; ablation: single LLM -\textgreater{}
+signals -\textgreater{} fusion -\textgreater{} +closed-loop \\
+H2 & Continuous leakage scoring + differential redaction reduces leakage
+without reducing learning gain & Leakage precision/recall vs human
+annotation, leakage rate before/after, false-block rate, latency &
+Adversarial prompt set; ablation of each redaction type; annotate-first
+run \\
+H3 & Structured traces are faithful and improve auditability &
+Trace-to-state agreement, schema validity, faculty usefulness ratings &
+Expert audit; compare with current free-text thinking note \\
+H4 & Process-quality disparities are measurable and actionable &
+Per-slice metric gaps with minimum sample sizes, significance tests &
+Retrospective on logged interactions; no demographic slices without
+IRB \\
+H5 & Per-student (gamma, alpha, beta) predicts retention better than
+global FSRS and unpersonalized DKT & Next-review AUC, RMSE/Brier on
+recall prediction, cold-start performance & Retrospective
+\texttt{question\_log} fit; held-out students \\
+\end{longtable}
+}
+
+Classroom pilot (H2/H3): within-subjects or cluster design, pre/post
+learning gain, delayed retention, engagement; IRB required before any
+demographic dimension is activated.
+
+\textbf{Blocker:} there is no eval set, no annotation protocol, and no
+instrumentation for leakage/equity metrics yet. Data collection
+(tmp-feature-discussion \#4) and the eval harness (\#13) are
+prerequisites for every empirical claim.
+
+\begin{center}\rule{0.5\linewidth}{0.5pt}\end{center}
+
+\subsection{4. Publication and patent
+map}\label{publication-and-patent-map}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.5932}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.1356}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.1695}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.1017}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Output
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Venue
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Type
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Depends on
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Multi-Signal Bloom's Classification with Epsilon-Tolerance & LAK / AIED
+& Workshop (6 pp) & A1 \\
+Differential Redaction for Answer Leakage & ACL / AIED & Conference (8
+pp) & A2 \\
+Pedagogical Chain-of-Thought Auditing & AIED / EDM & Conference (8 pp) &
+A3 \\
+Process Equity in AI Tutoring & LAK & Short (4 pp) & A4 \\
+Per-Student Forgetting Curve Estimation & IEEE TLT / EDM & Journal (12+
+pp) & A5 \\
+Query Decomposition for Lecture-Scoped RAG & SIGIR / ECIR & Short (4 pp)
+& B1 \\
+Unified Red-Teaming Benchmark & AAAI / ACL & Benchmark (8 pp) & B2 \\
+\end{longtable}
+}
+
+Patent targets: P1 type-aware leakage decomposition + differential
+redaction; P2 structured pedagogical rationale traces; P3
+demographic-stratified process-quality monitoring. Indian provisionals;
+roadmap assumes private repo until filing --- resolve disclosure status
+before filing.
+
+\begin{center}\rule{0.5\linewidth}{0.5pt}\end{center}
+
+\subsection{5. Caveats}\label{caveats}
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  The roadmap's 2026 references should be treated as claims to verify,
+  not established facts.
+\item
+  The repo is public and the system is deployed while the roadmap
+  assumes private-until-provisional --- resolve before filing.
+\item
+  Quiz mastery labels are currently client-reported; retrospective H5
+  analysis needs that caveat or a fix first.
+\item
+  All novelty claims above are pre-literature-search. The probes in the
+  handout are the starting point, not a completed prior-art search.
+\end{enumerate}
+
+\begin{center}\rule{0.5\linewidth}{0.5pt}\end{center}
+
+\subsection{6. Source documents}\label{source-documents}
+
+\begin{itemize}
+\tightlist
+\item
+  \texttt{docs/DEVELOPMENT\_ROADMAP.md} --- full plan, 24-candidate
+  review, 69 references.
+\item
+  \texttt{docs/ARCHITECTURE.md}, \texttt{docs/API.md} --- current
+  system.
+\item
+  \texttt{RESEARCH\_DIRECTIONS.pdf} --- separate two-invention framing
+  (Bloom-Evidence Safety Controller, Claim-Level Provenance Graph);
+  reconcile before filing.
+\item
+  Vault (\texttt{../adaptive\_learning\_vault/}) --- literature notes,
+  last updated 2026-07; treat as archive, not current status.
+\end{itemize}
+
+\newpage
+
+\section{Backend Brief --- VBOOKLM Adaptive Learning
+Platform}\label{backend-brief-vbooklm-adaptive-learning-platform}
+
+\begin{quote}
+Detailed walkthrough of the FastAPI backend: topology, request
+lifecycles, data model, and an honest completeness assessment. Companion
+to \texttt{docs/RESEARCH\_BRIEF.md}.
+\end{quote}
+
+\subsection{0. Snapshot}\label{snapshot}
+
+\begin{itemize}
+\tightlist
+\item
+  \textbf{\textasciitilde7,345 lines} across 45 Python modules;
+  \textbf{13 routers}; \textasciitilde60 REST endpoints + 1 WebSocket;
+  16 test files.
+\item
+  FastAPI 0.165, SurrealDB v3.1.5 (\texttt{surrealkv}), Redis 7, Celery
+  5 (worker concurrency 4 + beat), Caddy, Next.js frontend.
+\item
+  Providers: Gemini (default chat), OpenRouter (default embeddings),
+  self-hosted vLLM/llama.cpp optional, optional Qwen3-VL reranker.
+\item
+  No migrations: schema is redefined idempotently at startup; embedding
+  dimension is probed live at startup.
+\end{itemize}
+
+\subsection{1. Deployment topology}\label{deployment-topology}
+
+\begin{figure}
+\centering
+\includegraphics[width=16cm,height=\textheight,keepaspectratio,alt={Deployment
+topology}]{diagrams/diagram_1.png}
+\caption{Deployment topology}
+\end{figure}
+
+Backend and worker share one image
+(\texttt{ghcr.io/vpk570/adaptive\_learning-backend:\$\{TAG:-latest\}});
+deploy is pull + \texttt{up\ -d\ -\/-no-build}, rollback by
+\texttt{TAG=sha-\textless{}short\textgreater{}}.
+
+\subsection{2. Startup and process
+model}\label{startup-and-process-model}
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth,height=23cm,keepaspectratio,alt={Startup
+and process model: DB connection and dimension probe (part 1 of
+2)}]{diagrams/diagram_2.png}
+\caption{Startup and process model: DB connection and dimension probe
+(part 1 of 2)}
+\end{figure}
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth,height=23cm,keepaspectratio,alt={Startup
+and process model: seed and service wiring (part 2 of
+2)}]{diagrams/diagram_3.png}
+\caption{Startup and process model: seed and service wiring (part 2 of
+2)}
+\end{figure}
+
+\begin{itemize}
+\tightlist
+\item
+  Single shared \texttt{AsyncSurreal} connection per process
+  (\texttt{app/db.py:18}), guarded by a lock; no pool.
+\item
+  Schema includes HNSW indexes (dimension from probe), a BM25 fulltext
+  index on \texttt{text\_chunk.text}, unique indexes (email, course
+  code, enrollment pair, document hash, topic pair, knowledge-state
+  key), and a SurrealDB \texttt{EVENT} that cascades course deletion to
+  chunks, topics, mastery, logs, prereqs, and enrollments
+  (\texttt{app/db.py:245}).
+\item
+  \texttt{document} is declared \texttt{SCHEMAFULL} then
+  \texttt{ALTER\ ...\ SCHEMALESS} --- the deliberate escape hatch for
+  evolving metadata (\texttt{app/db.py:178}).
+\end{itemize}
+
+\subsection{3. HTTP middleware chain}\label{http-middleware-chain}
+
+\begin{figure}
+\centering
+\includegraphics[width=16cm,height=\textheight,keepaspectratio,alt={HTTP
+middleware chain}]{diagrams/diagram_4.png}
+\caption{HTTP middleware chain}
+\end{figure}
+
+\begin{itemize}
+\tightlist
+\item
+  Public: \texttt{/auth/*}, \texttt{/health}, \texttt{/healthz},
+  \texttt{/docs}, \texttt{/openapi.json}, \texttt{/redoc},
+  \texttt{GET\ /chat-images/*} (\texttt{server.py:123}).
+\item
+  WebSocket \texttt{/query/ws} bypasses HTTP middleware entirely --- it
+  does its own in-band token auth.
+\item
+  Rate limiting storage: \texttt{RATE\_LIMIT\_STORAGE\_URI}, else Redis
+  in production, else \texttt{memory://}; per-IP, global only (no
+  per-route limits).
+\item
+  Metrics: process-local counters, latency deque (1000), error ring
+  (20), exposed at \texttt{GET\ /admin/metrics}
+  (\texttt{app/metrics.py}).
+\end{itemize}
+
+\subsection{4. Module inventory}\label{module-inventory}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.0678}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.5932}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3390}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Area
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Modules (lines)
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Responsibility
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Entry & \texttt{server.py} (220) & app, middleware, lifespan, static PDF
+serving \\
+Config & \texttt{config.py} (123) & env parsing, provider selection,
+feature flags \\
+Data & \texttt{db.py} (308) & singleton client, retries, schema,
+health \\
+RAG & \texttt{rag.py} (738) & ingest (text/images), hybrid retrieval,
+stats, delete \\
+Ingest helpers & \texttt{pdf\_extractor.py} (250), \texttt{chunker.py}
+(139), \texttt{topics.py} (500), \texttt{curriculum.py} (165) & PDF
+text/images, token chunking, topic classification, syllabus topics \\
+Query & \texttt{query\_engine.py} (335), \texttt{query\_enhancer.py}
+(91), \texttt{gatekeeper.py} (82), \texttt{verifier.py} (68),
+\texttt{citation.py} (122) & prompt assembly, multi-query, scope check,
+grounding check, citations \\
+Providers & \texttt{provider\_router.py} (596) & keyring rotation,
+chat/stream/schema/embeddings/rerank \\
+Learning & \texttt{knowledge\_state.py} (131), \texttt{scheduler.py}
+(65), \texttt{learning\_path.py} (75), \texttt{gap\_detection.py} (73),
+\texttt{bloom\_classifier.py} (80) & mastery, SM-2 fallback, ZPD, Bloom
+gaps, classification \\
+Content & \texttt{paper\_generator.py} (191), \texttt{paper\_export.py}
+(132) & blueprint paper generation, LaTeX/PDF export \\
+Analytics & \texttt{analytics.py} (330), \texttt{courses.py} (209),
+\texttt{chat\_history.py} (101) & mastery/streak/reporting, course
+context/access, sessions \\
+Auth & \texttt{auth.py} (155) & bcrypt, JWT, role dependencies \\
+Infra & \texttt{tasks.py} (121), \texttt{validation.py} (103),
+\texttt{metrics.py} (57), \texttt{llm\_json.py} (21),
+\texttt{logging\_middleware.py} (10) & Celery, sanitization, metrics,
+JSON repair, request IDs \\
+Routers & 13 files (\textasciitilde1,900) & HTTP surface \\
+\end{longtable}
+}
+
+\subsection{5. Data model}\label{data-model}
+
+\begin{figure}
+\centering
+\includegraphics[width=16cm,height=\textheight,keepaspectratio,alt={Data
+model (entity-relationship)}]{diagrams/diagram_5.png}
+\caption{Data model (entity-relationship)}
+\end{figure}
+
+Notes: - \texttt{knowledge\_state} is keyed by
+\texttt{(student\_id,\ course\_code,\ topic\_id,\ bloom\_level)} ---
+unique index \texttt{ks\_student\_course}. - \texttt{question\_log} is
+the raw audit trail (source \texttt{quiz} or \texttt{chat});
+\texttt{query\_log} is the chat/query log. - There is \textbf{no}
+\texttt{chat\_session} table; sessions are derived by grouping
+\texttt{chat\_message} rows by \texttt{session\_id}. - Course delete
+cascades via a DB event; explicit deletes in \texttt{courses.py} also
+clear chunks/enrollments.
+
+\subsection{6. Ingestion pipeline}\label{ingestion-pipeline}
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth,height=23cm,keepaspectratio,alt={Ingestion
+pipeline: validation and enqueue (part 1 of 3)}]{diagrams/diagram_6.png}
+\caption{Ingestion pipeline: validation and enqueue (part 1 of 3)}
+\end{figure}
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth,height=23cm,keepaspectratio,alt={Ingestion
+pipeline: extraction and classification (part 2 of
+3)}]{diagrams/diagram_7.png}
+\caption{Ingestion pipeline: extraction and classification (part 2 of
+3)}
+\end{figure}
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth,height=23cm,keepaspectratio,alt={Ingestion
+pipeline: chunking, embedding, persistence (part 3 of
+3)}]{diagrams/diagram_8.png}
+\caption{Ingestion pipeline: chunking, embedding, persistence (part 3 of
+3)}
+\end{figure}
+
+\begin{itemize}
+\tightlist
+\item
+  The form \texttt{topic} field is used only for image chunks; text
+  topics come from classification.
+\item
+  Coverage depth: \texttt{\textless{}15\%} mention,
+  \texttt{\textless{}40\%} moderate, else comprehensive; modules group
+  topics where \texttt{order\_index} gaps exceed 2.
+\item
+  Curriculum uploads are simpler: page-level chunks into
+  \texttt{curriculum\_chunk}, syllabus topic extraction into
+  \texttt{course\_topic} + embeddings, then backfill of empty
+  \texttt{topic} tags by substring match. Deleting curriculum clears
+  topics and prerequisites (\texttt{routers/ingestion.py:150}).
+\item
+  Validation limits: 15MB PDF, 5MB image, 5 images per chat message
+  (\texttt{app/validation.py}).
+\end{itemize}
+
+\subsection{7. Chat pipeline (the main
+path)}\label{chat-pipeline-the-main-path}
+
+\begin{figure}
+\centering
+\includegraphics[width=16cm,height=\textheight,keepaspectratio,alt={Chat
+request lifecycle}]{diagrams/diagram_9.png}
+\caption{Chat request lifecycle}
+\end{figure}
+
+Details: - WS protocol: first frame must be \texttt{auth} within 10 s;
+supports \texttt{query}, \texttt{cancel}, \texttt{regenerate},
+\texttt{ping}. One query slot; a new query or regenerate cancels the
+in-flight one. Close code 4001 on auth failure. - Mastery passed to the
+tutor is the \textbf{course-wide average} across all
+\texttt{knowledge\_state} buckets; Bloom level is client-supplied per
+query. - Prompt: tutor persona + mastery band + Bloom prompt + safety
+rules; context in
+\texttt{\textless{}Text\textgreater{}/\textless{}Curriculum\textgreater{}/\textless{}Image\textgreater{}}
+tags; explicit valid-citation allowlist; 8 history turns. - The
+``thinking'' frame is a separate LLM strategy call, not model reasoning
+traces (Gemini thought deltas are also separated in
+\texttt{provider\_router.stream}). - Persistence: \texttt{query\_log}
+(question, 200-char preview, cited sources, user) + user message (JSON
+with text + image ids) + assistant message with topic. No answer
+regeneration on verifier failure.
+
+\subsection{8. Retrieval internals}\label{retrieval-internals}
+
+\begin{figure}
+\centering
+\includegraphics[width=16cm,height=\textheight,keepaspectratio,alt={Retrieval
+fan-out and fusion}]{diagrams/diagram_10.png}
+\caption{Retrieval fan-out and fusion}
+\end{figure}
+
+\begin{itemize}
+\tightlist
+\item
+  All four searches run concurrently with \texttt{asyncio.gather};
+  optional filters: \texttt{topic}, \texttt{topics},
+  \texttt{source\_titles}, \texttt{content\_type}.
+\item
+  Chat fetches \texttt{top\_k*2} chunks for the prompt; quiz/flashcards
+  cap at 10; paper uses \texttt{top\_k} up to 50.
+\item
+  \texttt{retrieve\_many} runs per-query retrieval concurrently and
+  dedupes by chunk id.
+\item
+  Scores exposed as \texttt{1\ -\ cosine}; BM25 scores are only used for
+  ranking.
+\end{itemize}
+
+\subsection{9. Provider layer}\label{provider-layer}
+
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth,height=23cm,keepaspectratio,alt={Provider
+routing and key rotation}]{diagrams/diagram_11.png}
+\caption{Provider routing and key rotation}
+\end{figure}
+
+\begin{itemize}
+\tightlist
+\item
+  KeyRing: round-robin; on 429 the key cools down 10 s, doubling per
+  consecutive 429 up to 300 s; success clears cooldown; 3 attempts per
+  call with 1 s sleep between 429s; 4xx raise immediately; 5xx/timeouts
+  retry with 1 s/2 s backoff.
+\item
+  \texttt{chat}: strips
+  \texttt{\textless{}thought\textgreater{}...\textless{}/thought\textgreater{}}
+  blocks; supports image parts as data URLs.
+\item
+  \texttt{stream}: incremental UTF-8 decode, parses \texttt{data:} SSE
+  lines, yields \texttt{thinking} vs \texttt{content} deltas.
+\item
+  \texttt{chat\_with\_schema}: forces
+  \texttt{response\_format:\ json\_object}, appends the schema to the
+  system prompt, strips code fences, one retry.
+\item
+  Embeddings: text single/batch; images batched at 5 with a payload-size
+  hint; self-hosted without multimodal support falls back to
+  caption-text embeddings.
+\item
+  Health: \texttt{/models} probe per provider with 10 s timeout.
+\end{itemize}
+
+\subsection{10. Assessment loop and gap
+detection}\label{assessment-loop-and-gap-detection}
+
+\begin{figure}
+\centering
+\includegraphics[width=16cm,height=\textheight,keepaspectratio,alt={Assessment
+loop and gap detection}]{diagrams/diagram_12.png}
+\caption{Assessment loop and gap detection}
+\end{figure}
+
+\begin{itemize}
+\tightlist
+\item
+  Quiz: enhanced retrieval → JSON MCQs with Bloom tags → optional LLM
+  Bloom reclassification (\texttt{BLOOM\_VALIDATION\_ENABLED}, off) →
+  save writes mastery per question from the client payload and stores
+  the quiz.
+\item
+  Flashcards: generation same as quiz; saved sets; record endpoint maps
+  per-card outcomes to mastery at the card's Bloom level (clamped 1--6).
+\item
+  Gap detection exists and is exposed at \texttt{GET\ /analytics/gaps},
+  but is not wired into the chat prompt or scheduler.
+\item
+  Scheduler: rating 5/4/3/2/1 at mastery 0.9/0.7/0.5/0.3; interval 1 day
+  if rating \textless3 or streak 0, 6 days at streak 1, else
+  \texttt{6·(rating−1)\^{}(streak−1)}. py-fsrs is not installed; the
+  fallback is the shipped path.
+\end{itemize}
+
+\subsection{11. Analytics and reporting}\label{analytics-and-reporting}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.1695}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.0508}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.7797}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Endpoint
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Audience
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Data source / logic
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\texttt{GET\ /students/me/stats} & student & mastery avg per course,
+quiz counts, streak over \texttt{query\_log}+\texttt{question\_log}
+dates, active days \\
+\texttt{GET\ /analytics/me} & student & own query log summary + Bloom
+mastery map \\
+\texttt{GET\ /analytics} & faculty/admin & course query log: top
+questions, per-day volume, weak topics (topic name substring in
+question, no chunk coverage), citation coverage, feedback by topic \\
+\texttt{GET\ /analytics/unanswered} & faculty/admin &
+\texttt{query\_log.out\_of\_scope\ =\ true} \\
+\texttt{GET\ /analytics/coverage} & faculty/admin & citation counts per
+source title \\
+\texttt{GET\ /questions} & faculty/admin & full query log \\
+\texttt{GET\ /analytics/report/\{code\}} & faculty/admin & combined JSON
+download \\
+\texttt{GET\ /analytics/gaps} & student & Bloom gap detection \\
+\texttt{GET\ /courses/\{code\}/student-map} & student & topic mastery
+(max across Bloom), status, ZPD next candidates with fallback \\
+\end{longtable}
+}
+
+\subsection{12. Endpoint map (grouped)}\label{endpoint-map-grouped}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.0678}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.9322}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Group
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Routes
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Auth & \texttt{POST\ /auth/register} (off by default),
+\texttt{POST\ /auth/login} \\
+Users & \texttt{GET/PUT\ /users/me} \\
+Admin & \texttt{GET/POST\ /admin/users},
+\texttt{PATCH\ /admin/users/\{id\}},
+\texttt{GET/PUT\ /admin/users/\{id\}/courses},
+\texttt{GET\ /admin/metrics}, \texttt{GET\ /admin/stats} \\
+Courses & \texttt{GET/POST\ /courses},
+\texttt{GET/PUT/DELETE\ /courses/\{code\}}, \texttt{GET\ /curriculum},
+\texttt{GET\ /curriculum/topics},
+\texttt{GET\ /courses/\{code\}/topics},
+\texttt{GET\ /courses/\{code\}/student-map} \\
+Ingestion & \texttt{POST\ /ingest}, \texttt{POST\ /curriculum},
+\texttt{DELETE\ /materials/\{code\}},
+\texttt{DELETE\ /curriculum/\{code\}} \\
+Chat & \texttt{WS\ /query/ws}, \texttt{GET/POST\ /chat-sessions},
+\texttt{DELETE\ /chat-sessions/\{id\}},
+\texttt{GET/POST/DELETE\ /chat-history},
+\texttt{POST\ /chat/message/\{id\}/feedback},
+\texttt{POST\ /chat/feedback} \\
+Query extras & \texttt{GET\ /health}, \texttt{GET\ /stats},
+\texttt{GET\ /chunks} \\
+Quiz & \texttt{POST\ /quiz}, \texttt{POST\ /quiz/save},
+\texttt{GET\ /quiz/saved}, \texttt{DELETE\ /quiz/saved/\{id\}} \\
+Flashcards & \texttt{POST\ /flashcards},
+\texttt{POST\ /flashcards/save}, \texttt{GET\ /flashcards/saved},
+\texttt{POST\ /flashcards/saved/\{id\}/record},
+\texttt{DELETE\ /flashcards/saved/\{id\}} \\
+Paper & \texttt{POST\ /generate-paper}, \texttt{POST\ /export-paper} \\
+Images & \texttt{POST\ /chat-images},
+\texttt{GET\ /chat-images/\{session\}/\{file\}} \\
+Tasks & \texttt{GET\ /tasks/\{id\}}, \texttt{DELETE\ /tasks/\{id\}},
+\texttt{POST\ /scheduler/run} \\
+Ops & \texttt{GET\ /healthz}, \texttt{GET\ /pdfs/\{course\}/\{file\}} \\
+\end{longtable}
+}
+
+\subsection{13. Config reference (key
+defaults)}\label{config-reference-key-defaults}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3729}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.1186}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.5085}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Variable
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Default
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Effect
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\texttt{LLM\_PROVIDER} & \texttt{gemini} & chat backend
+(\texttt{gemini}/\texttt{openrouter}/\texttt{self\_hosted}) \\
+\texttt{EMBEDDING\_PROVIDER} & \texttt{openrouter} & embeddings
+backend \\
+\texttt{EMBEDDING\_DIM} & \texttt{0} & 0 = probe provider at startup \\
+\texttt{RAG\_TOP\_K} & \texttt{5} & retrieval depth \\
+\texttt{RAG\_MIN\_SIMILARITY} & \texttt{0.4} & cosine floor \\
+\texttt{RRF\_K} & \texttt{60} & fusion constant \\
+\texttt{HNSW\_EF\_SEARCH} & \texttt{40} & HNSW search breadth \\
+\texttt{CHUNK\_SIZE} / \texttt{CHUNK\_OVERLAP\_TOKENS} & \texttt{512} /
+\texttt{64} & chunking \\
+\texttt{GATEKEEPER\_ENABLED} & \texttt{false} & scope check (unused
+downstream) \\
+\texttt{QUERY\_ENHANCER\_ENABLED} & \texttt{true} & 3-query expansion \\
+\texttt{BLOOM\_VALIDATION\_ENABLED} & \texttt{false} & quiz Bloom
+reclassification \\
+\texttt{RERANK\_ENABLED} & \texttt{false} & Qwen3-VL rerank \\
+\texttt{MAX\_HISTORY\_TURNS} & \texttt{8} & prompt history \\
+\texttt{ALLOW\_SELF\_REGISTRATION} & \texttt{false} & public signup \\
+\texttt{JWT\_EXPIRE\_MINUTES} & \texttt{1440} & token lifetime \\
+\texttt{MASTERY\_THRESHOLD} & \texttt{0.7} & mastered/gap threshold \\
+\texttt{RATE\_LIMIT\_STORAGE\_URI} & unset & Redis in prod, memory in
+dev \\
+\end{longtable}
+}
+
+\subsection{14. Completeness matrix}\label{completeness-matrix}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.2881}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.2542}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.4576}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Capability
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Status
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Evidence / caveat
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Auth, JWT, RBAC, course access & Complete & \texttt{auth.py},
+middleware, \texttt{ensure\_course\_access} \\
+Course CRUD + enrollment & Complete & \texttt{courses.py}, admin
+router \\
+PDF text ingestion & Complete & hash dedupe, topic chunking, coverage \\
+Image ingestion & Complete & magic filter, multimodal embed optional \\
+Curriculum + topics & Complete & LLM extraction + backfill heuristic \\
+Hybrid retrieval & Complete & vector + BM25 + curriculum + images,
+RRF \\
+Query enhancement & On by default & 3 queries, failure-safe \\
+Reranking & Implemented, off & needs \texttt{RERANK\_URL} \\
+Gatekeeper & Implemented, off \textbf{and unused} & decision computed
+then discarded (\texttt{query\_engine.py:272}) \\
+Streaming chat, history, regenerate & Complete & WS protocol \\
+Citations & Post-hoc only & strict helpers unwired \\
+Verifier & Advisory & fail-open, warning appended \\
+Quiz / flashcards & Complete & correctness client-trusted; Bloom
+validation off \\
+Paper generation/export & Complete & blueprint validation, 500-mark
+cap \\
+Mastery tracking & Basic & fixed λ; chat feedback writes degenerate
+bucket \\
+Gap detection & Implemented, not wired into chat & endpoint only \\
+Spaced repetition & SM-2 fallback & FSRS not installed \\
+Analytics & Basic & substring weak-topic heuristic \\
+Admin, metrics, task status & Complete & in-process metrics \\
+Rate limiting & Global 60/min/IP & no per-route limits; not WS \\
+Eval harness & Missing & no golden set or metrics \\
+Leakage/equity instrumentation & Missing & none in code \\
+Per-student forgetting params & Missing & global λ only \\
+\end{longtable}
+}
+
+\subsection{15. Honest gaps and risks}\label{honest-gaps-and-risks}
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  \textbf{Gatekeeper is dead signal}: computed and logged, never used to
+  refuse (\texttt{query\_engine.py:272-275}); \texttt{out\_of\_scope}
+  logging checks a refusal phrase the pipeline never emits.
+\item
+  \textbf{Verifier fails open}: provider errors return valid=True
+  (\texttt{verifier.py:64-67}); invalid answers still shown.
+\item
+  \textbf{Citation strictness unwired}: \texttt{remove\_uncited\_claims}
+  and \texttt{validate\_citations} have no callers outside
+  \texttt{citation.py}.
+\item
+  \textbf{Trust boundary}: quiz \texttt{is\_correct} comes from the
+  client at save time; chat feedback records mastery at
+  \texttt{bloom=0}, \texttt{topic="general"}
+  (\texttt{routers/query.py:61-62}), polluting the course-average
+  mastery used by the tutor.
+\item
+  \textbf{Mastery aggregation}: \texttt{get\_course\_mastery} averages
+  every bucket including the degenerate one; student map takes max
+  across Bloom levels (overstates partial mastery, acknowledged in
+  code).
+\item
+  \textbf{Analytics heuristics}: weak topics = topic-name substring in
+  question text; no per-topic Bloom analytics.
+\item
+  \textbf{Security edges}: \texttt{/pdfs/*} requires login but not
+  course access; \texttt{/chat-images/*} GET is public by design (UUID
+  names); login has no dedicated rate limit beyond 60/min/IP.
+\item
+  \textbf{Operational}: single DB connection singleton; schema changes
+  are manual \texttt{DEFINE}s; check-then-act mastery updates serialized
+  only in quiz save; Celery tasks each block a worker process via a
+  shared loop; no pagination on admin/log listings.
+\item
+  \textbf{Research blockers}: no eval set, no annotation protocol, no
+  leakage/equity instrumentation, no per-student forgetting parameters
+  --- the contributions in \texttt{docs/RESEARCH\_BRIEF.md} have hooks
+  but no implementation.
+\end{enumerate}
+
+\end{document}

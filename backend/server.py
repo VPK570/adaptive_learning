@@ -35,7 +35,7 @@ logging.basicConfig(
     force=True,
 )
 
-from app.auth import decode_token, get_user_by_email  # noqa: E402
+from app.auth import decode_token, get_user_cached  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.curriculum import CurriculumManager  # noqa: E402
 from app.knowledge_state import KnowledgeStateManager  # noqa: E402
@@ -76,6 +76,9 @@ async def lifespan(app: FastAPI):
     logger.info("Starting up RAG pipeline API (env=%s)...", settings.ENV)
     yield
     logger.info("Shutting down...")
+    from app.provider_router import router as llm_router
+    await llm_router.aclose()
+    await SurrealDBManager.reset()
 
 
 _is_prod = settings.ENV == "production"
@@ -91,7 +94,16 @@ app = FastAPI(
 _rate_limit_uri = settings.RATE_LIMIT_STORAGE_URI or (
     settings.REDIS_URL if settings.ENV == "production" else "memory://"
 )
-limiter = Limiter(key_func=get_remote_address, default_limits=["60/minute"], storage_uri=_rate_limit_uri)
+def _rate_limit_key(request: Request) -> str:
+    """Per-user when authenticated: on campus, hundreds of students share one NAT IP,
+    and a per-IP bucket would throttle a whole lab as if it were one person."""
+    user = getattr(request.state, "user", None)
+    if user and user.get("email"):
+        return "u:" + user["email"]
+    return "ip:" + get_remote_address(request)
+
+
+limiter = Limiter(key_func=_rate_limit_key, default_limits=[settings.RATE_LIMIT_DEFAULT], storage_uri=_rate_limit_uri)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(SlowAPIMiddleware)
@@ -120,8 +132,13 @@ async def global_exception_handler(request: Request, exc: Exception):
 async def limit_upload_size(request: Request, call_next):
     if request.method in ["POST", "PUT"]:
         content_length = request.headers.get("content-length")
-        if content_length and int(content_length) > MAX_FILE_SIZE:
-            return Response(content="File size exceeds limit", status_code=413)
+        if content_length:
+            try:
+                too_big = int(content_length) > MAX_FILE_SIZE
+            except ValueError:
+                return Response(content="Invalid Content-Length", status_code=400)
+            if too_big:
+                return Response(content="File size exceeds limit", status_code=413)
     return await call_next(request)
 
 
@@ -152,7 +169,7 @@ async def auth_middleware(request: Request, call_next):
 
     try:
         payload = decode_token(auth[len("Bearer "):])
-        user = await get_user_by_email(payload.get("sub", ""))
+        user = await get_user_cached(payload.get("sub", ""))
         if not user or not user.get("is_active", True):
             return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
         request.state.user = user

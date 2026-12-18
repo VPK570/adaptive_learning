@@ -1,8 +1,29 @@
-from datetime import datetime, timezone
+"""Knowledge tracing: Bayesian Knowledge Tracing + per-student forgetting curve.
+
+State is kept per (student, course, topic, bloom_level). Each observation:
+
+1. Forgetting. Since the last review, the probability the skill is still known decays
+   toward the prior:  R = 0.9 ** (dt_days / (S * f_student)),  p <- p0 + (p - p0) * R
+   S is the topic's memory stability (days until recall drops to 90 %), f_student is the
+   student's personal forgetting scale (learned, see below).
+2. BKT evidence update with source-specific slip/guess (MCQ quiz vs self-rated flashcard).
+3. BKT learning transition: p <- p + (1 - p) * T.
+4. Stability update (FSRS-style): successful recall grows S, more so when recall was hard
+   (low R); a lapse shrinks it. next_review_at = now + S * f_student.
+5. Personal forgetting scale: compare the outcome with the predicted P(correct) after a
+   gap; doing worse than predicted means the student forgets faster than modelled, so
+   f_student shrinks (and vice versa). Bounded and slow-moving, so it is interpretable.
+
+Everything below `KnowledgeStateManager` is pure and unit-tested.
+"""
+import asyncio
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from app.db import get_db
-
-LEARNING_RATE = 0.15
 
 BLOOM_PROMPTS = {
     1: "Ask recall questions. Request definitions, lists, and factual statements.",
@@ -15,8 +36,176 @@ BLOOM_PROMPTS = {
 
 BLOOM_LABELS = {1: "Remember", 2: "Understand", 3: "Apply", 4: "Analyze", 5: "Evaluate", 6: "Create"}
 
+# ── Model parameters ──
+P_INIT = 0.10          # prior P(known) for a never-seen skill
+P_TRANSIT = 0.12       # P(learn) per practice opportunity
+EVIDENCE = {           # source -> (slip, guess)
+    "quiz": (0.10, 0.25),        # 4-option MCQ
+    "assessment": (0.08, 0.25),  # pre/post test, same format, graded server-side
+    "flashcard": (0.15, 0.20),   # self-rated recall, noisier
+    "quiz_retake": (0.10, 0.50), # same questions seen before: answers may be memorised
+}
+DEFAULT_EVIDENCE = (0.12, 0.25)
+S_INIT = 1.0           # days
+S_MIN, S_MAX = 0.5, 180.0
+F_MIN, F_MAX = 0.3, 3.0
+F_LR = 0.15
+RECALL_TARGET = 0.9
+
+
+@dataclass
+class Observation:
+    is_correct: bool
+    source: str = "quiz"
+
+
+def retrievability(dt_days: float, stability: float, forget_scale: float = 1.0) -> float:
+    if dt_days <= 0:
+        return 1.0
+    s = max(S_MIN, stability) * max(F_MIN, min(F_MAX, forget_scale))
+    return RECALL_TARGET ** (dt_days / s)
+
+
+def decayed_p(p_known: float, dt_days: float, stability: float, forget_scale: float = 1.0) -> float:
+    r = retrievability(dt_days, stability, forget_scale)
+    return P_INIT + (p_known - P_INIT) * r
+
+
+def predict_correct(p: float, source: str) -> float:
+    slip, guess = EVIDENCE.get(source, DEFAULT_EVIDENCE)
+    return p * (1 - slip) + (1 - p) * guess
+
+
+def bkt_update(p: float, is_correct: bool, source: str) -> float:
+    slip, guess = EVIDENCE.get(source, DEFAULT_EVIDENCE)
+    if is_correct:
+        num = p * (1 - slip)
+        den = num + (1 - p) * guess
+    else:
+        num = p * slip
+        den = num + (1 - p) * (1 - guess)
+    post = num / den if den > 0 else p
+    return post + (1 - post) * P_TRANSIT
+
+
+def update_stability(stability: float, r: float, is_correct: bool) -> float:
+    if is_correct:
+        # harder successful recall (low r) strengthens memory more
+        s = stability * (1.6 + 2.4 * (1 - r))
+    else:
+        s = stability * 0.4
+    return max(S_MIN, min(S_MAX, s))
+
+
+def update_forget_scale(scale: float, outcome: bool, predicted: float, r: float) -> float:
+    # Only gaps where forgetting mattered (r < 1) carry signal about forgetting speed.
+    weight = 1 - r
+    if weight <= 0.01:
+        return scale
+    err = (1.0 if outcome else 0.0) - predicted
+    new = scale * math.exp(F_LR * err * weight * 4)
+    return max(F_MIN, min(F_MAX, new))
+
+
+def apply_observation(
+    state: dict[str, Any], obs: Observation, now: datetime, forget_scale: float = 1.0
+) -> tuple[dict[str, Any], float]:
+    """Return (new_state_fields, new_forget_scale). Pure."""
+    p = float(state.get("p_known", state.get("mastery_score", P_INIT)) or P_INIT)
+    stability = float(state.get("stability") or S_INIT)
+    last = _as_dt(state.get("last_reviewed_at"))
+    total = int(state.get("total_attempts") or 0)
+    dt_days = max(0.0, (now - last).total_seconds() / 86400) if (last and total > 0) else 0.0
+
+    r = retrievability(dt_days, stability, forget_scale)
+    p_now = P_INIT + (p - P_INIT) * r
+    predicted = predict_correct(p_now, obs.source)
+
+    p_new = max(0.001, min(0.999, bkt_update(p_now, obs.is_correct, obs.source)))
+    s_new = update_stability(stability, r, obs.is_correct)
+    f_new = update_forget_scale(forget_scale, obs.is_correct, predicted, r) if total > 0 else forget_scale
+
+    correct = int(state.get("correct_attempts") or 0) + (1 if obs.is_correct else 0)
+    streak = (int(state.get("streak") or 0) + 1) if obs.is_correct else 0
+    total += 1
+    # confidence = how much evidence we have, saturating
+    confidence = 1 - math.exp(-total / 4)
+    fields = {
+        "p_known": p_new,
+        "mastery_score": p_new,
+        "confidence": round(confidence, 4),
+        "stability": round(s_new, 4),
+        "difficulty": round(1 - correct / total, 4),
+        "total_attempts": total,
+        "correct_attempts": correct,
+        "streak": streak,
+        "last_reviewed_at": now,
+        "next_review_at": now + timedelta(days=s_new * f_new),
+        "updated_at": now,
+    }
+    return fields, f_new
+
+
+def current_mastery(state: dict[str, Any], now: datetime | None = None, forget_scale: float = 1.0) -> float:
+    """P(known) right now, after forgetting since the last review."""
+    now = now or datetime.now(timezone.utc)
+    if not state or not int(state.get("total_attempts") or 0):
+        return 0.0
+    p = float(state.get("p_known", state.get("mastery_score", 0.0)) or 0.0)
+    last = _as_dt(state.get("last_reviewed_at"))
+    dt = max(0.0, (now - last).total_seconds() / 86400) if last else 0.0
+    return decayed_p(p, dt, float(state.get("stability") or S_INIT), forget_scale)
+
+
+def topic_mastery(states: list[dict[str, Any]], now: datetime | None = None, forget_scale: float = 1.0) -> dict[str, dict]:
+    """Aggregate per-topic: attempt-weighted current mastery + Bloom frontier."""
+    now = now or datetime.now(timezone.utc)
+    by_topic: dict[str, list[dict]] = defaultdict(list)
+    for s in states:
+        if s.get("topic_id"):
+            by_topic[s["topic_id"]].append(s)
+    out = {}
+    for tid, rows in by_topic.items():
+        attempts = sum(int(r.get("total_attempts") or 0) for r in rows)
+        if attempts:
+            m = sum(current_mastery(r, now, forget_scale) * int(r.get("total_attempts") or 0) for r in rows) / attempts
+        else:
+            m = 0.0
+        levels = {int(r.get("bloom_level") or 0): current_mastery(r, now, forget_scale) for r in rows}
+        out[tid] = {
+            "mastery": round(m, 3),
+            "attempts": attempts,
+            "bloom_mastery": levels,
+            "frontier_bloom": bloom_frontier(levels),
+            "next_review_at": min((r.get("next_review_at") for r in rows if r.get("next_review_at")), default=None, key=lambda v: _as_dt(v) or now),
+        }
+    return out
+
+
+def bloom_frontier(level_mastery: dict[int, float], threshold: float = 0.7) -> int:
+    """Lowest Bloom level (1-6) the student has not yet mastered."""
+    for lvl in range(1, 7):
+        if level_mastery.get(lvl, 0.0) < threshold:
+            return lvl
+    return 6
+
+
+def _as_dt(v: Any) -> datetime | None:
+    if v is None:
+        return None
+    if isinstance(v, datetime):
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+    try:
+        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
 
 class KnowledgeStateManager:
+    # Updates are read-modify-write; serialize per key within this process (single API process).
+    _locks: dict[tuple, asyncio.Lock] = defaultdict(asyncio.Lock)
+
     async def get_state(self, student_id: str, course_code: str, topic_id: str, bloom_level: int) -> dict:
         db = await get_db()
         res = await db.query(
@@ -35,75 +224,65 @@ class KnowledgeStateManager:
         )
         return res or []
 
-    async def get_topic_summary(self, student_id: str, course_code: str, topic_id: str) -> dict:
-        states = await self.get_student_course_states(student_id, course_code)
-        topic_states = [s for s in states if s.get("topic_id") == topic_id]
-        if not topic_states:
-            return {"mastery": 0.0, "confidence": 0.0, "total_attempts": 0}
-        avg_mastery = sum(s.get("mastery_score", 0.0) for s in topic_states) / len(topic_states)
-        avg_confidence = sum(s.get("confidence", 0.0) for s in topic_states) / len(topic_states)
-        return {
-            "mastery": round(avg_mastery, 3),
-            "confidence": round(avg_confidence, 3),
-            "total_attempts": sum(s.get("total_attempts", 0) for s in topic_states),
-            "bloom_breakdown": {s.get("bloom_level", 0): s.get("mastery_score", 0.0) for s in topic_states},
-        }
-
-    async def update_state(self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool, source: str = "quiz"):
+    async def get_forget_scale(self, student_id: str) -> float:
         db = await get_db()
-        existing = await self.get_state(student_id, course_code, topic_id, bloom_level)
+        rows = await db.query("SELECT forget_scale FROM learner_profile WHERE student_id = $sid LIMIT 1", {"sid": student_id})
+        if rows and rows[0].get("forget_scale") is not None:
+            return float(rows[0]["forget_scale"])
+        return 1.0
 
-        total = (existing.get("total_attempts", 0) if existing else 0) + 1
-        correct = (existing.get("correct_attempts", 0) if existing else 0) + (1 if is_correct else 0)
-        mastery = existing.get("mastery_score", 0.0) if existing else 0.0
-        streak = existing.get("streak", 0) if existing else 0
-
-        if is_correct:
-            mastery += LEARNING_RATE * (1 - mastery)
-            streak += 1
-        else:
-            mastery -= LEARNING_RATE * mastery
-            streak = 0
-
-        mastery = max(0.0, min(1.0, mastery))
-        correct_rate = correct / total if total > 0 else 0.0
-        confidence = 1.0 - ((1.0 - correct_rate) / (1.0 + total * 0.1))
-        confidence = max(0.0, min(1.0, confidence))
-
-        now = datetime.now(timezone.utc)
-        existing_defaults = existing if isinstance(existing, dict) else {}
-        data = {
-            "student_id": student_id,
-            "course_code": course_code,
-            "topic_id": topic_id,
-            "bloom_level": bloom_level,
-            "mastery_score": mastery,
-            "confidence": confidence,
-            "total_attempts": total,
-            "correct_attempts": correct,
-            "streak": streak,
-            "last_reviewed_at": now,
-            "updated_at": now,
-        }
-        if existing_defaults.get("difficulty") is not None:
-            data["difficulty"] = existing_defaults["difficulty"]
-        if existing_defaults.get("stability") is not None:
-            data["stability"] = existing_defaults["stability"]
-        next_review = existing_defaults.get("next_review_at")
-        if next_review is not None:
-            data["next_review_at"] = next_review
-
+    async def _set_forget_scale(self, student_id: str, scale: float) -> None:
+        db = await get_db()
         res = await db.query(
-            "UPDATE knowledge_state MERGE $data WHERE student_id = $sid AND course_code = $cc AND topic_id = $tid AND bloom_level = $bl RETURN AFTER",
-            {"data": data, "sid": student_id, "cc": course_code, "tid": topic_id, "bl": bloom_level},
+            "UPDATE learner_profile SET forget_scale = $f, n_obs += 1, updated_at = time::now() WHERE student_id = $sid RETURN AFTER",
+            {"sid": student_id, "f": scale},
         )
-        if not res or len(res) == 0:
+        if not res:
             await db.query(
-                "CREATE knowledge_state CONTENT $data",
-                {"data": data},
+                "CREATE learner_profile CONTENT { student_id: $sid, forget_scale: $f, n_obs: 1, updated_at: time::now() }",
+                {"sid": student_id, "f": scale},
             )
 
+    async def get_topic_summary(self, student_id: str, course_code: str, topic_id: str) -> dict:
+        states = await self.get_student_course_states(student_id, course_code)
+        scale = await self.get_forget_scale(student_id)
+        agg = topic_mastery([s for s in states if s.get("topic_id") == topic_id], forget_scale=scale)
+        t = agg.get(topic_id)
+        if not t:
+            return {"mastery": 0.0, "confidence": 0.0, "total_attempts": 0, "frontier_bloom": 1}
+        return {
+            "mastery": t["mastery"],
+            "confidence": round(1 - math.exp(-t["attempts"] / 4), 3),
+            "total_attempts": t["attempts"],
+            "frontier_bloom": t["frontier_bloom"],
+            "bloom_breakdown": t["bloom_mastery"],
+        }
+
+    async def update_state(
+        self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool, source: str = "quiz"
+    ):
+        key = (student_id, course_code, topic_id, bloom_level)
+        async with self._locks[key]:
+            db = await get_db()
+            existing = await self.get_state(student_id, course_code, topic_id, bloom_level)
+            scale = await self.get_forget_scale(student_id)
+            now = datetime.now(timezone.utc)
+            fields, new_scale = apply_observation(existing, Observation(is_correct, source), now, scale)
+            data = {"student_id": student_id, "course_code": course_code, "topic_id": topic_id,
+                    "bloom_level": bloom_level, **fields}
+
+            res = await db.query(
+                "UPDATE knowledge_state MERGE $data WHERE student_id = $sid AND course_code = $cc AND topic_id = $tid AND bloom_level = $bl RETURN AFTER",
+                {"data": data, "sid": student_id, "cc": course_code, "tid": topic_id, "bl": bloom_level},
+            )
+            if not res:
+                await db.query("CREATE knowledge_state CONTENT $data", {"data": data})
+            if abs(new_scale - scale) > 1e-6:
+                await self._set_forget_scale(student_id, new_scale)
         await self._log_question(student_id, course_code, topic_id, bloom_level, is_correct, source)
+        if len(self._locks) > 10000:
+            self._locks.clear()
+        return data
 
     async def _log_question(self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool, source: str = "quiz"):
         db = await get_db()
@@ -113,19 +292,19 @@ class KnowledgeStateManager:
         )
 
     def _default_state(self, student_id: str, course_code: str, topic_id: str, bloom_level: int) -> dict:
-        now = datetime.now(timezone.utc)
         return {
             "student_id": student_id,
             "course_code": course_code,
             "topic_id": topic_id,
             "bloom_level": bloom_level,
+            "p_known": P_INIT,
             "mastery_score": 0.0,
             "confidence": 0.0,
-            "stability": None,
+            "stability": S_INIT,
             "difficulty": 0.5,
             "total_attempts": 0,
             "correct_attempts": 0,
             "streak": 0,
-            "last_reviewed_at": now,
-            "next_review_at": now,
+            "last_reviewed_at": None,
+            "next_review_at": None,
         }

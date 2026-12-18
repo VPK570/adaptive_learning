@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import AppShell from '@/app/components/AppShell';
 import StatTile from '@/app/components/StatTile';
 import DataTable from '@/app/components/DataTable';
@@ -44,16 +44,14 @@ const userColumns = [
 ];
 
 function AssignCoursesModal({ user, courses, onClose }: { user: AdminUser; courses: Course[]; onClose: () => void }) {
-  const [selected, setSelected] = useState<string[]>([]);
+  const [edited, setEdited] = useState<string[] | null>(null);
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const { data, isLoading } = useQuery({
     queryKey: ['admin-user-courses', user.id],
     queryFn: () => adminApi.getUserCourses(user.id),
   });
-  useEffect(() => {
-    if (data) setSelected(data.course_codes);
-  }, [data]);
+  const selected = edited ?? data?.course_codes ?? [];
   const saveMutation = useMutation({
     mutationFn: () => adminApi.setUserCourses(user.id, selected),
     onSuccess: () => {
@@ -65,7 +63,7 @@ function AssignCoursesModal({ user, courses, onClose }: { user: AdminUser; cours
     onError: () => showToast('Failed to assign courses', 'error'),
   });
   const toggle = (code: string) => {
-    setSelected(prev => prev.includes(code) ? prev.filter(c => c !== code) : [...prev, code]);
+    setEdited(selected.includes(code) ? selected.filter(c => c !== code) : [...selected, code]);
   };
   return (
     <Modal isOpen onClose={onClose} title={`Assign Courses — ${user.name}`}>

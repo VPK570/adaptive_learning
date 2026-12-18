@@ -29,12 +29,10 @@ class TopicPrerequisiteGraph:
             from app.knowledge_state import KnowledgeStateManager
             states = await KnowledgeStateManager().get_student_course_states(student_id, course_code)
 
-        topic_mastery: dict[str, float] = {}
-        for s in states:
-            tid = s.get("topic_id", "")
-            m = s.get("mastery_score", 0.0)
-            if tid:
-                topic_mastery[tid] = max(topic_mastery.get(tid, 0.0), m)
+        from app.knowledge_state import topic_mastery as aggregate
+
+        # forgetting-adjusted, attempt-weighted mastery per topic
+        topic_mastery = {tid: v["mastery"] for tid, v in aggregate(states).items()}
 
         graph = await self.get_graph(course_code)
         all_topics = set(graph.keys()) | {t for deps in graph.values() for t in deps}

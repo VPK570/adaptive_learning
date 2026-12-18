@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile
 
 from app.auth import require_role
 from app.config import settings
-from app.courses import ensure_course_access
+from app.courses import ensure_course_access, invalidate_course_context
 from app.db import get_db
 from app.pdf_extractor import PDFValidationError, validate_pdf_bytes
 from app.tasks import ingest_curriculum_task, ingest_pdf_task
@@ -130,6 +130,7 @@ async def delete_material(
     await db.query("DELETE document WHERE course_code = $code AND filename = $title",
                    {"code": course_code, "title": filename})
 
+    invalidate_course_context(course_code)
     # Delete physical file if exists
     if file_path and os.path.exists(file_path):
         try:
@@ -165,6 +166,7 @@ async def delete_curriculum(
     await db.query("DELETE course_topic WHERE course_code = $code", {"code": course_code})
     await db.query("DELETE topic_prerequisite WHERE course_code = $code", {"code": course_code})
 
+    invalidate_course_context(course_code)
     # Delete physical file if exists
     if file_path and os.path.exists(file_path):
         try:

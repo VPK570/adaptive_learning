@@ -13,7 +13,7 @@ client = TestClient(app)
 @pytest.fixture(autouse=True)
 def _fake_user():
     user = {"email": "test@test.com", "role": "faculty", "is_active": True}
-    with patch("server.get_user_by_email", new=AsyncMock(return_value=user)):
+    with patch("server.get_user_cached", new=AsyncMock(return_value=user)):
         yield
 
 
