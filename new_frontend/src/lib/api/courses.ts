@@ -1,5 +1,5 @@
 import { api } from './client';
-import type { Course, CourseCreate, CourseUpdate, CourseStats, StudentCourseMap } from './types';
+import type { Course, CourseCreate, CourseUpdate, CourseStats, GuardrailLog, StudentCourseMap } from './types';
 
 export const coursesApi = {
   list: (signal?: AbortSignal) => api.get<Course[]>('/courses', { signal }).then(r => r.data),
@@ -11,4 +11,5 @@ export const coursesApi = {
   getTopics: (course: string) => api.get('/curriculum/topics', { params: { course } }).then(r => r.data),
   getStructuredTopics: (code: string) => api.get<any[]>(`/courses/${code}/topics`).then(r => r.data),
   getStudentMap: (code: string) => api.get<StudentCourseMap>(`/courses/${code}/student-map`).then(r => r.data),
+  getGuardrailLog: (code: string) => api.get<GuardrailLog>(`/courses/${code}/guardrail-log`).then(r => r.data),
 };

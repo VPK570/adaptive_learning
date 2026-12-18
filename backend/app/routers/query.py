@@ -267,7 +267,7 @@ def _load_chat_images(image_ids: list[str]) -> list[dict] | None:
 
 _PUBLIC_META_KEYS = (
     "type", "verified", "verification_reason", "out_of_scope", "cited_sources", "topic", "intent",
-    "strategy", "question_bloom", "chunks_retrieved", "text_chunks", "image_chunks",
+    "strategy", "question_bloom", "chunks_retrieved", "text_chunks", "image_chunks", "scope",
 )
 
 
@@ -290,7 +290,7 @@ async def _persist_turn(data: dict, uid: str, full_response: str, metadata: dict
         "CREATE query_log CONTENT { course_code: $cc, question: $q, response_preview: $r, cited_sources: $s, "
         "user_id: $uid, session_id: $sid, out_of_scope: $oos, topic: $topic, intent: $intent, "
         "question_bloom: $qb, strategy: $strategy, mastery: $mastery, trace: $trace, guard: $guard, "
-        "verified: $verified, latency_ms: $lat, timestamp: time::now() }",
+        "verified: $verified, latency_ms: $lat, scope: $scope, scope_layer: $scope_layer, timestamp: time::now() }",
         {
             "cc": cc, "q": q, "r": full_response[:200], "s": metadata.get("cited_sources", []), "uid": uid,
             "sid": sid, "oos": bool(metadata.get("out_of_scope")), "topic": topic,
@@ -298,6 +298,7 @@ async def _persist_turn(data: dict, uid: str, full_response: str, metadata: dict
             "strategy": metadata.get("strategy"), "mastery": metadata.get("mastery"),
             "trace": metadata.get("trace"), "guard": metadata.get("guard"),
             "verified": metadata.get("verified"), "lat": metadata.get("latency_ms"),
+            "scope": metadata.get("scope"), "scope_layer": metadata.get("scope_layer"),
         },
     )
     if (metadata.get("guard") or {}).get("error"):

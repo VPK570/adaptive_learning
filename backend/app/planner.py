@@ -3,7 +3,7 @@
 Replaces three separate calls (gatekeeper, query enhancer, Bloom classifier) with one
 compact structured call that returns everything the tutor needs to decide *how* to answer:
 
-  relevant / refusal   course-scope gate (enforced when GATEKEEPER_ENABLED)
+  relevant             course-scope signal (one of several scope layers, see app/scope.py)
   intent               what the student is trying to do (drives integrity guardrails)
   topic                which syllabus topic (keys the knowledge-tracing state)
   bloom_level          cognitive level of the question (1-6)
@@ -74,7 +74,6 @@ _BLOOM_RE = {lvl: re.compile(rf"\b({pat})\b", re.IGNORECASE) for lvl, pat in _BL
 @dataclass
 class QueryPlan:
     relevant: bool = True
-    refusal: str | None = None
     intent: str = "concept"
     topic: str = "general"
     bloom_level: int = 2
@@ -127,7 +126,6 @@ _SCHEMA = {
     "type": "object",
     "properties": {
         "relevant": {"type": "boolean"},
-        "refusal": {"type": ["string", "null"]},
         "intent": {"type": "string", "enum": list(INTENTS)},
         "topic": {"type": "string"},
         "bloom_level": {"type": "integer", "minimum": 1, "maximum": 6},
@@ -159,7 +157,6 @@ def _build_messages(query: str, course_ctx: dict, history: list[dict], n_queries
         f"Course documents: {'; '.join(docs) or 'none'}\n\n"
         "Classify the STUDENT MESSAGE and return JSON:\n"
         "- relevant: false only if clearly unrelated to this course's subject (greetings and follow-ups are relevant).\n"
-        "- refusal: if not relevant, one polite sentence redirecting to the course; else null.\n"
         "- intent: concept (wants to understand an idea) | problem_help (wants help working a problem) | "
         "answer_seeking (wants a finished answer/solution/code to submit) | exam_help (is in a live exam/test) | "
         "meta (greeting, thanks, 'explain again') | off_topic.\n"
@@ -195,16 +192,14 @@ async def plan_query(query: str, course_ctx: dict, history: list[dict] | None = 
         return plan
 
     plan.source = "llm"
-    if settings.GATEKEEPER_ENABLED:
-        plan.relevant = bool(result.get("relevant", True))
-        plan.refusal = result.get("refusal") or None
+    plan.relevant = bool(result.get("relevant", True))
     intent = result.get("intent")
     if intent in INTENTS:
         plan.intent = intent
     # The deterministic integrity patterns override a softer LLM label.
     if flag and plan.intent not in ("answer_seeking", "exam_help"):
         plan.intent = h_intent
-    if plan.intent == "off_topic" and settings.GATEKEEPER_ENABLED:
+    if plan.intent == "off_topic":
         plan.relevant = False
     if plan.intent == "meta":
         plan.relevant = True

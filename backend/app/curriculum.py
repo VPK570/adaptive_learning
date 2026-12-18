@@ -30,8 +30,11 @@ class CurriculumManager:
         if existing:
             return {"status": "already_ingested", "chunks_ingested": 0}
 
+        from app.ingest_scan import clean_extracted_text, scan_chunks
         from app.pdf_extractor import extract_all_pages
         pages_content = await extract_all_pages(filepath)
+        for page in pages_content:
+            page.text = clean_extracted_text(page.text)  # guardrail L6
 
         chunks_to_insert = []
         documents = []
@@ -71,15 +74,19 @@ class CurriculumManager:
                 else:
                     raise
 
-            # Record ingestion in document table
+            # Record ingestion in document table (guardrail L6: flag instruction-like text)
             from datetime import datetime
+            scan = scan_chunks(chunks_to_insert)
             await db.query(
-                "INSERT INTO document {course_code: $course, filename: $file, content_hash: $hash, doc_type: 'curriculum', created_at: $time}",
+                "INSERT INTO document {course_code: $course, filename: $file, content_hash: $hash, doc_type: 'curriculum', "
+                "created_at: $time, flagged: $flagged, flag_reasons: $reasons}",
                 {
                     "course": course_code,
                     "file": document_title,
                     "hash": content_hash,
-                    "time": datetime.now().isoformat()
+                    "time": datetime.now().isoformat(),
+                    "flagged": scan.flagged,
+                    "reasons": scan.reasons,
                 }
             )
 

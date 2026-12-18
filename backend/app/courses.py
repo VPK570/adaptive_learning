@@ -103,7 +103,9 @@ async def build_course_context(course_code: str) -> Dict[str, Any]:
 
 def invalidate_course_context(course_code: str | None = None) -> None:
     from app.cache import course_context_cache
+    from app.subject_gate import invalidate_profile
     course_context_cache.invalidate(course_code)
+    invalidate_profile(course_code)
 
 
 async def _build_course_context(course_code: str) -> Dict[str, Any]:
@@ -133,6 +135,15 @@ async def _build_course_context(course_code: str) -> Dict[str, Any]:
     ) or []
     topic_coverage = {r["topic"]: r["cnt"] for r in topic_rows}
 
+    # Syllabus facets (prerequisite, outcomes, modules) feed the subject profile of the
+    # scope guardrails. Parsed deterministically from the curriculum PDF text.
+    from app.subject_gate import extract_syllabus_facets
+    curr_rows = await db.query(
+        "SELECT text, page, source_title FROM curriculum_chunk WHERE course_code = $code ORDER BY source_title, page",
+        {"code": course_code},
+    ) or []
+    syllabus_facets = extract_syllabus_facets("\n\n".join(r.get("text") or "" for r in curr_rows))
+
     topics = await get_course_topics(course_code)
     if topics:
         lines = []
@@ -151,6 +162,7 @@ async def _build_course_context(course_code: str) -> Dict[str, Any]:
         "topic_names": [t["topic_name"] for t in topics if t.get("topic_name")],
         "topic_prerequisites": {t["topic_name"]: list(t.get("prerequisites") or []) for t in topics if t.get("topic_name")},
         "topic_coverage": topic_coverage,
+        "syllabus_facets": syllabus_facets,
     }
 
 async def create_course(
