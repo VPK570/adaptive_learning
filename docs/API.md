@@ -93,14 +93,28 @@ Poll `GET /tasks/{task_id}` for progress and final chunk counts.
 
 **`POST /curriculum`**
 
-Upload and enqueue a curriculum PDF for a course (Multipart/form-data). Requires `faculty` or `admin` role.
+Upload and enqueue a curriculum PDF for a course (Multipart/form-data). Requires `faculty` or `admin` role (course owner). A course holds **one** curriculum: if it already has one the response is `409 {"detail": "course already has a curriculum", "replace_endpoint": "PUT /curriculum"}`.
 
 Fields:
 - `file` — PDF file
 - `course_code`
 - `topic` (default: `""`)
 
-Response: `{"task_id": "celery-task-uuid", "status": "PENDING"}`.
+Response: `{"task_id": "celery-task-uuid", "status": "PENDING"}`. The task result carries `draft_id`, `method` (`rules` | `llm_fallback`) and module/topic/outcome counts. Topics do **not** go live until the draft is approved. If the syllabus cannot be structured the task fails.
+
+**`PUT /curriculum`**
+
+Same fields as `POST`. Replaces the course's syllabus document and chunks (one transaction) and creates a new pending draft. Live topics change only on approval.
+
+**`GET /curriculum/draft?course_code=`** (faculty owner / admin)
+
+The pending draft: `{draft_id, course_code, doc_title, status, method, created_at, payload}`. `payload` holds `course`, `objectives`, `outcomes[{co_no, text, module_nos, topic_names, evidence}]`, `modules[{module_no, title, hours, assessable, source_text, topics[{topic_name, subtopics, prerequisites, source_quote, method}]}]`, books, experiments and `warnings`. 404 when there is none.
+
+**`PUT /curriculum/draft`** — body `{draft_id, payload}`: save faculty edits (validated) without going live.
+
+**`POST /curriculum/approve`** — body `{draft_id, payload?}`: validate (unique topic names, prerequisites must name extracted topics, CO links must point at existing modules/topics) and atomically replace the live modules, topics, prerequisites and outcomes.
+
+**`POST /curriculum/reject`** — body `{draft_id}`: delete the pending draft; the live curriculum is untouched.
 
 **`DELETE /materials/{course_code}`**
 
@@ -108,7 +122,7 @@ Delete an ingested material document and its text/image chunks. Query param: `fi
 
 **`DELETE /curriculum/{course_code}`**
 
-Delete an ingested curriculum document, its chunks, and extracted course topics/prerequisites. Query param: `filename`. Requires `faculty` or `admin` role.
+Delete an ingested curriculum document, its chunks, the live modules/topics/prerequisites/outcomes and any draft. Query param: `filename`. Requires `faculty` or `admin` role.
 
 ---
 
@@ -598,6 +612,10 @@ Get course statistics (document list, chunk counts). Query param: `course_code` 
 **`GET /curriculum`**
 
 List curriculum files for a course. Query param: `course`.
+
+**`GET /courses/{course_code}/curriculum`**
+
+The approved curriculum, readable by the course's faculty and enrolled students (never drafts): `{course_code, has_curriculum, modules[{module_no, title, hours, assessable, topics[...]}], outcomes[{co_no, text, module_nos, topic_names}]}`.
 
 **`GET /curriculum/topics`**
 
