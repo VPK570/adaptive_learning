@@ -202,3 +202,24 @@ class TestAuthAndEndpointHardening:
             )
         assert resp.status_code == 403
 
+
+
+def test_chat_feedback_does_not_touch_mastery(monkeypatch):
+    """#110: answer feedback is logged as an event and never written to knowledge_state."""
+    import server
+    monkeypatch.setattr("app.auth.settings.JWT_SECRET", "test-secret-for-unit-tests-only-32chars")
+    token = create_access_token({"sub": "stud@uni.edu", "role": "student"})
+    user = {"email": "stud@uni.edu", "role": "student", "is_active": True}
+    ks = MagicMock()
+    monkeypatch.setattr(server.app.state, "knowledge_state", ks, raising=False)
+    log = AsyncMock()
+    with patch("server.get_user_cached", new=AsyncMock(return_value=user)), \
+         patch("app.routers.query.ensure_course_access", new=AsyncMock()), \
+         patch("app.routers.query.log_event", new=log):
+        resp = TestClient(server.app).post(
+            "/chat/feedback", headers={"Authorization": f"Bearer {token}"},
+            json={"course_code": "CS101", "question": "what is x", "helpful": True},
+        )
+    assert resp.status_code == 200
+    assert log.await_args.args[2] == "answer_feedback"
+    assert not ks.method_calls
