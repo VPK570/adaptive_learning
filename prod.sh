@@ -3,8 +3,6 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FRONTEND_DIR="$PROJECT_DIR/new_frontend"
-CADDYFILE="/tmp/prod-Caddyfile"
-COMPOSE_OVERRIDE="/tmp/dc-prod.yml"
 CLOUDFLARED_LOG="/tmp/prod-cloudflared.log"
 FRONTEND_PID=""
 CADDY_PID=""
@@ -54,7 +52,7 @@ cleanup() {
     [ -n "$CADDY_PID" ]       && kill "$CADDY_PID" 2>/dev/null       && info "Caddy stopped"
     [ -n "$FRONTEND_PID" ]    && kill "$FRONTEND_PID" 2>/dev/null   && info "Frontend stopped"
     wait 2>/dev/null
-    rm -f "$CADDYFILE" "$COMPOSE_OVERRIDE" "$CLOUDFLARED_LOG"
+    rm -f "$CLOUDFLARED_LOG"
     info "Stopped. Docker services still running."
 }
 trap cleanup EXIT INT TERM
@@ -78,38 +76,25 @@ if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
 fi
 
 # ──────────────────────────────────────────────
-# 3. Caddyfile
+# 3. Reverse proxy config
 # ──────────────────────────────────────────────
-info "Creating reverse proxy config..."
-cat > "$CADDYFILE" << 'CADDY'
-:8080 {
-    @backend {
-        path /auth/* /health /query* /courses/* /curriculum* /chat-history* /ingest* /materials/* /flashcards* /quiz* /generate-paper* /chat-images* /analytics* /students* /pdfs/* /questions* /users/* /admin/* /api/* /tasks/* /scheduler/* /stats /chunks /docs* /openapi.json /redoc*
-    }
-    handle @backend {
-        reverse_proxy localhost:8001
-    }
-    handle {
-        reverse_proxy localhost:3000
-    }
-}
-CADDY
+# Reuse the repo Caddyfile (one route map, shared with next.config.mjs via
+# new_frontend/backend-routes.json) with local upstreams instead of a copy.
+export SITE_ADDRESS=":8080"
+export BACKEND_UPSTREAM="localhost:8001"
+export FRONTEND_UPSTREAM="localhost:3000"
 
 # ──────────────────────────────────────────────
-# 4. Docker-compose override for CORS
+# 4. CORS
 # ──────────────────────────────────────────────
-cat > "$COMPOSE_OVERRIDE" << 'YAML'
-services:
-  backend:
-    environment:
-      - CORS_ORIGINS=*
-YAML
+# Caddy serves the frontend and the API from one origin, so the backend needs no
+# CORS wildcard. Set CORS_ORIGINS in backend/.env if another origin must call it.
 
 # ──────────────────────────────────────────────
 # 5. Start backend stack
 # ──────────────────────────────────────────────
 info "Starting backend services (SurrealDB, Redis, Backend, Worker)..."
-docker compose -f "$PROJECT_DIR/docker-compose.yml" -f "$COMPOSE_OVERRIDE" up -d surrealdb redis backend worker
+docker compose -f "$PROJECT_DIR/docker-compose.yml" up -d surrealdb redis backend worker
 
 # ──────────────────────────────────────────────
 # 6. Free port 3000
@@ -142,7 +127,7 @@ fi
 # 9. Start Caddy
 # ──────────────────────────────────────────────
 info "Starting Caddy reverse proxy..."
-caddy run --config "$CADDYFILE" --adapter caddyfile &
+caddy run --config "$PROJECT_DIR/Caddyfile" --adapter caddyfile &
 CADDY_PID=$!
 
 if wait_for_port 8080 "Caddy" 10; then
