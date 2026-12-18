@@ -27,12 +27,17 @@ UPLOAD_DIR = Path(settings.UPLOAD_DIR) / "chat"
 
 @router.get("/health")
 async def health():
+    """Dependency report, always HTTP 200. Use /readyz for routing decisions.
+
+    Provider status comes from a TTL cache (PROVIDER_HEALTH_TTL), so this public
+    endpoint cannot drive a provider call per request.
+    """
     from app.config import settings
     from app.db import SurrealDBManager
-    from app.provider_router import router as llm_router
+    from app.readiness import provider_health
 
-    surreal_ok = await SurrealDBManager.health_check()
-    providers = await llm_router.health_status()
+    surreal_ok = await SurrealDBManager.health_check(timeout=settings.READINESS_TIMEOUT)
+    providers = await provider_health.get()
 
     deps_ok = [surreal_ok, providers["llm"], providers["embeddings"]]
     status = "ok" if all(deps_ok) else "degraded"
