@@ -7,7 +7,7 @@ import { quizApi } from '@/lib/api/quiz';
 import { coursesApi } from '@/lib/api/courses';
 import { analyticsApi } from '@/lib/api/analytics';
 import { Library, CheckCircle, SlidersHorizontal, BarChart3, Timer, Check, Lightbulb, ArrowRight, Trophy, X } from 'lucide-react';
-import type { QuizQuestion, SavedQuiz, Course, StructuredTopic } from '@/lib/api/types';
+import type { QuizQuestion, QuizSession, SavedQuiz } from '@/lib/api/types';
 import { useToast } from '@/app/components/ToastContext';
 import styles from './Quiz.module.css';
 
@@ -23,6 +23,9 @@ const BLOOM_LEVELS = [
 const BLOOM_MAP: Record<string, number> = {
   Remember: 1, Understand: 2, Apply: 3, Analyze: 4, Evaluate: 5, Create: 6,
 };
+
+// Wall-clock time for answer latency; kept outside the component so render stays pure.
+const nowMs = () => Date.now();
 
 export default function QuizPage() {
   const { showToast } = useToast();
@@ -40,6 +43,10 @@ export default function QuizPage() {
   const [error, setError] = useState('');
   const [timer, setTimer] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [quizId, setQuizId] = useState<string | null>(null);
+  const [answerPending, setAnswerPending] = useState(false);
+  const questionStartRef = useRef(0);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
   const { data: courses = [] } = useQuery({
@@ -98,16 +105,25 @@ export default function QuizPage() {
     };
   }, [questions.length, showResults]);
 
+  const startSession = (session: QuizSession) => {
+    setQuizId(session.quiz_id);
+    setQuestions(session.questions);
+    setCurrentIndex(0);
+    setSelectedOption(null);
+    setAnswered(false);
+    setAnswerPending(false);
+    setShowResults(false);
+    setSaved(false);
+    setTimer(0);
+    questionStartRef.current = nowMs();
+  };
+
   const handleGenerate = async () => {
     setLoading(true);
     setError('');
     try {
-      const data = await quizApi.generate({ course_code: courseCode, topic, count, bloom_levels: bloomLevels.length ? bloomLevels : undefined });      setQuestions(data);
-      setCurrentIndex(0);
-      setSelectedOption(null);
-      setAnswered(false);
-      setShowResults(false);
-      setTimer(0);
+      const session = await quizApi.generate({ course_code: courseCode, topic, count, bloom_levels: bloomLevels.length ? bloomLevels : undefined });
+      startSession(session);
     } catch (e: any) {
       setError(e?.response?.data?.detail || 'Failed to generate quiz');
     } finally {
@@ -115,33 +131,43 @@ export default function QuizPage() {
     }
   };
 
-  const handleSelectOption = (index: number) => {
-    if (answered) return;
+  // The server grades each answer and sends back the answer key for that question.
+  const handleSelectOption = async (index: number) => {
+    if (answered || answerPending || !quizId) return;
+    const questionIndex = currentIndex;
     setSelectedOption(index);
-    setAnswered(true);
-    const updated = [...questions];
-    updated[currentIndex] = { ...updated[currentIndex], user_answer_index: index, is_correct: index === updated[currentIndex].correct_index };
-    setQuestions(updated);
-  };
-
-  const handleNext = () => {
-    if (currentIndex < questions.length - 1) {
-      setCurrentIndex((i) => i + 1);
+    setAnswerPending(true);
+    try {
+      const result = await quizApi.answer(quizId, {
+        question_index: questionIndex,
+        selected_index: index,
+        client_ts: new Date().toISOString(),
+        client_latency_ms: Math.max(0, nowMs() - questionStartRef.current),
+      });
+      setQuestions(prev => prev.map((item, i) => i === questionIndex ? {
+        ...item,
+        user_answer_index: result.selected_index,
+        is_correct: result.is_correct,
+        correct_index: result.correct_index,
+        explanation: result.explanation,
+      } : item));
+      setSelectedOption(result.selected_index);
+      setAnswered(true);
+    } catch (e: any) {
       setSelectedOption(null);
-      setAnswered(false);
-    } else {
-      setShowResults(true);
-      if (timerRef.current) clearInterval(timerRef.current);
+      showToast(e?.response?.data?.detail || 'Could not submit your answer. Try again.', 'error');
+    } finally {
+      setAnswerPending(false);
     }
   };
 
-  const handleSave = async () => {
+  const finishQuiz = async () => {
+    if (!quizId || saved) return;
     setSaving(true);
     try {
-      const correctCount = questions.filter((q) => q.is_correct).length;
-      await quizApi.save({ course_code: courseCode, topic, questions, score: correctCount, total: questions.length, bloom_levels: bloomLevels });
+      await quizApi.save({ quiz_id: quizId });
+      setSaved(true);
       queryClient.invalidateQueries({ queryKey: ['quiz-saved', courseCode] });
-      showToast('Results saved!', 'success');
     } catch {
       showToast('Failed to save results', 'error');
     } finally {
@@ -149,16 +175,34 @@ export default function QuizPage() {
     }
   };
 
+  const handleNext = () => {
+    if (currentIndex < questions.length - 1) {
+      setCurrentIndex((i) => i + 1);
+      setSelectedOption(null);
+      setAnswered(false);
+      questionStartRef.current = nowMs();
+    } else {
+      setShowResults(true);
+      if (timerRef.current) clearInterval(timerRef.current);
+      void finishQuiz();
+    }
+  };
+
+  const retakeQuiz = async (id: string) => {
+    try {
+      startSession(await quizApi.retake(id));
+    } catch (e: any) {
+      showToast(e?.response?.data?.detail || 'Could not start a retake', 'error');
+    }
+  };
+
   const handlePracticeAgain = () => {
-    setCurrentIndex(0);
-    setSelectedOption(null);
-    setAnswered(false);
-    setShowResults(false);
-    setTimer(0);
+    if (quizId) void retakeQuiz(quizId);
   };
 
   const handleExitToBuilder = () => {
     setQuestions([]);
+    setQuizId(null);
     setShowResults(false);
     setCurrentIndex(0);
     setSelectedOption(null);
@@ -168,15 +212,9 @@ export default function QuizPage() {
 
   const handleRetake = (sq: SavedQuiz) => {
     if (!sq.questions?.length) return;
-    const reset = sq.questions.map(q => ({ ...q, user_answer_index: -1, is_correct: false }));
     setSelectedTopic(sq.topic);
     if (sq.bloom_levels?.length) setSelectedBloomLevels(sq.bloom_levels);
-    setQuestions(reset);
-    setCurrentIndex(0);
-    setSelectedOption(null);
-    setAnswered(false);
-    setShowResults(false);
-    setTimer(0);
+    void retakeQuiz(sq.id);
   };
 
   const toggleBloom = (level: number) => {
@@ -387,7 +425,7 @@ export default function QuizPage() {
                     const isSelected = selectedOption === idx;
                     const isCorrectOpt = answered && idx === q.correct_index;
                     return (
-                      <button key={idx} className={`${styles.optionBtn} ${isSelected ? styles.optionSelected : ''} ${isCorrectOpt ? styles.optionCorrect : ''}`} onClick={() => handleSelectOption(idx)}>
+                      <button key={idx} disabled={answerPending} className={`${styles.optionBtn} ${isSelected ? styles.optionSelected : ''} ${isCorrectOpt ? styles.optionCorrect : ''}`} onClick={() => handleSelectOption(idx)}>
                         <span>{opt}</span>
                         <div style={{
                           width: 20, height: 20, borderRadius: 'var(--radius-full)',
@@ -520,8 +558,8 @@ export default function QuizPage() {
                 Retake This Quiz
               </button>
               <button
-                onClick={handleSave}
-                disabled={saving}
+                onClick={finishQuiz}
+                disabled={saving || saved}
                 style={{
                   padding: 'var(--space-3) var(--space-8)',
                   borderRadius: 'var(--radius-md)',
@@ -529,13 +567,13 @@ export default function QuizPage() {
                   color: 'var(--color-on-primary)',
                   fontWeight: 600,
                   border: 'none',
-                  cursor: saving ? 'not-allowed' : 'pointer',
+                  cursor: saving || saved ? 'default' : 'pointer',
                   opacity: saving ? 0.7 : 1,
                   fontFamily: 'inherit',
                   fontSize: 14,
                 }}
               >
-                {saving ? 'Saving...' : 'Save Results'}
+                {saving ? 'Saving...' : saved ? 'Results Saved' : 'Retry Save'}
               </button>
             </div>
           </section>

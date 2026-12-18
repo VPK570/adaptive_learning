@@ -68,8 +68,9 @@ export interface CourseStats {
 export interface QuizQuestion {
   question: string;
   options: string[];
-  correct_index: number;
-  explanation: string;
+  // The answer key arrives only after the server grades an answer.
+  correct_index?: number;
+  explanation?: string;
   user_answer_index?: number;
   is_correct?: boolean;
   bloom_level?: number;
@@ -82,13 +83,40 @@ export interface QuizRequest {
   bloom_levels?: number[];
 }
 
-export interface SaveQuizRequest {
-  course_code: string;
+export interface QuizSession {
+  quiz_id: string;
+  status: string;
   topic: string;
   questions: QuizQuestion[];
+}
+
+export interface QuizAnswerRequest {
+  question_index: number;
+  selected_index: number;
+  client_ts?: string;
+  client_latency_ms?: number;
+}
+
+export interface QuizAnswerResult {
+  question_index: number;
+  selected_index: number;
+  is_correct: boolean;
+  correct_index: number;
+  explanation: string;
+  recorded: boolean;
+}
+
+export interface SaveQuizRequest {
+  quiz_id: string;
+}
+
+export interface SaveQuizResponse {
+  id: string;
+  status: string;
   score: number;
   total: number;
-  bloom_levels?: number[];
+  answered: number;
+  first_completion: boolean;
 }
 
 export interface SavedQuiz {
@@ -137,6 +165,23 @@ export interface RecordFlashcardRequest {
   known_count: number;
   total: number;
   results?: boolean[];
+  session_id?: string;
+}
+
+export interface FlashcardReviewRequest {
+  card_index: number;
+  rating: 'again' | 'good';
+  session_id?: string;
+  latency_ms?: number;
+  client_ts?: string;
+}
+
+export interface FlashcardReviewResponse {
+  card_index: number;
+  recorded: boolean;
+  attempt_no?: number;
+  rating: 'again' | 'good';
+  session_id: string;
 }
 
 export interface RecordFlashcardResponse {

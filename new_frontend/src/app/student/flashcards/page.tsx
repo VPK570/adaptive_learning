@@ -14,6 +14,11 @@ const BLOOM_MAP: Record<string, string> = {
 };
 import styles from './Flashcards.module.css';
 
+function newSessionId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return `fc-${crypto.randomUUID()}`;
+  return `fc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function FlashcardsPage() {
   const { showToast } = useToast();
   const queryClient = useQueryClient();
@@ -32,6 +37,9 @@ export default function FlashcardsPage() {
   const [error, setError] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const startTime = useRef(0);
+  // One id per study run, so the server can ignore a card logged twice in the same run.
+  const sessionIdRef = useRef('');
+  const cardShownAt = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const phaseRef = useRef(phase);
   const isFlippedRef = useRef(isFlipped);
@@ -74,6 +82,8 @@ export default function FlashcardsPage() {
   useEffect(() => {
     if (phase === 'studying') {
       startTime.current = Date.now();
+      cardShownAt.current = Date.now();
+      sessionIdRef.current = newSessionId();
       timerRef.current = setInterval(() => {
         setElapsed(Math.floor((Date.now() - startTime.current) / 1000));
       }, 1000);
@@ -88,6 +98,16 @@ export default function FlashcardsPage() {
   const handleKnown = (known: boolean) => {
     if (cardResults.length !== currentIdx) return;
     setCardResults(prev => [...prev, known]);
+    if (activeSetId) {
+      flashcardsApi.review(activeSetId, {
+        card_index: currentIdx,
+        rating: known ? 'good' : 'again',
+        session_id: sessionIdRef.current,
+        latency_ms: Math.max(0, Date.now() - cardShownAt.current),
+        client_ts: new Date().toISOString(),
+      }).catch(() => showToast('Could not record this card', 'error'));
+    }
+    cardShownAt.current = Date.now();
     if (currentIdx < cards.length - 1) {
       setCurrentIdx(i => i + 1);
       setIsFlipped(false);
@@ -194,7 +214,8 @@ export default function FlashcardsPage() {
     if (!activeSetId || !cards.length) return;
     setRecording(true);
     try {
-      await flashcardsApi.record(activeSetId, { known_count: knownCount, total: cards.length, results: cardResults });
+      // Cards were already logged one by one; this only updates the set's totals.
+      await flashcardsApi.record(activeSetId, { known_count: knownCount, total: cards.length, session_id: sessionIdRef.current });
       queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
       showToast('Progress recorded!', 'success');
     } catch {
