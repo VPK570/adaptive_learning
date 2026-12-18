@@ -202,3 +202,116 @@ class TestAuthAndEndpointHardening:
             )
         assert resp.status_code == 403
 
+
+
+class TestQueryWebSocketLifecycle:
+    """#118: cancelling/replacing a query must never kill the consumer loop."""
+
+    def _run(self, monkeypatch, script):
+        import asyncio as _asyncio
+
+        import server
+
+        class FakeEngine:
+            async def query_stream(self, query, **kwargs):
+                yield {"type": "content", "content": f"answer:{query}"}
+                if query.startswith("slow"):
+                    await _asyncio.sleep(0.5)
+                yield {"type": "content", "content": "."}
+
+        user = {"email": "stud@uni.edu", "role": "student", "is_active": True}
+        monkeypatch.setattr(server.app.state, "engine", FakeEngine(), raising=False)
+        persisted = []
+
+        async def fake_persist(data, *a, **k):
+            persisted.append(data["question"])
+            return f"msg-{len(persisted)}"
+
+        with patch("app.auth.decode_token", return_value={"sub": user["email"]}), \
+             patch("app.auth.get_user_by_email", new=AsyncMock(return_value=user)), \
+             patch("app.routers.query.ensure_course_access", new=AsyncMock()), \
+             patch("app.chat_history.get_course_history", new=AsyncMock(return_value=[])), \
+             patch("app.routers.query._persist_turn", new=fake_persist):
+            client = TestClient(server.app)
+            with client.websocket_connect("/query/ws") as ws:
+                ws.send_json({"type": "auth", "token": "t"})
+                assert ws.receive_json()["type"] == "auth_ok"
+                script(ws)
+        return persisted
+
+    @staticmethod
+    def _query(ws, q):
+        ws.send_json({"type": "query", "data": {"question": q, "course_code": "CS101", "session_id": "s1"}})
+
+    @staticmethod
+    def _until_done(ws):
+        seen = []
+        while True:
+            msg = ws.receive_json()
+            seen.append(msg)
+            if msg["type"] in ("done", "error"):
+                return seen
+
+    def test_query_after_idle_replace_is_processed(self, monkeypatch):
+        def script(ws):
+            self._query(ws, "first")
+            assert self._until_done(ws)[-1]["type"] == "done"
+            ws.send_json({"type": "cancel"})  # cancel while idle
+            self._query(ws, "second")  # previously cancelled the idle runner and was lost
+            msgs = self._until_done(ws)
+            assert msgs[-1]["type"] == "done"
+            assert any("answer:second" in m.get("content", "") for m in msgs)
+            ws.send_json({"type": "regenerate"})
+            assert self._until_done(ws)[-1]["type"] == "done"
+
+        assert self._run(monkeypatch, script) == ["first", "second", "second"]
+
+    def test_replacing_active_query_does_not_persist_stale_answer(self, monkeypatch):
+        def script(ws):
+            self._query(ws, "slow-one")
+            assert ws.receive_json()["content"] == "answer:slow-one"
+            self._query(ws, "fast")
+            msgs = self._until_done(ws)
+            assert msgs[-1]["type"] == "done"
+            assert not any("slow-one" in m.get("content", "") for m in msgs)
+
+        assert self._run(monkeypatch, script) == ["fast"]
+
+    def test_cancel_during_persist_does_not_leave_partial_turn(self, monkeypatch):
+        import asyncio as _asyncio
+        import threading
+
+        import server
+
+        class FakeEngine:
+            async def query_stream(self, query, **kwargs):
+                yield {"type": "content", "content": "answer"}
+
+        user = {"email": "stud@uni.edu", "role": "student", "is_active": True}
+        monkeypatch.setattr(server.app.state, "engine", FakeEngine(), raising=False)
+        started, finished = threading.Event(), threading.Event()
+        writes = []
+
+        async def slow_persist(data, *a, **k):
+            writes.append("query_log")
+            started.set()
+            await _asyncio.sleep(0.3)  # cancel lands here, between the turn's writes
+            writes.append("chat_messages")
+            finished.set()
+            return "msg-1"
+
+        with patch("app.auth.decode_token", return_value={"sub": user["email"]}), \
+             patch("app.auth.get_user_by_email", new=AsyncMock(return_value=user)), \
+             patch("app.routers.query.ensure_course_access", new=AsyncMock()), \
+             patch("app.chat_history.get_course_history", new=AsyncMock(return_value=[])), \
+             patch("app.routers.query._persist_turn", new=slow_persist):
+            client = TestClient(server.app)
+            with client.websocket_connect("/query/ws") as ws:
+                ws.send_json({"type": "auth", "token": "t"})
+                assert ws.receive_json()["type"] == "auth_ok"
+                self._query(ws, "q")
+                assert ws.receive_json()["content"] == "answer"
+                assert started.wait(2)
+                ws.send_json({"type": "cancel"})
+                assert finished.wait(2), "cancel aborted the turn mid-persist"
+        assert writes == ["query_log", "chat_messages"]
