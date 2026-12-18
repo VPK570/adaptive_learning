@@ -144,6 +144,8 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // History failure is non-fatal: the course still loads and the chat shows an inline retry.
+  const [historyError, setHistoryError] = useState(false);
   const [bloomLevel, setBloomLevel] = useState<number | null>(null);
   const [bloomOpen, setBloomOpen] = useState(false);
   const [imageIds, setImageIds] = useState<string[]>([]);
@@ -173,16 +175,22 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
           sessionId = (await chatApi.createSession(code)).session_id;
         }
         if (controller.signal.aborted) return;
-        const history = await chatApi.getHistory(code, sessionId);
+        let history: ChatMessage[] | null = null;
+        try {
+          history = await chatApi.getHistory(code, sessionId);
+        } catch {
+          history = null;
+        }
         if (controller.signal.aborted) return;
         setCourse(courseData);
         setStudentMap(map);
         setSessions(courseSessions);
         setActiveSessionId(sessionId);
-        setMessages(historyMessages(history));
+        setHistoryError(history === null);
+        setMessages(history ? historyMessages(history) : []);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setLoadError('Could not load this course or its chat history.');
+        if (!controller.signal.aborted) setLoadError('Could not load this course.');
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
@@ -208,12 +216,13 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     setLoading(true);
     try {
       setMessages(historyMessages(await chatApi.getHistory(code, sessionId)));
+      setHistoryError(false);
     } catch {
       setMessages([]);
-      showToast('Failed to load this conversation', 'error');
+      setHistoryError(true);
     }
     setLoading(false);
-  }, [code, streaming, showToast]);
+  }, [code, streaming]);
 
   const handleNewSession = useCallback(async () => {
     if (streaming) return;
@@ -221,6 +230,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
       const created = await chatApi.createSession(code);
       setActiveSessionId(created.session_id);
       setMessages([]);
+      setHistoryError(false);
     } catch {
       showToast('Failed to start a new chat', 'error');
     }
@@ -239,6 +249,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         const created = await chatApi.createSession(code);
         setActiveSessionId(created.session_id);
         setMessages([]);
+        setHistoryError(false);
       }
     } catch {
       showToast('Failed to delete conversation', 'error');
@@ -571,9 +582,19 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
                   <RefreshCw size={16} /> Retry
                 </button>
               </div>
-            ) : messages.length === 0 ? (
-              <p className={styles.msgText}>Ask a question about your course materials.</p>
             ) : (
+              <>
+                {historyError && activeSessionId && (
+                  <div role="alert" style={{ padding: 'var(--space-4) var(--space-6)', display: 'flex', gap: 'var(--space-3)', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <p className={styles.msgText}>Couldn&apos;t load this conversation&apos;s history.</p>
+                    <button className={styles.imageBtn} onClick={() => openSession(activeSessionId)}>
+                      <RefreshCw size={16} /> Retry
+                    </button>
+                  </div>
+                )}
+                {messages.length === 0 ? (
+                  !historyError && <p className={styles.msgText}>Ask a question about your course materials.</p>
+                ) : (
               messages.map((msg, idx) => (
                 <ChatMessage key={msg.id} msg={msg} feedbackLoading={feedbackLoading} onFeedback={handleFeedback}
                   onOpenSource={handleOpenSource} onCopy={handleCopy}
@@ -581,6 +602,8 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
                   onRegenerate={idx === messages.length - 1 && msg.role === 'assistant' && !streaming ? handleRegenerate : undefined}
                   onChip={idx === messages.length - 1 && msg.role === 'assistant' && !streaming ? handleChip : undefined} />
               ))
+                )}
+              </>
             )}
             <div ref={chatEndRef} />
           </div>
