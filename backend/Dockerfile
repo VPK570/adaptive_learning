@@ -40,6 +40,8 @@ USER appuser
 # Expose the port the app runs on
 EXPOSE 8001
 
+# Liveness only (process up). docker-compose overrides this with /readyz, which
+# also requires SurrealDB and Redis; see docs/HOSTING.md.
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=60s \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8001/healthz')"
 

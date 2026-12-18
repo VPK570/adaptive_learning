@@ -70,11 +70,15 @@ services:
       - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
       - STORAGE_DIR=/app/storage
       - UPLOAD_DIR=/app/uploads
+      - LOG_FORMAT=${LOG_FORMAT:-json}
     restart: unless-stopped
     mem_limit: 4g
     logging: *default-logging
+    # Readiness, not liveness: unhealthy while SurrealDB or Redis is unreachable,
+    # so the frontend only starts once the API can serve. The image's own
+    # HEALTHCHECK stays on the cheap /healthz.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/healthz')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/readyz', timeout=5)"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -106,11 +110,17 @@ services:
       - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
       - STORAGE_DIR=/app/storage
       - UPLOAD_DIR=/app/uploads
+      - LOG_FORMAT=${LOG_FORMAT:-json}
     restart: unless-stopped
     mem_limit: 4g
     logging: *default-logging
+    # Fails when this worker cannot answer a ping through the broker (stalled, or Redis down).
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-m", "app.healthcheck", "worker", "--timeout", "10"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 60s
     command: celery -A app.tasks worker --loglevel=info --concurrency=4
     depends_on:
       redis:
@@ -134,11 +144,17 @@ services:
       - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
       - STORAGE_DIR=/app/storage
       - UPLOAD_DIR=/app/uploads
+      - LOG_FORMAT=${LOG_FORMAT:-json}
     restart: unless-stopped
     mem_limit: 512m
     logging: *default-logging
+    # Beat writes a heartbeat file on every scheduler tick (at least every 30 s).
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-m", "app.healthcheck", "beat", "--max-age", "120"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     command: celery -A app.tasks beat --loglevel=info
     depends_on:
       redis:
@@ -185,7 +201,54 @@ services:
       - frontend
       - backend
 
+  # Monitoring (#123). Both bind to 127.0.0.1 only: reach them over an SSH tunnel,
+  # e.g. ssh -L 3002:localhost:3002 -L 9090:localhost:9090 <host>. No alerting.
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-30d}
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    mem_limit: 512m
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      - backend
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3002:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-changeme}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+      - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    mem_limit: 512m
+    logging: *default-logging
+    depends_on:
+      - prometheus
+
 volumes:
+  prometheus_data:
+  grafana_data:
   surreal_data:
   redis_data:
   caddy_data:

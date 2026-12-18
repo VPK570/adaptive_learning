@@ -9,7 +9,13 @@
 	}
 
 	@api {
-		path /auth/* /query* /chat* /courses* /curriculum* /flashcards* /quiz* /paper* /analytics* /students* /users* /scheduler* /tasks* /materials* /api/* /ingest /chunks /pdfs/* /health* /generate-paper /questions /stats
+		path /auth/* /query* /chat* /courses* /curriculum* /flashcards* /quiz* /paper* /analytics* /students* /users* /scheduler* /tasks* /materials* /api/* /ingest /chunks /pdfs/* /health* /readyz /generate-paper /questions /stats
+	}
+
+	# Prometheus scrapes the backend directly on the Docker network; never via the public site.
+	@metrics path /metrics /metrics/*
+	handle @metrics {
+		respond 404
 	}
 
 	handle @api {
