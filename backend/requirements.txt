@@ -16,6 +16,7 @@ pydantic[email]
 slowapi
 celery[redis]
 redis>=8.2.0
+prometheus_client==0.22.1
 pytesseract
 pdf2image
 # py-fsrs — spaced repetition scheduler (requires Python <3.14 for now)

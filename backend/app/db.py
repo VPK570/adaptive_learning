@@ -1,25 +1,171 @@
 """SurrealDB client — primary database for all persistence."""
 import asyncio
+import inspect
 import logging
-from typing import Optional
+import time
+from typing import Any, Awaitable, Callable, Optional
 
 from surrealdb import AsyncSurreal
+from surrealdb.errors import ConnectionUnavailableError
+from websockets.exceptions import WebSocketException
 
 from app.config import settings
+from app.observability import (
+    DB_CONNECTION_ERRORS,
+    DB_IN_FLIGHT,
+    DB_POOL_OPEN,
+    DB_POOL_SIZE,
+    DB_POOL_WAIT,
+    DB_QUERY_LATENCY,
+)
 
 logger = logging.getLogger(__name__)
 
 _CONNECT_MAX_RETRIES = 5
 _CONNECT_RETRY_DELAY = 2.0
 _CONNECT_TIMEOUT = 30.0
+_POOL_CONNECT_TIMEOUT = 10.0
+
+# Errors that mean the connection itself is unusable (as opposed to a query error).
+_BROKEN_CONNECTION_ERRORS = (ConnectionError, OSError, WebSocketException, ConnectionUnavailableError)
+
+
+class SurrealPool:
+    """A bounded set of SurrealDB connections behind the AsyncSurreal call surface.
+
+    Each call (``query``, ``create``, ...) borrows one connection for its duration, so
+    concurrent requests no longer serialize on a single websocket. At most ``size``
+    connections are open; extra callers wait on a semaphore. Connections are opened
+    lazily, and a connection whose socket died (or that raised a connection-level
+    error) is discarded, so the next call reconnects.
+
+    Not for multi-call transactions or live queries: consecutive calls may land on
+    different connections. Keep a transaction inside one ``query`` string.
+    """
+
+    def __init__(
+        self,
+        opener: Callable[[], Awaitable[Any]],
+        size: int,
+        acquire_timeout: float = 30.0,
+        first: Any = None,
+    ) -> None:
+        self._opener = opener
+        self.size = max(1, size)
+        self._acquire_timeout = acquire_timeout
+        self._sem = asyncio.Semaphore(self.size)
+        self._idle: list[Any] = [first] if first is not None else []
+        self._open = len(self._idle)
+        self._closed = False
+        DB_POOL_SIZE.set(self.size)
+        DB_POOL_OPEN.set(self._open)
+
+    @property
+    def open_connections(self) -> int:
+        return self._open
+
+    @staticmethod
+    def _is_alive(conn: Any) -> bool:
+        # The websocket client runs a receive task that ends when the socket closes.
+        task = getattr(conn, "recv_task", None)
+        return task is None or not task.done()
+
+    async def _checkout(self) -> Any:
+        if self._closed:
+            raise ConnectionError("SurrealDB pool is closed")
+        start = time.perf_counter()
+        try:
+            await asyncio.wait_for(self._sem.acquire(), timeout=self._acquire_timeout)
+        except asyncio.TimeoutError:
+            raise TimeoutError(
+                f"Timed out after {self._acquire_timeout}s waiting for a SurrealDB connection"
+            ) from None
+        DB_POOL_WAIT.observe(time.perf_counter() - start)
+        try:
+            while self._idle:
+                conn = self._idle.pop()
+                if self._is_alive(conn):
+                    return conn
+                DB_CONNECTION_ERRORS.inc()
+                await self._discard(conn)
+            conn = await self._opener()
+            self._open += 1
+            DB_POOL_OPEN.set(self._open)
+            return conn
+        except BaseException:
+            self._sem.release()
+            raise
+
+    async def _checkin(self, conn: Any, broken: bool) -> None:
+        try:
+            if broken or self._closed or not self._is_alive(conn):
+                await self._discard(conn)
+            else:
+                self._idle.append(conn)
+        finally:
+            self._sem.release()
+
+    async def _discard(self, conn: Any) -> None:
+        self._open -= 1
+        DB_POOL_OPEN.set(self._open)
+        try:
+            await conn.close()
+        except Exception:
+            pass
+
+    async def call(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        DB_IN_FLIGHT.inc()
+        start = time.perf_counter()
+        try:
+            conn = await self._checkout()
+            broken = False
+            try:
+                result = getattr(conn, method)(*args, **kwargs)
+                if inspect.isawaitable(result):
+                    result = await result
+                return result
+            except _BROKEN_CONNECTION_ERRORS:
+                broken = True
+                DB_CONNECTION_ERRORS.inc()
+                raise
+            except asyncio.CancelledError:
+                # The SDK cancels in-flight futures when its socket dies. Unless this task
+                # itself is being cancelled, report that as a lost connection.
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    raise
+                broken = True
+                DB_CONNECTION_ERRORS.inc()
+                raise ConnectionError("SurrealDB connection lost") from None
+            finally:
+                await self._checkin(conn, broken)
+        finally:
+            DB_IN_FLIGHT.dec()
+            DB_QUERY_LATENCY.observe(time.perf_counter() - start)
+
+    def __getattr__(self, name: str) -> Callable[..., Awaitable[Any]]:
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        async def _proxy(*args: Any, **kwargs: Any) -> Any:
+            return await self.call(name, *args, **kwargs)
+
+        return _proxy
+
+    async def close(self) -> None:
+        self._closed = True
+        while self._idle:
+            await self._discard(self._idle.pop())
 
 
 class SurrealDBManager:
-    _instance: Optional[AsyncSurreal] = None
+    _instance: Optional[SurrealPool] = None
     _lock = asyncio.Lock()
 
     @classmethod
-    async def get_db(cls) -> AsyncSurreal:
+    async def get_db(cls) -> SurrealPool:
+        if cls._instance is not None:
+            return cls._instance
         async with cls._lock:
             if cls._instance is not None:
                 return cls._instance
@@ -28,7 +174,12 @@ class SurrealDBManager:
             for attempt in range(1, _CONNECT_MAX_RETRIES + 1):
                 try:
                     instance = await cls._connect_once()
-                    cls._instance = instance
+                    cls._instance = SurrealPool(
+                        cls._open_connection,
+                        settings.SURREAL_POOL_SIZE,
+                        settings.SURREAL_POOL_ACQUIRE_TIMEOUT,
+                        first=instance,
+                    )
                     logger.info("Connected to SurrealDB (attempt %d)", attempt)
                     return cls._instance
                 except Exception as e:
@@ -65,10 +216,39 @@ class SurrealDBManager:
         return await asyncio.wait_for(_do_connect(), timeout=_CONNECT_TIMEOUT)
 
     @classmethod
-    async def health_check(cls) -> bool:
+    async def _open_connection(cls) -> AsyncSurreal:
+        """Open an extra pooled connection. The schema was applied by the first one."""
+        instance = AsyncSurreal(settings.SURREAL_URL)
+
+        async def _do_connect() -> AsyncSurreal:
+            await instance.connect()
+            await instance.signin({
+                "user": settings.SURREAL_USER,
+                "pass": settings.SURREAL_PASS,
+            })
+            await instance.use(settings.SURREAL_NS, settings.SURREAL_DB)
+            return instance
+
         try:
+            return await asyncio.wait_for(_do_connect(), timeout=_POOL_CONNECT_TIMEOUT)
+        except BaseException:
+            try:
+                await instance.close()
+            except Exception:
+                pass
+            raise
+
+    @classmethod
+    async def health_check(cls, timeout: Optional[float] = None) -> bool:
+        async def _ping() -> None:
             db = await cls.get_db()
-            await db.query("INFO FOR DB")
+            await db.query("RETURN 1")
+
+        try:
+            if timeout is None:
+                await _ping()
+            else:
+                await asyncio.wait_for(_ping(), timeout=timeout)
             return True
         except Exception as e:
             logger.error("SurrealDB health check failed: %s", e)
