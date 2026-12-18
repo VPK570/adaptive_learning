@@ -78,6 +78,28 @@ def _persist_outcome(task_id: str, status: str, *, result=None, error: str | Non
         logger.exception("Could not persist outcome of task %s", task_id)
 
 
+def _progress_reporter(task):
+    """Build the progress callback passed into ingestion.
+
+    Each update becomes a Celery PROGRESS state ``{stage, done, total, percent,
+    message, ...}``. ``percent`` may be passed explicitly (weighted stages) or is
+    derived from done/total; it never goes backwards, so the UI bar is monotonic.
+    """
+    last = {"percent": 0}
+
+    def report(stage: str, done: int, total: int, *, message: str = "", percent: int | None = None, **extra) -> None:
+        if percent is None:
+            percent = int(done * 100 / total) if total else last["percent"]
+        percent = max(last["percent"], min(100, int(percent)))
+        last["percent"] = percent
+        task.update_state(state="PROGRESS", meta={
+            "stage": stage, "done": done, "total": total,
+            "percent": percent, "message": message, **extra,
+        })
+
+    return report
+
+
 @signals.task_revoked.connect
 def cleanup_revoked_upload(request=None, **kwargs):
     """A queued ingestion that was cancelled never runs, so drop its upload here."""
@@ -110,14 +132,10 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
     if created_permanent:
         shutil.copyfile(filepath, str(permanent_path))
 
-    def _progress(stage: str, done: int, total: int, **extra) -> None:
-        self.update_state(state="PROGRESS", meta={
-            "stage": stage, "done": done, "total": total,
-            "percent": int(done * 100 / total) if total else 0, **extra,
-        })
+    _progress = _progress_reporter(self)
 
     try:
-        _progress("extracting", 0, 1)
+        _progress("extracting", 0, 1, message="Extracting pages…", percent=0)
         rag = RAGPipeline()
         result = _worker_loop.run_until_complete(rag.ingest_pdf(
             course_code=course_code,
@@ -154,6 +172,7 @@ def ingest_curriculum_task(self, course_code: str, document_title: str, filepath
             document_title=document_title,
             filepath=filepath,
             topic=topic,
+            progress_cb=_progress_reporter(self),
         ))
     except Exception as exc:
         _persist_outcome(self.request.id, "FAILURE", error=str(exc))

@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from surrealdb.errors import InternalError
@@ -10,6 +11,9 @@ from app.validation import validate_course_code
 
 logger = logging.getLogger(__name__)
 
+# Pages embedded per call, so progress advances during long syllabi.
+EMBED_BATCH = 16
+
 class CurriculumManager:
     async def ingest_curriculum(
         self,
@@ -17,7 +21,19 @@ class CurriculumManager:
         document_title: str,
         filepath: str,
         topic: str = "",
+        progress_cb: Callable[..., None] | None = None,
     ) -> dict[str, Any]:
+        """Ingest a syllabus PDF.
+
+        ``progress_cb(stage, done, total, message=..., percent=...)`` reports stages
+        with these overall weights: extracting 0-10%, embedding 10-70%,
+        storing 70-75%, topics 75-95%, finalizing 95-100%.
+        """
+        def report(stage: str, done: int, total: int, message: str, lo: int, hi: int) -> None:
+            if progress_cb:
+                frac = done / total if total else 1.0
+                progress_cb(stage, done, total, message=message, percent=lo + int((hi - lo) * frac))
+
         course_code = validate_course_code(course_code)
         db = await get_db()
         content_hash = calculate_file_hash(filepath)
@@ -31,6 +47,7 @@ class CurriculumManager:
             return {"status": "already_ingested", "chunks_ingested": 0}
 
         from app.pdf_extractor import extract_all_pages
+        report("extracting", 0, 1, "Extracting syllabus pages…", 0, 10)
         pages_content = await extract_all_pages(filepath)
 
         chunks_to_insert = []
@@ -49,9 +66,17 @@ class CurriculumManager:
                 })
 
         if chunks_to_insert:
-            embeddings = await client.embed_text_batch(documents)
+            embeddings: list[list[float]] = []
+            n_docs = len(documents)
+            report("embedding", 0, n_docs, f"Embedding syllabus 0/{n_docs} pages…", 10, 70)
+            for start in range(0, n_docs, EMBED_BATCH):
+                embeddings.extend(await client.embed_text_batch(documents[start:start + EMBED_BATCH]))
+                done = min(start + EMBED_BATCH, n_docs)
+                report("embedding", done, n_docs, f"Embedding syllabus {done}/{n_docs} pages…", 10, 70)
             for i, chunk in enumerate(chunks_to_insert):
                 chunk["embedding"] = embeddings[i]
+
+            report("storing", 0, 1, "Saving syllabus…", 70, 75)
 
             try:
                 await db.query("INSERT INTO curriculum_chunk $chunks", {"chunks": chunks_to_insert})
@@ -84,6 +109,7 @@ class CurriculumManager:
             )
 
             # Extract structured topics from syllabus text
+            report("topics", 0, 1, "Extracting topics from the syllabus…", 75, 95)
             try:
                 from app.topics import embed_course_topics, extract_topics_from_syllabus, store_course_topics
                 full_syllabus = "\n\n".join(documents)
@@ -105,6 +131,7 @@ class CurriculumManager:
             except Exception as e:
                 logger.warning("Topic extraction failed (non-fatal): %s", e)
 
+        report("finalizing", 1, 1, "Finalizing…", 95, 100)
         return {"status": "success", "chunks_ingested": len(chunks_to_insert)}
 
     async def list_curriculum(self, course_code: str) -> list[str]:
