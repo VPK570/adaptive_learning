@@ -12,7 +12,7 @@ const BLOOM_LABELS = ['Remember', 'Understand', 'Apply', 'Analyze', 'Evaluate', 
 import AppShell from '@/app/components/AppShell';
 import ProgressBar from '@/app/components/ProgressBar';
 import { coursesApi } from '@/lib/api/courses';
-import { chatApi } from '@/lib/api/chat';
+import { chatApi, ChatSocketError } from '@/lib/api/chat';
 import type { Course, ChatMessage, ChatSession, StudentCourseMap } from '@/lib/api/types';
 import { useQuery } from '@tanstack/react-query';
 import { useToast } from '@/app/components/ToastContext';
@@ -324,12 +324,20 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
           setMessages(prev => prev.filter(m => m.id !== assistantId || m.text));
           setStreaming(false);
         },
-        onError: () => {
+        onError: (err) => {
+          const limitErr = err instanceof ChatSocketError ? err : null;
+          // "busy" means an answer is still streaming on this socket: leave it alone.
+          if (limitErr?.code === 'busy') {
+            showToast(err.message, 'error');
+            return;
+          }
+          setMessages(prev => prev.filter(m => m.id !== assistantId || m.text));
           setStreaming(false);
+          showToast(err.message || 'Something went wrong. Please try again.', 'error');
         },
       },
     );
-  }, [inputValue, streaming, course, code, activeSessionId, imageIds, bloomLevel, selectedDocs, selectedTopics, refreshSessions]);
+  }, [inputValue, streaming, course, code, activeSessionId, imageIds, bloomLevel, selectedDocs, selectedTopics, refreshSessions, showToast]);
 
   const handleOpenSource = useCallback((path: string, page?: number) => {
     openAuthenticatedFile(path, page).catch(() => showToast('Failed to open PDF', 'error'));

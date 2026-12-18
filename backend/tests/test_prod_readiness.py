@@ -171,14 +171,44 @@ class TestAuthAndEndpointHardening:
         assert client.delete("/tasks/some-id").status_code == 401
         assert client.get("/pdfs/CS101/file.pdf").status_code == 401
 
-    def test_ws_requires_auth_first_frame(self):
+    def test_ws_rejects_before_accept_without_token(self):
         import server
         client = TestClient(server.app)
-        with client.websocket_connect("/query/ws") as ws:
-            ws.send_json({"type": "query", "data": {}})
-            with pytest.raises(WebSocketDisconnect) as exc:
-                ws.receive_json()
-        assert exc.value.code == 4001
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect("/query/ws"):
+                pass
+        assert exc.value.code == 1008
+
+    def test_ws_rejects_before_accept_with_bad_token(self):
+        import server
+        client = TestClient(server.app)
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect("/query/ws", subprotocols=["bearer", "not-a-jwt"]):
+                pass
+        assert exc.value.code == 1008
+
+    def test_ws_rejects_before_accept_for_inactive_user(self, monkeypatch):
+        import server
+        monkeypatch.setattr("app.auth.settings.JWT_SECRET", "test-secret-for-unit-tests-only-32chars")
+        token = create_access_token({"sub": "stud@uni.edu", "role": "student"})
+        user = {"email": "stud@uni.edu", "role": "student", "is_active": False}
+        client = TestClient(server.app)
+        with patch("app.auth.get_user_by_email", new=AsyncMock(return_value=user)), \
+             pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect("/query/ws", subprotocols=["bearer", token]):
+                pass
+        assert exc.value.code == 1008
+
+    def test_ws_accepts_valid_bearer_subprotocol(self, monkeypatch):
+        import server
+        monkeypatch.setattr("app.auth.settings.JWT_SECRET", "test-secret-for-unit-tests-only-32chars")
+        token = create_access_token({"sub": "stud@uni.edu", "role": "student"})
+        user = {"email": "stud@uni.edu", "role": "student", "is_active": True}
+        client = TestClient(server.app)
+        with patch("app.auth.get_user_by_email", new=AsyncMock(return_value=user)):
+            with client.websocket_connect("/query/ws", subprotocols=["bearer", token]) as ws:
+                assert ws.accepted_subprotocol == "bearer"  # never echo the token back
+                assert ws.receive_json()["type"] == "auth_ok"
 
     def test_middleware_rejects_unknown_user(self):
         import server
@@ -205,9 +235,16 @@ class TestAuthAndEndpointHardening:
 
 
 class TestQueryWebSocketLifecycle:
-    """#118: cancelling/replacing a query must never kill the consumer loop."""
+    """#118: cancelling/replacing a query must never kill the consumer loop; per-user limits."""
 
-    def _run(self, monkeypatch, script):
+    @pytest.fixture(autouse=True)
+    def _fresh_limiter(self):
+        from app import ws_limits
+        ws_limits.reset()
+        yield
+        ws_limits.reset()
+
+    def _run(self, monkeypatch, script, two_sockets=False):
         import asyncio as _asyncio
 
         import server
@@ -233,11 +270,17 @@ class TestQueryWebSocketLifecycle:
              patch("app.chat_history.get_course_history", new=AsyncMock(return_value=[])), \
              patch("app.routers.query._persist_turn", new=fake_persist):
             client = TestClient(server.app)
-            with client.websocket_connect("/query/ws") as ws:
-                ws.send_json({"type": "auth", "token": "t"})
+            if two_sockets:
+                script(client)
+                return persisted
+            with client.websocket_connect("/query/ws", subprotocols=["bearer", "t"]) as ws:
                 assert ws.receive_json()["type"] == "auth_ok"
                 script(ws)
         return persisted
+
+    @staticmethod
+    def _auth(ws):
+        assert ws.receive_json()["type"] == "auth_ok"
 
     @staticmethod
     def _query(ws, q):
@@ -266,16 +309,90 @@ class TestQueryWebSocketLifecycle:
 
         assert self._run(monkeypatch, script) == ["first", "second", "second"]
 
-    def test_replacing_active_query_does_not_persist_stale_answer(self, monkeypatch):
+    def test_cancel_then_query_does_not_persist_stale_answer(self, monkeypatch):
         def script(ws):
             self._query(ws, "slow-one")
             assert ws.receive_json()["content"] == "answer:slow-one"
+            ws.send_json({"type": "cancel"})  # frees the running slot at once
             self._query(ws, "fast")
             msgs = self._until_done(ws)
             assert msgs[-1]["type"] == "done"
             assert not any("slow-one" in m.get("content", "") for m in msgs)
 
         assert self._run(monkeypatch, script) == ["fast"]
+
+    def test_query_while_running_is_busy_and_socket_stays_open(self, monkeypatch):
+        def script(ws):
+            self._query(ws, "slow-one")
+            assert ws.receive_json()["content"] == "answer:slow-one"
+            self._query(ws, "second")
+            busy = ws.receive_json()
+            assert busy["type"] == "error" and busy["code"] == "busy"
+            ws.send_json({"type": "regenerate"})  # regenerate counts as a query too
+            assert ws.receive_json()["code"] == "busy"
+            assert self._until_done(ws)[-1]["type"] == "done"  # the running answer is untouched
+            self._query(ws, "third")  # slot released on finish
+            assert self._until_done(ws)[-1]["type"] == "done"
+
+        assert self._run(monkeypatch, script) == ["slow-one", "third"]
+
+    def test_rate_limit_per_rolling_minute(self, monkeypatch):
+        from app import ws_limits
+        monkeypatch.setattr(ws_limits.settings, "WS_QUERIES_PER_MINUTE", 2)
+        ws_limits.reset()
+
+        def script(ws):
+            for q in ("a", "b"):
+                self._query(ws, q)
+                assert self._until_done(ws)[-1]["type"] == "done"
+            self._query(ws, "c")
+            err = ws.receive_json()
+            assert err["type"] == "error" and err["code"] == "rate_limited"
+            assert 1 <= err["retry_after"] <= 60
+            ws.send_json({"type": "ping"})  # socket still open
+            assert ws.receive_json()["type"] == "pong"
+
+        assert self._run(monkeypatch, script) == ["a", "b"]
+
+    def test_new_connection_replaces_older_one(self, monkeypatch):
+        from app import ws_limits
+
+        def script(client):
+            with client.websocket_connect("/query/ws", subprotocols=["bearer", "t"]) as old:
+                self._auth(old)
+                self._query(old, "slow-old")
+                assert old.receive_json()["content"] == "answer:slow-old"
+                with client.websocket_connect("/query/ws", subprotocols=["bearer", "t"]) as new:
+                    self._auth(new)
+                    with pytest.raises(WebSocketDisconnect) as exc:
+                        while True:
+                            old.receive_json()
+                    assert exc.value.code == ws_limits.REPLACED_CLOSE_CODE
+                    assert exc.value.reason == ws_limits.REPLACED_CLOSE_REASON
+                    # The old socket's running query was released, so the new one is not "busy".
+                    self._query(new, "fresh")
+                    assert self._until_done(new)[-1]["type"] == "done"
+            assert ws_limits.limiter.connection_count("stud@uni.edu") == 0
+            assert ws_limits.limiter.running_count("stud@uni.edu") == 0
+
+        assert self._run(monkeypatch, script, two_sockets=True) == ["fresh"]
+
+    def test_disconnect_mid_query_releases_slots(self, monkeypatch):
+        from app import ws_limits
+
+        def script(client):
+            with client.websocket_connect("/query/ws", subprotocols=["bearer", "t"]) as ws:
+                self._auth(ws)
+                self._query(ws, "slow-gone")
+                assert ws.receive_json()["content"] == "answer:slow-gone"
+            with client.websocket_connect("/query/ws", subprotocols=["bearer", "t"]) as ws:
+                self._auth(ws)
+                self._query(ws, "after")
+                assert self._until_done(ws)[-1]["type"] == "done"
+            assert ws_limits.limiter.connection_count("stud@uni.edu") == 0
+            assert ws_limits.limiter.running_count("stud@uni.edu") == 0
+
+        assert self._run(monkeypatch, script, two_sockets=True) == ["after"]
 
     def test_cancel_during_persist_does_not_leave_partial_turn(self, monkeypatch):
         import asyncio as _asyncio
@@ -306,8 +423,7 @@ class TestQueryWebSocketLifecycle:
              patch("app.chat_history.get_course_history", new=AsyncMock(return_value=[])), \
              patch("app.routers.query._persist_turn", new=slow_persist):
             client = TestClient(server.app)
-            with client.websocket_connect("/query/ws") as ws:
-                ws.send_json({"type": "auth", "token": "t"})
+            with client.websocket_connect("/query/ws", subprotocols=["bearer", "t"]) as ws:
                 assert ws.receive_json()["type"] == "auth_ok"
                 self._query(ws, "q")
                 assert ws.receive_json()["content"] == "answer"
@@ -315,3 +431,48 @@ class TestQueryWebSocketLifecycle:
                 ws.send_json({"type": "cancel"})
                 assert finished.wait(2), "cancel aborted the turn mid-persist"
         assert writes == ["query_log", "chat_messages"]
+
+    def test_case_variant_email_shares_one_account_limit(self, monkeypatch):
+        """The per-account limits must key on the account, not on the email's spelling."""
+        import asyncio as _asyncio
+
+        import server
+        from app import ws_limits
+
+        class FakeEngine:
+            async def query_stream(self, query, **kwargs):
+                yield {"type": "content", "content": "answer"}
+                await _asyncio.sleep(0.5)  # TestClient runs each socket on its own loop; keep it awake
+                yield {"type": "content", "content": "."}
+
+        monkeypatch.setattr(server.app.state, "engine", FakeEngine(), raising=False)
+        variants = iter([{"email": "Stud@Uni.EDU", "role": "student", "is_active": True},
+                         {"email": "stud@uni.edu", "role": "student", "is_active": True}])
+
+        async def lookup(_email):
+            return next(variants)
+
+        with patch("app.auth.decode_token", return_value={"sub": "x"}), \
+             patch("app.auth.get_user_by_email", new=lookup), \
+             patch("app.routers.query.ensure_course_access", new=AsyncMock()), \
+             patch("app.chat_history.get_course_history", new=AsyncMock(return_value=[])), \
+             patch("app.routers.query._persist_turn", new=AsyncMock(return_value=None)):
+            client = TestClient(server.app)
+            with client.websocket_connect("/query/ws", subprotocols=["bearer", "t"]) as first:
+                self._auth(first)
+                self._query(first, "slow")
+                assert first.receive_json()["content"] == "answer"
+                assert ws_limits.limiter.connection_count("stud@uni.edu") == 1
+                with client.websocket_connect("/query/ws", subprotocols=["bearer", "t"]) as second:
+                    self._auth(second)
+                    with pytest.raises(WebSocketDisconnect) as exc:
+                        while True:
+                            first.receive_json()
+                    assert exc.value.code == ws_limits.REPLACED_CLOSE_CODE
+                    assert ws_limits.limiter.connection_count("stud@uni.edu") == 1
+
+
+def test_limit_key_prefers_user_id_and_normalises_email():
+    from app.routers.query import _limit_key
+    assert _limit_key({"id": "U-1", "email": "A@B.c"}) == "u-1"
+    assert _limit_key({"email": " Stud@Uni.EDU "}) == _limit_key({"email": "stud@uni.edu"}) == "stud@uni.edu"
