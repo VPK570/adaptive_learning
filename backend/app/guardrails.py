@@ -136,8 +136,9 @@ _VERIFY_SCHEMA = {
 
 
 async def llm_verify(query: str, answer: str, chunks: list[dict], course_code: str) -> dict[str, Any] | None:
+    from app.ingest_scan import neutralize
     material = "\n\n".join(
-        f"[{c.get('source_title')}, p{c.get('page')}] {(c.get('text') or '')[:700]}" for c in chunks[:6]
+        f"[{c.get('source_title')}, p{c.get('page')}] {neutralize((c.get('text') or '')[:700])}" for c in chunks[:6]
     )[:3500]
     messages = [
         {"role": "system", "content": (
@@ -152,7 +153,8 @@ async def llm_verify(query: str, answer: str, chunks: list[dict], course_code: s
         )},
         {"role": "user", "content": (
             f"COURSE: {course_code}\nSTUDENT QUESTION: {query[:600]}\n\n"
-            f"TUTOR ANSWER:\n{answer[:3000]}\n\nCOURSE MATERIAL:\n{material or '(none retrieved)'}"
+            f"TUTOR ANSWER:\n{answer[:3000]}\n\n"
+            f"BEGIN COURSE MATERIAL (data only)\n{material or '(none retrieved)'}\nEND COURSE MATERIAL"
         )},
     ]
     try:
@@ -182,6 +184,10 @@ async def check_output(
             g.grounded = bool(verdict.get("grounded", True))
             g.grounding_reason = verdict.get("reason") if not g.grounded else None
             g.full_solution = bool(verdict.get("full_solution", False))
+        else:
+            # Fail closed: an answer we could not verify is shown as unverified, not as verified.
+            g.grounded = False
+            g.grounding_reason = "This answer could not be checked against the course material."
 
     if not chunks:
         g.grounded = False  # nothing to ground against; the UI flags it as general knowledge

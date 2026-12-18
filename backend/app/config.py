@@ -96,6 +96,8 @@ class Settings:
     CURRICULUM_EF: int = int(os.getenv("CURRICULUM_EF", "40"))
     CURRICULUM_THRESHOLD: float = float(os.getenv("CURRICULUM_THRESHOLD", "0.6"))
     RAG_MIN_SIMILARITY: float = float(os.getenv("RAG_MIN_SIMILARITY", "0.4"))
+    # L3 gatekeeper LLM call (on by default). When off, the gray zone follows the same policy
+    # as a gatekeeper failure (SUBJECT_FALLBACK_FLOOR); L2, the planner gate and L5 still run.
     GATEKEEPER_ENABLED: bool = os.getenv("GATEKEEPER_ENABLED", "true").lower() == "true"
     BLOOM_VALIDATION_ENABLED: bool = os.getenv("BLOOM_VALIDATION_ENABLED", "false").lower() == "true"
     QUERY_ENHANCER_ENABLED: bool = os.getenv("QUERY_ENHANCER_ENABLED", "true").lower() == "true"
@@ -118,6 +120,21 @@ class Settings:
     # Concurrent generations allowed against the LLM backend from this process; extra
     # requests queue here instead of piling onto vLLM and blowing up everyone's latency.
     LLM_MAX_CONCURRENCY: int = int(os.getenv("LLM_MAX_CONCURRENCY", "24"))
+
+    # ── Scope guardrails (see app/subject_gate.py, app/gatekeeper.py, docs/ARCHITECTURE.md) ──
+    # L2 subject gate: cosine similarity of the question to the course subject profile / chunks.
+    # Calibrated on openai/text-embedding-3-small; re-run scripts/calibrate_subject_gate.py
+    # after switching the embedding model, since score distributions differ between models.
+    SUBJECT_PASS_THRESHOLD: float = float(os.getenv("SUBJECT_PASS_THRESHOLD", "0.50"))
+    SUBJECT_FAR_THRESHOLD: float = float(os.getenv("SUBJECT_FAR_THRESHOLD", "0.22"))
+    # Gray-zone questions when the gatekeeper is unavailable: answered (labeled as outside the
+    # course materials) only at or above this score, refused below it.
+    SUBJECT_FALLBACK_FLOOR: float = float(os.getenv("SUBJECT_FALLBACK_FLOOR", "0.27"))
+    # L5: a generated answer scoring below this against the subject is replaced by the refusal.
+    OUTPUT_SUBJECT_MIN: float = float(os.getenv("OUTPUT_SUBJECT_MIN", "0.20"))
+    # L3 gatekeeper: separate classify-only LLM call for the gray zone and for disagreements.
+    GATEKEEPER_TIMEOUT: float = float(os.getenv("GATEKEEPER_TIMEOUT", "6"))
+    GATEKEEPER_MAX_TOKENS: int = int(os.getenv("GATEKEEPER_MAX_TOKENS", "32"))
 
 
     def __init__(self):
