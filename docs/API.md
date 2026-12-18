@@ -118,9 +118,11 @@ Delete an ingested curriculum document, its chunks, and extracted course topics/
 
 WebSocket endpoint for real-time Socratic chat streaming. Authenticates via `token` query param or first auth message; streams `thinking`, `content`, `metadata`, and `done` (including `message_id`) frames.
 
+The `metadata` frame carries the query outcome: `verified`, `out_of_scope` (from the gatekeeper's verdict; `null` when the gatekeeper call failed), `refused`, `gatekeeper_failed` and `generation_error`. Each answered question is stored in `query_log` and as a `chat_question` learning event.
+
 **`POST /chat/feedback`**
 
-Record topic-level feedback (`course_code`, `topic_id`, `helpful`, optional `bloom_level`).
+Record topic-level feedback (`course_code`, `question`, `helpful`). Also writes a `chat_feedback` learning event.
 
 **`GET /pdfs/{course_code}/{filename}`**
 
@@ -130,9 +132,11 @@ Serve an uploaded course PDF file (requires auth).
 
 ### Quiz
 
+Quizzes are held and graded on the server. The client never sees the answer key until it has answered a question.
+
 **`POST /quiz`**
 
-Generate quiz questions for a topic. Accepts optional `bloom_levels` list (`1`–`6`).
+Generate a quiz for a topic and store it (`status: "in_progress"`). Accepts optional `bloom_levels` list (`1`–`6`).
 
 Request body:
 ```json
@@ -143,27 +147,55 @@ Request body:
 }
 ```
 
-Response: JSON array of question objects (each includes `bloom_level`):
+Response (no `correct_index` or `explanation`):
 ```json
-[
-  {
-    "question": "What is the output of an SR latch when S=1, R=0?",
-    "options": ["Q=1, Q'=0", "Q=0, Q'=1", "Q=1, Q'=1", "Q=0, Q'=0"],
-    "correct_index": 0,
-    "explanation": "When Set is active high...",
-    "user_answer_index": -1,
-    "is_correct": false
-  }
-]
+{
+  "quiz_id": "quiz:abc123",
+  "status": "in_progress",
+  "topic": "Flip-flops",
+  "questions": [
+    {
+      "question": "What is the output of an SR latch when S=1, R=0?",
+      "options": ["Q=1, Q'=0", "Q=0, Q'=1", "Q=1, Q'=1", "Q=0, Q'=0"],
+      "bloom_level": 3
+    }
+  ]
+}
+```
+
+**`POST /quiz/{quiz_id}/answer`**
+
+Submit one answer. The server checks it against the stored key, timestamps it, writes a `quiz_question_answered` learning event (plus `question_log` and knowledge-state updates), and returns the key for that question. Only the first answer to a question counts; re-sending returns the stored result with `recorded: false`. Returns `409` once the quiz is completed.
+
+```json
+{ "question_index": 0, "selected_index": 1, "client_ts": "2026-12-19T10:00:00Z", "client_latency_ms": 5400 }
+```
+
+Response:
+```json
+{ "question_index": 0, "selected_index": 1, "is_correct": false, "correct_index": 0, "explanation": "When Set is active high...", "recorded": true }
 ```
 
 **`POST /quiz/save`**
 
-Save a completed quiz and update the student's knowledge state per question/Bloom level.
+Finalize a quiz: the score comes from the stored answers (unanswered questions count as wrong), `status` becomes `"completed"`, and one `quiz_completed` event is written. Safe to call more than once.
+
+```json
+{ "quiz_id": "quiz:abc123" }
+```
+
+Response:
+```json
+{ "id": "quiz:abc123", "status": "saved", "score": 4, "total": 5, "answered": 5, "first_completion": true }
+```
+
+**`POST /quiz/{quiz_id}/retake`**
+
+Start a new in-progress quiz with the same questions (`retake_of` points to the original). Same response shape as `POST /quiz`.
 
 **`GET /quiz/saved`**
 
-List saved quizzes for a course. Query param: `course`. Requires auth.
+List completed quizzes for a course (in-progress ones are left out). Query param: `course`. Requires auth.
 
 Response: JSON array:
 ```json
@@ -225,14 +257,26 @@ List saved flashcard sets for a course. Query param: `course`.
 
 Delete a saved flashcard set owned by the current user.
 
+**`POST /flashcards/saved/{set_id}/review`**
+
+Log one card review as a `flashcard_reviewed` learning event and update the knowledge state at the card's Bloom level. A second review of the same card with the same `session_id` is ignored (`recorded: false`).
+```json
+{ "card_index": 2, "rating": "good", "session_id": "fc-3f2a...", "latency_ms": 2100, "client_ts": "2026-12-19T10:00:00Z" }
+```
+
+Response:
+```json
+{ "card_index": 2, "recorded": true, "attempt_no": 1, "rating": "good", "session_id": "fc-3f2a..." }
+```
+
 **`POST /flashcards/saved/{set_id}/record`**
 
-Record a flashcard study session. `results` is optional; when provided, each card outcome updates the student's knowledge state at that card's Bloom level.
+Update the set's study totals (`times_studied`, `best_recall`, `last_recall`). Per-card data should go through `/review`. The older `results` array is still accepted and is logged as one review per card.
 ```json
 {
   "known_count": 4,
   "total": 5,
-  "results": [true, true, false, true, true]
+  "session_id": "fc-3f2a..."
 }
 ```
 
@@ -417,7 +461,7 @@ Returns `{"status": "success"}`. History entries include `id`, `helpful` (null/t
 
 **`POST /chat/message/{message_id}/feedback`**
 
-Record thumbs up/down for an assistant message. Body: `{"helpful": true}`. Only the owning user can rate their messages.
+Record thumbs up/down for an assistant message. Body: `{"helpful": true}`. Only the owning user can rate their messages. Writes a `chat_feedback` learning event; feedback does not change mastery or earn XP.
 
 Returns `{"status": "success", "helpful": true}`.
 

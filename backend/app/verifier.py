@@ -50,6 +50,7 @@ COURSE MATERIALS:
             response = await client.chat_with_schema(
                 messages=messages,
                 model=self.model,
+                purpose="verifier",
                 response_schema={
                     "type": "object",
                     "properties": {

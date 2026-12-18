@@ -12,6 +12,8 @@ from app.chat_history import (
     set_message_feedback,
 )
 from app.courses import ensure_course_access
+from app.db import get_db
+from app.learning_data import record_event
 from app.validation import MAX_QUESTION_LENGTH, sanitize_id, sanitize_text, validate_course_code
 
 router = APIRouter()
@@ -114,4 +116,17 @@ async def message_feedback(
         raise HTTPException(401, "Not authenticated")
     if not await set_message_feedback(message_id, user_email, body.helpful):
         raise HTTPException(404, "Message not found")
+    raw_id = message_id.split(":", 1)[1] if ":" in message_id else message_id
+    db = await get_db()
+    rows = await db.query(
+        "SELECT course_code, session_id, topic FROM type::record('chat_message', $id)", {"id": raw_id}
+    ) or []
+    if rows:
+        msg = rows[0]
+        # Feedback is recorded as data only: it earns no XP and doesn't touch mastery.
+        await record_event(
+            user_email, msg.get("course_code", ""), "chat_feedback",
+            session_id=msg.get("session_id"), topic_id=msg.get("topic"), source="chat",
+            metadata={"helpful": body.helpful, "message_id": f"chat_message:{raw_id}"},
+        )
     return {"status": "success", "helpful": body.helpful}

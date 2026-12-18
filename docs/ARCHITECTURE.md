@@ -94,9 +94,17 @@ The platform is a multimodal RAG (Retrieval-Augmented Generation) adaptive learn
 ### SurrealDB (Primary Database)
 - **Type**: Document database with HNSW vector index support
 - **Mode**: Persistent SurrealKV mode in Docker (`surrealkv:///data/surrealdb.db`)
-- **Tables**: `course`, `document`, `text_chunk`, `image_chunk`, `curriculum_chunk`, `course_topic`, `topic_prerequisite`, `user`, `chat_message`, `query_log`, `question_log`, `quiz`, `flashcard_set`, `knowledge_state`
+- **Tables**: `course`, `document`, `text_chunk`, `image_chunk`, `curriculum_chunk`, `course_topic`, `topic_prerequisite`, `user`, `chat_message`, `query_log`, `question_log`, `quiz`, `flashcard_set`, `knowledge_state`, `learning_event`, `llm_call`
 - **Schema**: Recreated on startup via `_init_schema()` — no migration system
 - **Access**: Direct SurrealQL queries (no ORM/abstraction layer)
+
+### Learning and LLM-call data (`app/learning_data.py`)
+Two append-only tables, written by the server with server timestamps. A failed write is logged and never fails the request.
+- **`learning_event`**: one row per student action: `quiz_question_answered`, `quiz_completed`, `flashcard_reviewed`, `chat_question`, `chat_feedback` (and `reward_awarded` later). Holds the item's stable `item_id` (a hash of its text), `attempt_no` / `retry_of` across attempts, correctness, the answer given and expected, latency, and a free-form `metadata` object.
+- **`llm_call`**: one row per LLM request, written by `ProviderRouter.chat/stream/chat_with_schema`. Holds `purpose` (tutor, strategy, gatekeeper, verifier, enhancer, quiz, flashcards, bloom, topics, paper), provider and model, the full prompt (images replaced by a placeholder), the response, latency, and token counts. `cost_usd` is set only when the provider reports it. The user and course come from `bind_llm_context()`, which routers call. The tutor call also stores retrieval scores, citations, verification and the gatekeeper's `out_of_scope` verdict. `prompt_id` / `prompt_version` hold the purpose and `"unversioned"` until a prompt registry exists (#100).
+- **Quizzes** are stored when they are generated. Each answer is graded server-side through `POST /quiz/{id}/answer`, so mastery never trusts client-reported correctness.
+- `question_log` and `query_log` are still written in parallel so existing readers keep working. `query_log.out_of_scope` now comes from the gatekeeper verdict, not from refusal phrases in the answer.
+- Data is kept indefinitely. `llm_call` and `learning_event` link behavior to `user_id`, so they are the tables to target if retention or export rules apply later.
 
 ### Vector Search
 - Hybrid BM25 + vector similarity search with RRF fusion (all in SurrealDB)

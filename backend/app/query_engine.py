@@ -2,6 +2,7 @@
 
 Handles both text and image chunks in the context window.
 """
+import asyncio
 import logging
 from collections import Counter
 from typing import Any, AsyncGenerator, Dict
@@ -13,6 +14,7 @@ from app.config import settings
 from app.courses import build_course_context
 from app.gatekeeper import gatekeeper
 from app.knowledge_state import BLOOM_LABELS, BLOOM_PROMPTS
+from app.learning_data import record_llm_call, retrieval_summary
 from app.provider_router import router as client
 from app.query_enhancer import enhanced_queries
 from app.rag import RAGPipeline
@@ -291,7 +293,9 @@ class QueryEngine:
             {"role": "user", "content": "Briefly outline your strategy for answering this student's question based on the provided materials. Keep it to 2-3 sentences."}
         ]
         try:
-            strategy_text = await client.chat(strategy_prompt, temperature=0.2, max_tokens=150, images=images)
+            strategy_text = await client.chat(
+                strategy_prompt, temperature=0.2, max_tokens=150, images=images, purpose="strategy"
+            )
             logger.info("STRATEGY: len=%d text=%s", len(strategy_text or ""), (strategy_text or "")[:200])
             if strategy_text:
                 yield {"type": "thinking", "content": strategy_text + "\n\n"}
@@ -300,16 +304,37 @@ class QueryEngine:
 
         full_response = ""
         llm_chunks = 0
+        generation_error = False
+        # Stats for the tutor call come back in tutor_log; the row is written below,
+        # once verification and citations are known.
+        tutor_log: dict[str, Any] = {"defer": True}
+        # Authoritative outcome (#98): the gatekeeper's verdict, not phrases in the answer.
+        # None = the gatekeeper call failed, so relevance is unknown. Refusal policy lives in #103;
+        # today nothing is refused.
+        out_of_scope = None if is_relevant is None else not is_relevant
+        refused = False
+        tutor_stream = client.stream(messages, temperature=0.3, images=images, purpose="tutor", log=tutor_log)
         try:
-            async for chunk in client.stream(messages, temperature=0.3, images=images):
+            async for chunk in tutor_stream:
                 if chunk["type"] == "content":
                     llm_chunks += 1
                     full_response += chunk["content"]
                     if llm_chunks <= 3 or len(full_response) < 500:
                         logger.info("LLM_STREAM: chunk#%d content=%s", llm_chunks, chunk["content"])
                 yield chunk
+        except (GeneratorExit, asyncio.CancelledError):
+            # The student cancelled mid-answer: close the provider stream so it reports its
+            # stats, then keep the partial call.
+            await tutor_stream.aclose()
+            tutor_log.pop("defer", None)
+            await record_llm_call(
+                **{**tutor_log, "error": tutor_log.get("error") or "cancelled"},
+                retrieval=retrieval_summary(chunks), out_of_scope=out_of_scope, refused=refused,
+            )
+            raise
         except Exception as e:
             logger.error("LLM_STREAM failed: %s", e)
+            generation_error = True
             full_response = f"I encountered an error while processing your request: {e}"
             yield {"type": "content", "content": full_response}
         logger.info("LLM_DONE: total_chunks=%d full_response_len=%d preview=%s",
@@ -325,11 +350,27 @@ class QueryEngine:
         chunk_topics = [c.get("topic") for c in chunks if c.get("topic") and c.get("topic") != "uncategorized"]
         top_topic = Counter(chunk_topics).most_common(1)[0][0] if chunk_topics else "general"
 
+        tutor_log.pop("defer", None)
+        llm_call_id = await record_llm_call(
+            **tutor_log,
+            retrieval=retrieval_summary(chunks),
+            citations=actually_cited,
+            out_of_scope=out_of_scope,
+            refused=refused,
+            verified=is_valid,
+            verification={"valid": is_valid, "reason": reason},
+        )
+
         yield {
             "type": "metadata",
             "verified": is_valid,
             "verification_reason": reason if not is_valid else "",
             "topic": top_topic,
             "cited_sources": actually_cited,
+            "out_of_scope": out_of_scope,
+            "refused": refused,
+            "gatekeeper_failed": is_relevant is None,
+            "generation_error": generation_error,
+            "llm_call_id": llm_call_id,
             **_chunk_counts(chunks),
         }

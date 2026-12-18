@@ -69,6 +69,7 @@ async def generate_search_queries(
             response_schema=schema,
             model=model,
             max_tokens=1024,
+            purpose="enhancer",
         )
         queries = result.get("queries", [])
         if not isinstance(queries, list) or not queries:

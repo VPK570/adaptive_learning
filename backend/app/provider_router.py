@@ -253,6 +253,49 @@ class ProviderRouter:
             )
         return self._or_base, self._or_headers, self._or_keys, self._embedding_model, False
 
+    def _provider_label(self, keyring) -> str:
+        if keyring is self._self_hosted_keys:
+            return "self_hosted"
+        if keyring is self._or_keys:
+            return "openrouter"
+        return "gemini"
+
+    async def _log_call(
+        self,
+        *,
+        purpose: str | None,
+        log: dict | None,
+        messages: list[dict[str, Any]],
+        provider: str,
+        model: str | None,
+        temperature: float | None,
+        max_tokens: int | None,
+        started: float,
+        data: dict | None,
+        text: str | None,
+        error: str | None,
+    ) -> None:
+        """Write the llm_call row, or hand the stats to the caller when it asked to defer."""
+        from app.learning_data import record_llm_call, usage_from
+
+        fields = {
+            "purpose": purpose,
+            "provider": provider,
+            "model": model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "prompt_messages": messages,
+            "response_text": text,
+            "latency_ms": int((time.monotonic() - started) * 1000),
+            "error": error,
+            **usage_from(data),
+        }
+        if log is not None:
+            log.update(fields)
+            if log.get("defer"):
+                return
+        await record_llm_call(**fields)
+
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -262,7 +305,11 @@ class ProviderRouter:
         disable_thinking: bool = True,
         images: list[dict] | None = None,
         session_id: str | None = None,
+        purpose: str | None = None,
+        log: dict | None = None,
     ) -> str:
+        """`purpose` labels the llm_call row; pass `log={"defer": True}` to get the call stats back
+        in that dict instead of having the row written here."""
         base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model, has_images=bool(images))
         if images:
             messages = [dict(m) for m in messages]
@@ -276,29 +323,44 @@ class ProviderRouter:
         if max_tokens is not None:
             request_body["max_tokens"] = max_tokens
         allow_empty = keyring is self._self_hosted_keys
+        provider = self._provider_label(keyring)
+        started = time.monotonic()
+        data: dict | None = None
+        text: str | None = None
+        error: str | None = None
         try:
-            data = await self._api_post(
-                base_url, "/chat/completions",
-                headers_fn, keyring,
-                request_body, timeout=120, context="chat",
-                allow_empty_key=allow_empty,
-            )
-        except Exception as sh_err:
-            if self._llm_provider == "self_hosted" and self._self_hosted_fallback and self._gemini_keys.keys:
-                logger.warning("Self-hosted chat failed (%s) — falling back to Gemini", sh_err)
-                fb_model = self._gemini_vision_model if images else self._gemini_model
-                request_body["model"] = fb_model
+            try:
                 data = await self._api_post(
-                    self._gemini_base, "/chat/completions",
-                    self._gemini_headers, self._gemini_keys,
-                    request_body, timeout=120, context="chat_fallback",
+                    base_url, "/chat/completions",
+                    headers_fn, keyring,
+                    request_body, timeout=120, context="chat",
+                    allow_empty_key=allow_empty,
                 )
-            else:
-                raise
-        content = self._extract_chat_content(data)
-        if not content:
-            return ""
-        return re.sub(r"<thought>.*?</thought>", "", content, flags=re.DOTALL).strip()
+            except Exception as sh_err:
+                if self._llm_provider == "self_hosted" and self._self_hosted_fallback and self._gemini_keys.keys:
+                    logger.warning("Self-hosted chat failed (%s) — falling back to Gemini", sh_err)
+                    fb_model = self._gemini_vision_model if images else self._gemini_model
+                    request_body["model"] = fb_model
+                    provider = "gemini"
+                    data = await self._api_post(
+                        self._gemini_base, "/chat/completions",
+                        self._gemini_headers, self._gemini_keys,
+                        request_body, timeout=120, context="chat_fallback",
+                    )
+                else:
+                    raise
+            content = self._extract_chat_content(data)
+            text = re.sub(r"<thought>.*?</thought>", "", content, flags=re.DOTALL).strip() if content else ""
+            return text
+        except Exception as e:
+            error = str(e)[:1000]
+            raise
+        finally:
+            await self._log_call(
+                purpose=purpose, log=log, messages=messages, provider=provider,
+                model=request_body["model"], temperature=temperature, max_tokens=max_tokens,
+                started=started, data=data, text=text, error=error,
+            )
 
     async def stream(
         self,
@@ -308,6 +370,8 @@ class ProviderRouter:
         max_tokens: int | None = None,
         images: list[dict] | None = None,
         session_id: str | None = None,
+        purpose: str | None = None,
+        log: dict | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model, has_images=bool(images))
         if images:
@@ -325,41 +389,61 @@ class ProviderRouter:
         allow_empty = keyring is self._self_hosted_keys
         buffer = ""
         decoder = codecs.getincrementaldecoder("utf-8")()
-        async for raw in self._api_post_stream(
-            base_url, "/chat/completions",
-            headers_fn, keyring,
-            request_body, timeout=120, context="stream",
-            allow_empty_key=allow_empty,
-        ):
-            try:
-                decoded = decoder.decode(raw, final=False)
-            except UnicodeDecodeError:
-                decoded = raw.decode("utf-8", errors="replace")
-                decoder = codecs.getincrementaldecoder("utf-8")()
-            buffer += decoded
-            while "\n" in buffer:
-                line, buffer = buffer.split("\n", 1)
-                line = line.strip()
-                if not line or not line.startswith("data: "):
-                    continue
-                data_str = line[6:]
-                if data_str == "[DONE]":
-                    return
+        started = time.monotonic()
+        parts: list[str] = []
+        usage_data: dict | None = None
+        error: str | None = None
+        try:
+            async for raw in self._api_post_stream(
+                base_url, "/chat/completions",
+                headers_fn, keyring,
+                request_body, timeout=120, context="stream",
+                allow_empty_key=allow_empty,
+            ):
                 try:
-                    data = json.loads(data_str)
-                    choice = data.get("choices", [{}])[0]
-                    delta = choice.get("delta", {})
-                    extra = delta.get("extra_content", {})
-                    if extra.get("google", {}).get("thought"):
-                        yield {"type": "thinking", "content": delta.get("content", "")}
-                    elif "content" in delta and delta["content"]:
-                        content = delta["content"]
-                        if "</thought>" in content:
-                            content = content.split("</thought>", 1)[-1]
-                        if content:
-                            yield {"type": "content", "content": content}
-                except json.JSONDecodeError:
-                    continue
+                    decoded = decoder.decode(raw, final=False)
+                except UnicodeDecodeError:
+                    decoded = raw.decode("utf-8", errors="replace")
+                    decoder = codecs.getincrementaldecoder("utf-8")()
+                buffer += decoded
+                while "\n" in buffer:
+                    line, buffer = buffer.split("\n", 1)
+                    line = line.strip()
+                    if not line or not line.startswith("data: "):
+                        continue
+                    data_str = line[6:]
+                    if data_str == "[DONE]":
+                        return
+                    try:
+                        data = json.loads(data_str)
+                        if data.get("usage"):
+                            usage_data = data
+                        choice = (data.get("choices") or [{}])[0]
+                        delta = choice.get("delta", {})
+                        extra = delta.get("extra_content", {})
+                        if extra.get("google", {}).get("thought"):
+                            yield {"type": "thinking", "content": delta.get("content", "")}
+                        elif "content" in delta and delta["content"]:
+                            content = delta["content"]
+                            if "</thought>" in content:
+                                content = content.split("</thought>", 1)[-1]
+                            if content:
+                                parts.append(content)
+                                yield {"type": "content", "content": content}
+                    except json.JSONDecodeError:
+                        continue
+        except GeneratorExit:
+            error = "cancelled"
+            raise
+        except Exception as e:
+            error = str(e)[:1000]
+            raise
+        finally:
+            await self._log_call(
+                purpose=purpose, log=log, messages=messages, provider=self._provider_label(keyring),
+                model=resolved, temperature=temperature, max_tokens=max_tokens,
+                started=started, data=usage_data, text="".join(parts), error=error,
+            )
 
     async def chat_with_schema(
         self,
@@ -367,8 +451,34 @@ class ProviderRouter:
         response_schema: dict[str, Any],
         model: str | None = None,
         max_tokens: int | None = None,
+        purpose: str | None = None,
+        log: dict | None = None,
     ) -> dict[str, Any]:
         base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model)
+        # The inner call fills `state` as it goes, so a failed call still logs what it got.
+        state: dict[str, Any] = {
+            "provider": self._provider_label(keyring), "model": resolved,
+            "messages": messages, "data": None, "text": None,
+        }
+        started = time.monotonic()
+        error: str | None = None
+        try:
+            return await self._chat_with_schema_inner(
+                messages, response_schema, base_url, headers_fn, keyring, resolved, max_tokens, state,
+            )
+        except Exception as e:
+            error = str(e)[:1000]
+            raise
+        finally:
+            await self._log_call(
+                purpose=purpose, log=log, messages=state["messages"], provider=state["provider"],
+                model=state["model"], temperature=0.2, max_tokens=max_tokens,
+                started=started, data=state["data"], text=state["text"], error=error,
+            )
+
+    async def _chat_with_schema_inner(
+        self, messages, response_schema, base_url, headers_fn, keyring, resolved, max_tokens, state: dict,
+    ) -> dict[str, Any]:
         schema_json = json.dumps(response_schema, indent=2)
         schema_instruction = f"\n\nReturn ONLY valid JSON matching this schema (no markdown, no explanation):\n{schema_json}"
         if messages and messages[0].get("role") == "system":
@@ -389,6 +499,7 @@ class ProviderRouter:
         }
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
+        state["messages"] = messages
         allow_empty = keyring is self._self_hosted_keys
         max_attempts = 2
         for attempt in range(max_attempts):
@@ -410,7 +521,8 @@ class ProviderRouter:
                 if self._llm_provider == "self_hosted" and self._self_hosted_fallback and self._gemini_keys.keys:
                     logger.warning("Self-hosted chat_with_schema failed (%s) — falling back to Gemini", e)
                     body["model"] = self._gemini_model
-                    resolved = self._gemini_model
+                    state["model"] = self._gemini_model
+                    state["provider"] = "gemini"
                     data = await self._api_post(
                         self._gemini_base, "/chat/completions",
                         self._gemini_headers, self._gemini_keys,
@@ -418,10 +530,12 @@ class ProviderRouter:
                     )
                     break
                 raise
-        content = self._extract_chat_content(data).strip()
-        if not content:
+        state["data"] = data
+        raw_content = self._extract_chat_content(data).strip()
+        state["text"] = raw_content
+        if not raw_content:
             raise ValueError("chat_with_schema: LLM returned empty response")
-        content = re.sub(r"<thought>.*?</thought>", "", content, flags=re.DOTALL).strip()
+        content = re.sub(r"<thought>.*?</thought>", "", raw_content, flags=re.DOTALL).strip()
         if content.startswith("```"):
             first_nl = content.find("\n")
             content = content[first_nl + 1:] if first_nl != -1 else content[3:]

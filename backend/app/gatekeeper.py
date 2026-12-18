@@ -15,9 +15,10 @@ class Gatekeeper:
         query: str,
         course_code: str,
         context: dict[str, Any],
-    ) -> Tuple[bool, str, Optional[str]]:
+    ) -> Tuple[Optional[bool], str, Optional[str]]:
         """
         Returns: (is_relevant, enriched_query, refusal_message)
+        is_relevant is None when the check itself failed (relevance unknown).
         context dict contains: course_name, course_description, documents,
                                curriculum_topics, topic_coverage
         """
@@ -58,6 +59,7 @@ class Gatekeeper:
             response = await client.chat_with_schema(
                 messages=messages,
                 model=self.model,
+                purpose="gatekeeper",
                 response_schema={
                     "type": "object",
                     "properties": {
@@ -70,13 +72,13 @@ class Gatekeeper:
             )
 
             return (
-                response.get("relevant", False),
+                bool(response.get("relevant", False)),
                 response.get("enriched_query") or query,
                 response.get("refusal_message"),
             )
         except Exception as e:
             logger.error("[Gatekeeper] Error: %s", e)
-            return True, query, None
+            return None, query, None
 
 
 gatekeeper = Gatekeeper()

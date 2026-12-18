@@ -1,3 +1,5 @@
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.auth import get_current_user_from_request
@@ -5,11 +7,12 @@ from app.config import settings
 from app.courses import build_course_context, ensure_course_access
 from app.db import get_db
 from app.knowledge_state import BLOOM_LABELS, KnowledgeStateManager
+from app.learning_data import bind_llm_context, item_key, previous_attempt, record_event
 from app.llm_json import safe_json_parse
 from app.provider_router import router as client
 from app.query_enhancer import enhanced_queries
-from app.schemas import FlashcardRequest, RecordFlashcardRequest, SaveFlashcardRequest
-from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
+from app.schemas import FlashcardRequest, FlashcardReviewRequest, RecordFlashcardRequest, SaveFlashcardRequest
+from app.validation import MAX_TOPIC_LENGTH, sanitize_id, sanitize_text, validate_course_code
 
 router = APIRouter()
 
@@ -17,14 +20,7 @@ router = APIRouter()
 def _card_outcomes(cards: list[dict], results: list[bool]) -> list[tuple[int, bool]]:
     if len(cards) != len(results):
         raise ValueError("results must match the saved card count")
-    outcomes = []
-    for card, known in zip(cards, results):
-        try:
-            bloom = int(card.get("bloom_level") or 1)
-        except (TypeError, ValueError):
-            bloom = 1
-        outcomes.append((min(6, max(1, bloom)), bool(known)))
-    return outcomes
+    return [(_card_bloom(card), bool(known)) for card, known in zip(cards, results)]
 
 
 @router.post("/flashcards")
@@ -35,6 +31,7 @@ async def generate_flashcards(
 ):
     course_code = validate_course_code(body.course_code)
     await ensure_course_access(user, course_code)
+    bind_llm_context(user["email"], course_code)
     topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
 
     course_ctx = await build_course_context(course_code)
@@ -65,6 +62,7 @@ MATERIALS:
         model=settings.QUIZ_MODEL,
         temperature=0.3,
         max_tokens=4096,
+        purpose="flashcards",
     )
 
     result = safe_json_parse(response)
@@ -116,43 +114,105 @@ async def list_saved_flashcards(course: str = Query(...), user: dict = Depends(g
     ]
 
 
+async def _load_set(set_id: str, user_email: str) -> dict:
+    db = await get_db()
+    rows = await db.query(
+        "SELECT * FROM flashcard_set WHERE id = type::record($id) AND user_id = $uid",
+        {"id": set_id, "uid": user_email},
+    ) or []
+    if not rows:
+        raise HTTPException(404, "Flashcard set not found or not owned by you")
+    return rows[0]
+
+
+def _card_bloom(card: dict) -> int:
+    try:
+        bloom = int(card.get("bloom_level") or 1)
+    except (TypeError, ValueError):
+        bloom = 1
+    return min(6, max(1, bloom))
+
+
+async def _review_card(
+    flashcard_set: dict, card_index: int, known: bool, user_email: str, session_id: str,
+    latency_ms: int | None = None, client_ts: str | None = None,
+) -> dict:
+    """Log one card review and update mastery. A repeat of the same card in the same session is ignored."""
+    cards = flashcard_set.get("cards") or []
+    card = cards[card_index] if isinstance(cards[card_index], dict) else {}
+    item_id = item_key(str(card.get("question", "")))
+    db = await get_db()
+    dup = await db.query(
+        "SELECT id FROM learning_event WHERE user_id = $uid AND item_id = $iid "
+        "AND event_type = 'flashcard_reviewed' AND session_id = $sid LIMIT 1",
+        {"uid": user_email, "iid": item_id, "sid": session_id},
+    ) or []
+    if dup:
+        return {"card_index": card_index, "recorded": False}
+    attempt_no, retry_of = await previous_attempt(user_email, item_id, "flashcard_reviewed")
+    course_code = flashcard_set.get("course_code", "")
+    topic = flashcard_set.get("topic") or "general"
+    bloom = _card_bloom(card)
+    await record_event(
+        user_email, course_code, "flashcard_reviewed",
+        session_id=session_id, topic_id=topic, bloom_level=bloom, item_id=item_id,
+        attempt_no=attempt_no, retry_of=retry_of, is_correct=known,
+        answer_given="good" if known else "again", latency_ms=latency_ms, source="flashcard",
+        metadata={"set_id": str(flashcard_set.get("id")), "card_index": card_index, "client_ts": client_ts},
+    )
+    await KnowledgeStateManager().update_state(user_email, course_code, topic, bloom, known, source="flashcard")
+    return {"card_index": card_index, "recorded": True, "attempt_no": attempt_no}
+
+
+@router.post("/flashcards/saved/{set_id}/review")
+async def review_flashcard(
+    set_id: str,
+    body: FlashcardReviewRequest,
+    user: dict = Depends(get_current_user_from_request),
+):
+    current = await _load_set(set_id, user["email"])
+    cards = current.get("cards") or []
+    if body.card_index >= len(cards):
+        raise HTTPException(400, "card_index out of range")
+    session_id = sanitize_id(body.session_id) if body.session_id else f"fc-{uuid.uuid4().hex[:12]}"
+    result = await _review_card(
+        current, body.card_index, body.rating == "good", user["email"], session_id,
+        latency_ms=body.latency_ms, client_ts=body.client_ts,
+    )
+    return {**result, "rating": body.rating, "session_id": session_id}
+
+
 @router.post("/flashcards/saved/{set_id}/record")
 async def record_flashcard_study(
     set_id: str,
     body: RecordFlashcardRequest,
     user: dict = Depends(get_current_user_from_request),
 ):
-    db = await get_db()
-    rows = await db.query(
-        "SELECT * FROM flashcard_set WHERE id = type::record($id) AND user_id = $uid",
-        {"id": set_id, "uid": user["email"]},
-    ) or []
-    if not rows:
-        raise HTTPException(404, "Flashcard set not found or not owned by you")
+    """Update the set's study aggregates. Per-card data goes through /review; `results` is the
+    older all-at-once form and is logged as one review per card."""
+    current = await _load_set(set_id, user["email"])
     if body.results is not None and len(body.results) != body.total:
         raise HTTPException(400, "results must match total")
-    known_count = sum(body.results) if body.results is not None else body.known_count
-    recall = round(known_count / body.total * 100)
-    current = rows[0]
-    outcomes = None
     if body.results is not None:
         try:
-            outcomes = _card_outcomes(current.get("cards") or [], body.results)
+            _card_outcomes(current.get("cards") or [], body.results)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+    known_count = sum(body.results) if body.results is not None else body.known_count
+    if known_count > body.total:
+        raise HTTPException(400, "known_count cannot exceed total")
+    recall = round(known_count / body.total * 100)
     times = (current.get("times_studied") or 0) + 1
     best = max(current.get("best_recall") or 0, recall)
+    db = await get_db()
     await db.query(
         "UPDATE flashcard_set SET times_studied = $ts, best_recall = $br, last_recall = $lr WHERE id = type::record($id) AND user_id = $uid",
         {"id": set_id, "uid": user["email"], "ts": times, "br": best, "lr": recall},
     )
-    if outcomes:
-        ks = KnowledgeStateManager()
-        topic = current.get("topic") or "general"
-        for bloom_level, is_correct in outcomes:
-            await ks.update_state(
-                user["email"], current["course_code"], topic, bloom_level, is_correct, source="flashcard"
-            )
+    if body.results is not None:
+        session_id = sanitize_id(body.session_id) if body.session_id else f"fc-{uuid.uuid4().hex[:12]}"
+        for idx, known in enumerate(body.results):
+            await _review_card(current, idx, bool(known), user["email"], session_id)
     return {"id": set_id, "times_studied": times, "best_recall": best, "last_recall": recall, "status": "recorded"}
 
 

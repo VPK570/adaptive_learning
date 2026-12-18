@@ -101,6 +101,15 @@ class RecordFlashcardRequest(BaseModel):
     known_count: int = Field(..., ge=0)
     total: int = Field(..., ge=1)
     results: list[bool] | None = None
+    session_id: str | None = Field(None, max_length=MAX_SESSION_ID_LENGTH)
+
+
+class FlashcardReviewRequest(BaseModel):
+    card_index: int = Field(..., ge=0, le=200)
+    rating: Literal["again", "good"]
+    session_id: str | None = Field(None, max_length=MAX_SESSION_ID_LENGTH)
+    latency_ms: int | None = Field(None, ge=0, le=86_400_000)
+    client_ts: str | None = Field(None, max_length=40)
 
 
 class ChatFeedbackRequest(BaseModel):
@@ -117,9 +126,11 @@ class QuizRequest(BaseModel):
 
 
 class SaveQuizRequest(BaseModel):
-    course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
-    topic: str = Field(..., max_length=MAX_TOPIC_LENGTH)
-    questions: list[dict]
-    score: int = Field(..., ge=0)
-    total: int = Field(..., ge=0)
-    bloom_levels: list[int] | None = None
+    quiz_id: str = Field(..., max_length=100)
+
+
+class QuizAnswerRequest(BaseModel):
+    question_index: int = Field(..., ge=0, le=100)
+    selected_index: int = Field(..., ge=0, le=20)
+    client_ts: str | None = Field(None, max_length=40)
+    client_latency_ms: int | None = Field(None, ge=0, le=86_400_000)

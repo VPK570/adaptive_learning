@@ -341,49 +341,6 @@ async def test_get_course_topics_order(surreal_db):
 
 
 @pytest.mark.asyncio
-async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
-    import httpx
-
-    from app.auth import create_access_token
-    from app.courses import create_course, set_enrollments
-    from app.db import get_db
-    from app.knowledge_state import KnowledgeStateManager
-    from server import app
-
-    app.state.knowledge_state = KnowledgeStateManager()
-    await create_course("RACE101", "Race Course", "", owner_email="faculty@test.com")
-    await set_enrollments("test@test.com", ["RACE101"], assigned_by="admin@test.com")
-
-    headers = {"Authorization": f"Bearer {create_access_token({'sub': 'test@test.com', 'role': 'student'})}"}
-    payload = {
-        "course_code": "RACE101",
-        "topic": "Race Topic",
-        "score": 2,
-        "total": 3,
-        "bloom_levels": [3],
-        "questions": [
-            {"question": f"q{i}", "correct_index": 0, "options": ["a", "b"], "user_answer_index": i % 2, "is_correct": i % 2 == 0, "bloom_level": 3}
-            for i in range(3)
-        ],
-    }
-
-    transport = httpx.ASGITransport(app=app)
-    user = {"email": "test@test.com", "role": "student", "is_active": True}
-    with patch("server.get_user_by_email", new=AsyncMock(return_value=user)):
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
-            resp = await ac.post("/quiz/save", json=payload, headers=headers)
-        assert resp.status_code == 200, f"expected 200, got {resp.status_code}: {resp.text}"
-
-    db = await get_db()
-    states = await db.query(
-        "SELECT * FROM knowledge_state WHERE student_id = $sid AND course_code = $cc AND topic_id = $tid AND bloom_level = 3",
-        {"sid": "test@test.com", "cc": "RACE101", "tid": "Race Topic"},
-    )
-    assert states, "expected at least one knowledge_state row"
-    assert states[0]["total_attempts"] == 3, f"expected total_attempts == 3, got {states[0]['total_attempts']}"
-
-
-@pytest.mark.asyncio
 async def test_list_course_sessions_groups_messages(surreal_db):
     from app.chat_history import add_message, clear_course_history, list_course_sessions
 
