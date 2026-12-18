@@ -10,6 +10,7 @@ from app.config import settings
 from app.courses import ensure_course_access, invalidate_course_context
 from app.db import get_db
 from app.pdf_extractor import PDFValidationError, validate_pdf_bytes
+from app.task_registry import record_task
 from app.tasks import ingest_curriculum_task, ingest_pdf_task
 from app.validation import (
     MAX_COURSE_NAME_LENGTH,
@@ -58,13 +59,14 @@ async def ingest_pdf(
         title = Path(file.filename).stem.replace("-", " ").replace("_", " ")
         title = sanitize_text(title, MAX_COURSE_NAME_LENGTH)
 
-        task = ingest_pdf_task.delay(
-            course_code=course_code,
-            document_title=title,
-            filepath=temp_path,
-            topic=topic,
+        # Record the owner before enqueueing so the task is never visible unowned.
+        task_id = uuid.uuid4().hex
+        await record_task(task_id, owner_email=user.get("email", ""), course_code=course_code, kind="pdf")
+        ingest_pdf_task.apply_async(
+            kwargs={"course_code": course_code, "document_title": title, "filepath": temp_path, "topic": topic},
+            task_id=task_id,
         )
-        return {"task_id": task.id, "status": "PENDING"}
+        return {"task_id": task_id, "status": "PENDING"}
     except Exception:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -93,13 +95,14 @@ async def upload_curriculum(
         title = Path(file.filename).stem.replace("-", " ").replace("_", " ")
         title = sanitize_text(title, MAX_COURSE_NAME_LENGTH)
 
-        task = ingest_curriculum_task.delay(
-            course_code=course_code,
-            document_title=title,
-            filepath=temp_path,
-            topic=topic,
+        # Record the owner before enqueueing so the task is never visible unowned.
+        task_id = uuid.uuid4().hex
+        await record_task(task_id, owner_email=user.get("email", ""), course_code=course_code, kind="curriculum")
+        ingest_curriculum_task.apply_async(
+            kwargs={"course_code": course_code, "document_title": title, "filepath": temp_path, "topic": topic},
+            task_id=task_id,
         )
-        return {"task_id": task.id, "status": "PENDING"}
+        return {"task_id": task_id, "status": "PENDING"}
     except Exception:
         if os.path.exists(temp_path):
             os.remove(temp_path)
