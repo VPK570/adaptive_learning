@@ -119,13 +119,13 @@ Delete an ingested curriculum document, its chunks, and extracted course topics/
 WebSocket endpoint for real-time tutoring. First message must be `{"type": "auth", "token": "<jwt>"}`; then send `{"type": "query", "data": {...QueryRequest}}`. Server frames:
 
 - `thinking` — one line describing the chosen teaching approach (topic, mastery, strategy, target Bloom level)
-- `content` — answer text. Concept answers stream in pieces; problem-solving / answer-seeking answers arrive as **one** frame after the output guardrails have run
-- `replace` — the guardrails rewrote an already-streamed answer; replace the whole message text
-- `metadata` — `verified`, `verification_reason`, `cited_sources`, `topic`, `intent`, `strategy`, `question_bloom`, `out_of_scope`, `redacted`, chunk counts
+- `content` — answer text. Confident in-scope concept answers stream in pieces; problem-solving / answer-seeking answers, answers whose scope was settled by the gatekeeper or its fallback, and questions with an injection signal arrive as **one** frame after the output guardrails have run. Answers beyond the course materials start with a fixed "Not in your course materials" label added by the server
+- `replace` — the guardrails rewrote an already-streamed answer (redaction, fabricated citation removed, or an off-subject answer replaced by the refusal); replace the whole message text
+- `metadata` — `verified`, `verification_reason`, `cited_sources`, `topic`, `intent`, `strategy`, `question_bloom`, `out_of_scope`, `scope` (`in_scope` / `on_subject_unsupported` / `off_subject`), `redacted`, chunk counts
 - `done` — `message_id` of the stored assistant message (null if generation failed)
 - `error` — generic message; provider/internal details are never sent to the client
 
-The full decision trace (plan, learner snapshot, policy) and guard results are stored on `query_log`.
+The full decision trace (plan, learner snapshot, policy, scope decision with the deciding layer) and guard results are stored on `query_log` (`scope`, `scope_layer`, `trace.scope`).
 
 **`POST /chat/feedback`**
 
@@ -382,6 +382,22 @@ Delete a course and its enrollments. Faculty may delete only their own courses. 
 **`GET /courses/{course_code}/student-map`**
 
 Get student progress map for a course. Requires auth.
+
+**`GET /courses/{course_code}/guardrail-log?limit=200`**
+
+Read-only guardrail log for the course owner (faculty) or an admin: refused (`off_subject`) and beyond-the-notes (`on_subject_unsupported`) questions, newest first, with the layer that decided, plus off-subject counts per student.
+
+```json
+{
+  "course_code": "BAECE203",
+  "entries": [{"student": "s@x.com", "question": "biryani recipe", "scope": "off_subject",
+               "layer": "L2_subject_gate", "reason": "subject similarity 0.087 < far threshold",
+               "response_preview": "I can only help with ...", "timestamp": "..."}],
+  "per_student": [{"student": "s@x.com", "off_subject": 4}]
+}
+```
+
+`GET /stats` documents also carry `flagged` and `flag_reasons` (instruction-like text found at ingest).
 
 Response:
 ```json
