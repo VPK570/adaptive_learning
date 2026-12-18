@@ -345,11 +345,14 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
     import httpx
 
     from app.auth import create_access_token
+    from app.courses import create_course, set_enrollments
     from app.db import get_db
     from app.knowledge_state import KnowledgeStateManager
     from server import app
 
     app.state.knowledge_state = KnowledgeStateManager()
+    await create_course("RACE101", "Race Course", "", owner_email="faculty@test.com")
+    await set_enrollments("test@test.com", ["RACE101"], assigned_by="admin@test.com")
 
     headers = {"Authorization": f"Bearer {create_access_token({'sub': 'test@test.com', 'role': 'student'})}"}
     payload = {
