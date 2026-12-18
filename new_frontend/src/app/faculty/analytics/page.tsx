@@ -348,7 +348,9 @@ export default function FacultyAnalyticsPage() {
                       : <X size={16} style={{ color: 'var(--color-error)', flexShrink: 0 }} />
                     }
                     <span className={styles.coverageTopic}>{t.topic_name}</span>
-                    <span className={styles.coverageBloom} style={{ flexShrink: 0 }}>{t.bloom_level}</span>
+                    {t.module_no != null && (
+                      <span className={styles.coverageBloom} style={{ flexShrink: 0 }}>Module {t.module_no}</span>
+                    )}
                   </div>
                   <span style={{ font: 'var(--text-label-md)', color: 'var(--color-on-surface-variant)', flexShrink: 0 }}>
                     {t.chunk_count} chunks

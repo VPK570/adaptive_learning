@@ -236,9 +236,10 @@ export interface StructuredTopic {
   topic_name: string;
   subtopics: string[];
   prerequisites: string[];
-  bloom_level: string;
   learning_objectives: string[];
   order_index: number;
+  module_no: number | null;
+  source_quote?: string;
 }
 
 export interface TopicCoverageItem {
@@ -246,7 +247,80 @@ export interface TopicCoverageItem {
   status: 'covered' | 'missing';
   chunk_count: number;
   subtopics: string[];
-  bloom_level: string;
+  module_no: number | null;
+}
+
+// Curriculum (#105): modules -> topics, course outcomes mapped to modules/topics
+export interface CurriculumModule {
+  module_no: number | null;
+  title: string;
+  hours: number | null;
+  assessable: boolean;
+  topics: StructuredTopic[];
+}
+
+export interface CourseOutcome {
+  co_no: number;
+  text: string;
+  module_nos: number[];
+  topic_names: string[];
+}
+
+export interface CourseCurriculum {
+  course_code: string;
+  has_curriculum: boolean;
+  modules: CurriculumModule[];
+  outcomes: CourseOutcome[];
+}
+
+export interface DraftTopic {
+  topic_name: string;
+  subtopics: string[];
+  prerequisites: string[];
+  source_quote: string;
+  method?: string;
+}
+
+export interface DraftModule {
+  module_no: number;
+  title: string;
+  hours: number | null;
+  assessable: boolean;
+  source_text?: string;
+  topics: DraftTopic[];
+}
+
+export interface DraftOutcome extends CourseOutcome {
+  evidence?: {
+    modules: { module_no: number; score: number }[];
+    topics: { topic_name: string; score: number }[];
+  };
+}
+
+export interface CurriculumDraftPayload {
+  method: 'rules' | 'llm_fallback';
+  course: { course_code?: string; course_title?: string; prerequisite?: string };
+  objectives: string[];
+  outcomes: DraftOutcome[];
+  modules: DraftModule[];
+  text_books: string[];
+  reference_books: string[];
+  experiments: { no: number; text: string; hours: number | null }[];
+  total_lecture_hours: number | null;
+  total_lab_hours: number | null;
+  co_mapping_method?: string;
+  warnings: string[];
+  [key: string]: unknown;
+}
+
+export interface CurriculumDraft {
+  draft_id: string;
+  course_code: string;
+  doc_title: string;
+  status: string;
+  method: 'rules' | 'llm_fallback';
+  created_at: string;
+  payload: CurriculumDraftPayload;
 }
 
 // Student stats (WS1)
@@ -271,7 +345,7 @@ export interface StudentCourseMap {
     topic_id: string;
     topic_name: string;
     mastery_score: number;
-    bloom_level: string;
+    module_no: number | null;
     prerequisites: string[];
     status: 'mastered' | 'in_progress' | 'not_started';
     attempts: number;

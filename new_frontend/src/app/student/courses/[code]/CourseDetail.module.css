@@ -888,3 +888,22 @@ button.sourceChip {
     min-height: 60vh;
   }
 }
+
+.moduleLabel {
+  font: var(--text-label-md);
+  color: var(--color-primary);
+  margin: var(--space-3) 0 var(--space-1, 4px);
+  overflow-wrap: anywhere;
+}
+
+.curriculumBtn {
+  margin-left: auto;
+  font: var(--text-label-md);
+  color: var(--color-primary);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+}
+
+.curriculumBtn:hover {
+  background: var(--color-surface-container-high);
+}
