@@ -29,10 +29,10 @@ def _call(monkeypatch, method, user, record, celery_state="PENDING", celery_info
     async_result.successful.return_value = celery_state == "SUCCESS"
     async_result.failed.return_value = celery_state == "FAILURE"
     revoke = MagicMock()
-    finish = AsyncMock()
+    finish = AsyncMock(return_value="REVOKED")
     with patch("server.get_user_cached", new=AsyncMock(return_value=user)), \
          patch("app.task_registry.get_task", new=AsyncMock(return_value=record)), \
-         patch("app.task_registry.finish_task", new=finish), \
+         patch("app.task_registry.revoke_if_pending", new=finish), \
          patch("app.routers.tasks.celery_app.AsyncResult", return_value=async_result), \
          patch("app.routers.tasks.celery_app.control.revoke", new=revoke):
         resp = TestClient(server.app).request(method, "/tasks/t1", headers={"Authorization": f"Bearer {token}"})
@@ -110,6 +110,29 @@ class TestRegistry:
         assert rec["status"] == "SUCCESS"
         assert rec["result"] == {"chunks": 2}
         assert await task_registry.get_task("missing") is None
+
+    @pytest.mark.asyncio
+    async def test_revoke_does_not_overwrite_worker_success(self, surreal_db):
+        await surreal_db.query("DELETE ingest_task")
+        await task_registry.record_task("race-1", owner_email="a@b.c", course_code="CS101", kind="pdf")
+        # Worker persists SUCCESS after the API checked the status but before it wrote REVOKED.
+        await task_registry.finish_task("race-1", "SUCCESS", result={"chunks": 2})
+        assert await task_registry.revoke_if_pending("race-1") == "SUCCESS"
+        rec = await task_registry.get_task("race-1")
+        assert rec["status"] == "SUCCESS"
+        assert rec["result"] == {"chunks": 2}
+
+    @pytest.mark.asyncio
+    async def test_revoke_marks_pending_task(self, surreal_db):
+        await surreal_db.query("DELETE ingest_task")
+        await task_registry.record_task("race-2", owner_email="a@b.c", course_code="CS101", kind="pdf")
+        assert await task_registry.revoke_if_pending("race-2") == "REVOKED"
+        assert (await task_registry.get_task("race-2"))["error"] == "Cancelled"
+
+    @pytest.mark.asyncio
+    async def test_revoke_missing_task_returns_none(self, surreal_db):
+        await surreal_db.query("DELETE ingest_task")
+        assert await task_registry.revoke_if_pending("nope") is None
 
 
 class TestIngestTaskCleanup:

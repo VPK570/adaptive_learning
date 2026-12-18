@@ -8,7 +8,7 @@ import pytest
 import pytest_asyncio
 
 from app.db import get_db
-from app.rag import STAGING_MARK, RAGPipeline, _commit_version, staging_course_code
+from app.rag import STAGING_MARK, RAGPipeline, _commit_version, reap_stale_staging, staging_course_code
 from tests.test_rag import _make_test_pdf
 
 COURSE = "TEST_REINGEST_114"
@@ -302,3 +302,55 @@ async def test_identical_reupload_at_new_path_removes_old_file(db, tmp_path, mon
     assert os.path.exists(second)
     docs = await _docs(db)
     assert len(docs) == 1 and docs[0]["file_path"] == second
+
+
+async def _stage_row(db, stage: str) -> None:
+    dim = int(os.environ["EMBEDDING_DIM"])
+    await db.query("INSERT INTO text_chunk $c", {"c": [{
+        "course_code": stage, "source_title": TITLE, "topic": "t", "page": 1,
+        "text": "orphaned staged text", "embedding": [0.1] * dim, "content_type": "text",
+    }]})
+
+
+async def _rows_for(db, stage: str) -> int:
+    return len(await db.query("SELECT id FROM text_chunk WHERE course_code = $s", {"s": stage}) or [])
+
+
+@pytest.mark.asyncio
+async def test_reaper_drops_stale_orphaned_staging(db):
+    """#135: a SIGKILLed ingest leaves staged rows; the reaper removes old, unowned ones."""
+    import time
+
+    await db.query("DELETE ingest_task WHERE course_code = $c", {"c": COURSE})
+    stale = f"{COURSE}{STAGING_MARK}{int(time.time()) - 7 * 3600}-deadbeef"
+    legacy = f"{COURSE}{STAGING_MARK}0123456789abcdef"  # pre-timestamp format
+    fresh = staging_course_code(COURSE)
+    for stage in (stale, legacy, fresh):
+        await _stage_row(db, stage)
+
+    reaped = await reap_stale_staging(db, max_age_s=6 * 3600)
+
+    assert stale in reaped and legacy in reaped and fresh not in reaped
+    assert await _rows_for(db, stale) == 0
+    assert await _rows_for(db, legacy) == 0
+    assert await _rows_for(db, fresh) == 1, "an in-progress stage must not be reaped"
+
+
+@pytest.mark.asyncio
+async def test_reaper_skips_course_with_running_task(db):
+    import time
+
+    from app import task_registry
+
+    await db.query("DELETE ingest_task WHERE course_code = $c", {"c": COURSE})
+    stale = f"{COURSE}{STAGING_MARK}{int(time.time()) - 7 * 3600}-cafef00d"
+    await _stage_row(db, stale)
+    await task_registry.record_task("reap-owner", owner_email="a@b.c", course_code=COURSE, kind="pdf")
+
+    assert await reap_stale_staging(db, max_age_s=6 * 3600) == []
+    assert await _rows_for(db, stale) == 1
+
+    await task_registry.finish_task("reap-owner", "FAILURE", error="killed")
+    assert await reap_stale_staging(db, max_age_s=6 * 3600) == [stale]
+    assert await _rows_for(db, stale) == 0
+    await db.query("DELETE ingest_task WHERE course_code = $c", {"c": COURSE})
