@@ -17,6 +17,8 @@ class Settings:
     ALLOW_SELF_REGISTRATION: bool = os.getenv("ALLOW_SELF_REGISTRATION", "false").lower() == "true"
 
     STORAGE_DIR: str = os.getenv("STORAGE_DIR", str(_BACKEND_DIR / "storage"))
+    # Permanent home of ingested PDFs (one sub-folder per course), served at /pdfs/{course}/{file}.
+    PDFS_DIR: str = os.getenv("PDFS_DIR", str(Path(STORAGE_DIR) / "pdfs"))
     UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", str(_BACKEND_DIR / "uploads"))
     REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     RATE_LIMIT_STORAGE_URI: str = os.getenv("RATE_LIMIT_STORAGE_URI", "")

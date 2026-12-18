@@ -441,17 +441,29 @@ async def test_message_feedback_persists_and_stats(surreal_db):
     await clear_course_history(course_code, session_id, user_id=user)
 
 
+async def _scoped_tables(db):
+    """course + every course-scoped table defined in this schema (some are added by other modules)."""
+    from app.courses import COURSE_SCOPED_TABLES, _defined_tables
+
+    defined = await _defined_tables(db)
+    tables = ["course", *(t for t in COURSE_SCOPED_TABLES if t in defined)]
+    assert "ingest_task" in tables
+    return tables
+
+
 @pytest.mark.asyncio
 async def test_delete_course_removes_all_rows_and_files(surreal_db, tmp_path, monkeypatch):
     """#113: course deletion removes every course-scoped row and its files, and nothing of a sibling."""
     from app import courses as courses_mod
-    from app.courses import COURSE_SCOPED_TABLES, delete_course
+    from app.courses import delete_course
 
+    # PDFS_DIR deliberately not under STORAGE_DIR: cleanup must follow the configured value.
     monkeypatch.setattr(courses_mod.settings, "STORAGE_DIR", str(tmp_path / "storage"))
+    monkeypatch.setattr(courses_mod.settings, "PDFS_DIR", str(tmp_path / "pdfs"))
     monkeypatch.setattr(courses_mod.settings, "UPLOAD_DIR", str(tmp_path / "uploads"))
 
     def make_files(code, sid):
-        pdf = tmp_path / "storage" / "pdfs" / code / "abc.pdf"
+        pdf = tmp_path / "pdfs" / code / "abc.pdf"
         pdf.parent.mkdir(parents=True)
         pdf.write_bytes(b"%PDF")
         img = tmp_path / "uploads" / "chat" / sid / "x.png"
@@ -463,6 +475,10 @@ async def test_delete_course_removes_all_rows_and_files(surreal_db, tmp_path, mo
     kept_pdf, kept_img = make_files("KEEP101", "sess-keep")
     outside = tmp_path / "outside.pdf"
     outside.write_bytes(b"%PDF")
+    # Same layout under the old hardcoded STORAGE_DIR/pdfs location: not PDFS_DIR, so untouched.
+    legacy = tmp_path / "storage" / "pdfs" / "DEL101" / "abc.pdf"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"%PDF")
 
     for code, pdf, sid in (("DEL101", gone_pdf, "sess-del"), ("KEEP101", kept_pdf, "sess-keep")):
         await surreal_db.query(
@@ -473,7 +489,7 @@ async def test_delete_course_removes_all_rows_and_files(surreal_db, tmp_path, mo
         await surreal_db.query("CREATE flashcard_set CONTENT { course_code: $c, user_id: $u, topic: 't', cards: [] }", u)
         await surreal_db.query("CREATE query_log CONTENT { course_code: $c, user_id: $u, question: 'q', "
                                "response_preview: 'r', cited_sources: [] }", u)
-        for table in ("quiz_draft", "learning_event", "assessment", "assessment_attempt"):
+        for table in ("quiz_draft", "learning_event", "assessment", "assessment_attempt", "ingest_task"):
             await surreal_db.query(f"CREATE {table} CONTENT {{ course_code: $c }}", {"c": code})
         await surreal_db.query(
             "CREATE chat_message CONTENT { course_code: $c, session_id: $s, message_role: 'user', content: 'hi', "
@@ -483,13 +499,72 @@ async def test_delete_course_removes_all_rows_and_files(surreal_db, tmp_path, mo
     # A document row pointing outside storage must not lead to deleting that file.
     await surreal_db.query("INSERT INTO document [{ course_code: 'DEL101', filename: 'b', file_path: $fp }]",
                            {"fp": str(outside)})
+    assert await surreal_db.query("SELECT * FROM ingest_task WHERE course_code = 'DEL101'")
 
     await delete_course("DEL101")
 
-    for table in ("course", *COURSE_SCOPED_TABLES):
+    for table in await _scoped_tables(surreal_db):
         rows = await surreal_db.query(f"SELECT * FROM {table} WHERE course_code = 'DEL101'")
         assert not rows, f"{table} still has DEL101 rows"
     kept = await surreal_db.query("SELECT * FROM document WHERE course_code = 'KEEP101'")
     assert kept and await surreal_db.query("SELECT * FROM course WHERE course_code = 'KEEP101'")
     assert not gone_pdf.exists() and not gone_img.exists()
-    assert kept_pdf.exists() and kept_img.exists() and outside.exists()
+    assert kept_pdf.exists() and kept_img.exists() and outside.exists() and legacy.exists()
+    assert not (tmp_path / "pdfs" / "DEL101").exists()
+    assert await surreal_db.query("SELECT * FROM ingest_task WHERE course_code = 'KEEP101'")
+
+
+@pytest.mark.asyncio
+async def test_delete_course_failure_rolls_back_everything(surreal_db, tmp_path, monkeypatch):
+    """#113: a statement failing mid-delete leaves every row and file in place."""
+    from app import courses as courses_mod
+    from app.courses import COURSE_SCOPED_TABLES, CourseDeleteError, delete_course
+
+    monkeypatch.setattr(courses_mod.settings, "PDFS_DIR", str(tmp_path / "pdfs"))
+    monkeypatch.setattr(courses_mod.settings, "UPLOAD_DIR", str(tmp_path / "uploads"))
+    pdf = tmp_path / "pdfs" / "FAIL101" / "abc.pdf"
+    pdf.parent.mkdir(parents=True)
+    pdf.write_bytes(b"%PDF")
+
+    code = {"c": "FAIL101"}
+    await surreal_db.query(
+        "CREATE course CONTENT { course_code: $c, course_name: $c, description: '', icon: '' }", code)
+    await surreal_db.query("INSERT INTO document [{ course_code: $c, filename: 'a', file_path: $fp }]",
+                           {"c": "FAIL101", "fp": str(pdf)})
+    for table in ("quiz_draft", "learning_event", "ingest_task"):
+        await surreal_db.query(f"CREATE {table} CONTENT {{ course_code: $c }}", code)
+
+    # quiz_draft is deleted before learning_event, so this fails after earlier deletes already ran.
+    assert COURSE_SCOPED_TABLES.index("quiz_draft") < COURSE_SCOPED_TABLES.index("learning_event")
+    await surreal_db.query(
+        'DEFINE EVENT OVERWRITE fail_delete ON TABLE learning_event WHEN $event = "DELETE" THEN { THROW "boom" }')
+    try:
+        with pytest.raises(CourseDeleteError, match="boom"):
+            await delete_course("FAIL101")
+    finally:
+        await surreal_db.query("REMOVE EVENT IF EXISTS fail_delete ON TABLE learning_event")
+
+    for table in ("course", "document", "quiz_draft", "learning_event", "ingest_task"):
+        assert await surreal_db.query(f"SELECT * FROM {table} WHERE course_code = 'FAIL101'"), table
+    assert pdf.exists()
+
+    await delete_course("FAIL101")
+    for table in await _scoped_tables(surreal_db):
+        assert not await surreal_db.query(f"SELECT * FROM {table} WHERE course_code = 'FAIL101'"), table
+    assert not pdf.exists()
+
+
+@pytest.mark.asyncio
+async def test_course_scoped_tables_cover_schema(surreal_db):
+    """#113: every table with a course_code field or index is wiped by delete_course."""
+    from app.courses import COURSE_SCOPED_TABLES, _defined_tables
+
+    missing = []
+    for table in await _defined_tables(surreal_db):
+        if table == "course":
+            continue
+        info = await surreal_db.query(f"INFO FOR TABLE {table}")
+        defs = " ".join(str(v) for v in [*(info.get("fields") or {}).values(), *(info.get("indexes") or {}).values()])
+        if "course_code" in defs and table not in COURSE_SCOPED_TABLES:
+            missing.append(table)
+    assert not missing, f"course-scoped tables not deleted with the course: {missing}"

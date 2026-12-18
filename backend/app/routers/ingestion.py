@@ -108,12 +108,12 @@ async def upload_curriculum(
 
 async def _remove_unreferenced_pdf(db, file_path: str | None) -> None:
     """PDFs are stored by content hash, so two documents can share one file: only delete it
-    once no document row points at it, and never outside STORAGE_DIR."""
+    once no document row points at it, and never outside PDFS_DIR."""
     if not file_path:
         return
     others = await db.query("SELECT id FROM document WHERE file_path = $fp LIMIT 1", {"fp": file_path})
     if not others:
-        remove_file_within(file_path, settings.STORAGE_DIR)
+        remove_file_within(file_path, settings.PDFS_DIR)
 
 
 @router.delete("/materials/{course_code}")

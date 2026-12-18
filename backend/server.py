@@ -214,11 +214,9 @@ app.include_router(users_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(tasks_routes.router)
 
-import os
-
 from app.validation import validate_course_code, validate_filename
 
-_pdfs_dir = Path(os.environ.get("PDFS_DIR", str(Path(settings.STORAGE_DIR) / "pdfs"))).resolve()
+_pdfs_dir = Path(settings.PDFS_DIR).resolve()
 _pdfs_dir.mkdir(parents=True, exist_ok=True)
 
 

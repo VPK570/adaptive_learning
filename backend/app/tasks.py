@@ -54,7 +54,7 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
     from pathlib import Path
 
     # Move file to permanent storage
-    pdfs_dir = Path(settings.STORAGE_DIR) / "pdfs" / course_code
+    pdfs_dir = Path(settings.PDFS_DIR) / course_code
     pdfs_dir.mkdir(parents=True, exist_ok=True)
 
     from app.rag import RAGPipeline, calculate_file_hash
