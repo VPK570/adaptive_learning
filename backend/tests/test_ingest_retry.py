@@ -11,7 +11,7 @@ from websockets.exceptions import ConnectionClosed
 
 from app import tasks
 from app.pdf_extractor import PDFValidationError
-from app.provider_router import ProviderTransientError
+from app.provider_router import ProviderRetriesExhaustedError, ProviderTransientError
 
 
 def _status_error(code: int) -> httpx.HTTPStatusError:
@@ -67,6 +67,44 @@ def test_permanent_error_raised_while_handling_transient_stays_permanent():
             raise ValueError("bad data")  # implicit __context__, not __cause__
     except ValueError as e:
         assert not tasks.is_transient(e)
+
+
+def test_provider_5xx_already_retried_is_not_retried_again():
+    """#140: the provider layer retried 3x; a task retry would make it up to 9 calls."""
+    exhausted = _chained(ProviderRetriesExhaustedError("[embed] failed after 3 retries: HTTP 503"), _status_error(503))
+    assert not tasks.is_transient(exhausted)
+    assert not tasks.is_transient(_chained(RuntimeError("wrapped"), exhausted))
+
+
+@pytest.mark.asyncio
+async def test_provider_raises_exhausted_only_for_persistent_5xx(monkeypatch):
+    from app.provider_router import KeyRing, ProviderRouter
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr("app.provider_router.asyncio.sleep", no_sleep)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(503, text="down")
+
+    r = ProviderRouter()
+    r._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(ProviderRetriesExhaustedError):
+        await r._api_post("http://p", "/x", lambda k: {}, KeyRing(["k"]), {}, context="t")
+    assert len(calls) == 3
+
+    def refuse(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    r._client = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+    with pytest.raises(ProviderTransientError) as info:
+        await r._api_post("http://p", "/x", lambda k: {}, KeyRing(["k"]), {}, context="t")
+    # Connection refused (e.g. a restarting GPU server) is still worth a task-level retry.
+    assert not isinstance(info.value, ProviderRetriesExhaustedError)
+    assert tasks.is_transient(info.value)
 
 
 def test_provider_no_keys_configured_is_permanent_but_cooldown_is_transient():
@@ -171,6 +209,45 @@ class TestIngestRetry:
         assert not env.upload.exists()
         assert env.persisted == ["FAILURE"]
 
+    def test_broker_error_during_retry_keeps_files(self, env, monkeypatch):
+        """#140: if retry() cannot reach the broker, fail without deleting the uploads."""
+        persisted_kw = []
+        monkeypatch.setattr(tasks, "_persist_outcome",
+                            lambda tid, status, **kw: (env.persisted.append(status), persisted_kw.append(kw)))
+
+        def broken_retry(self, **kw):
+            raise ConnectionError("redis unreachable")
+
+        monkeypatch.setattr(type(tasks.ingest_pdf_task._get_current_object()), "retry", broken_retry)
+        outcome = self._run_pdf(env, httpx.ReadTimeout("embed server slow"))
+        assert outcome.failed()
+        assert env.upload.exists()
+        assert len(self._permanent_files(env)) == 1
+        assert env.persisted == ["FAILURE"]
+        assert persisted_kw[0]["files_kept"] is True
+        assert "could not be queued" in persisted_kw[0]["error"]
+
+    def test_curriculum_broker_error_during_retry_keeps_upload(self, env, monkeypatch):
+        def broken_retry(self, **kw):
+            raise ConnectionError("redis unreachable")
+
+        monkeypatch.setattr(type(tasks.ingest_curriculum_task._get_current_object()), "retry", broken_retry)
+        with patch("app.curriculum.CurriculumManager") as cm_cls:
+            cm_cls.return_value.ingest_curriculum = AsyncMock(side_effect=_status_error(503))
+            outcome = tasks.ingest_curriculum_task.apply(kwargs={
+                "course_code": "CS101", "document_title": "Syl", "filepath": str(env.upload)})
+        assert outcome.failed()
+        assert env.upload.exists()
+        assert env.persisted == ["FAILURE"]
+
+    def test_provider_retries_exhausted_fails_without_task_retry(self, env):
+        exhausted = _chained(ProviderRetriesExhaustedError("[embed] failed after 3 retries"), _status_error(503))
+        outcome = self._run_pdf(env, exhausted)
+        assert outcome.failed()
+        assert env.retry_calls == []
+        assert not env.upload.exists()
+        assert env.persisted == ["FAILURE"]
+
     def test_revoke_during_backoff_removes_upload_and_owned_copy(self, env):
         owned = env.tmp / "pdfs" / "CS101" / "abc.pdf"
         owned.parent.mkdir(parents=True)
@@ -192,6 +269,16 @@ async def test_mark_retrying_is_not_terminal(surreal_db):
     assert rec["status"] == "RETRYING"
     assert rec["status"] not in task_registry.TERMINAL_STATES
     assert "retry 1 of 2" in rec["retry_message"]
+
+
+@pytest.mark.asyncio
+async def test_finish_task_records_files_kept(surreal_db):
+    from app import task_registry
+    await surreal_db.query("DELETE ingest_task")
+    await task_registry.record_task("kept-1", owner_email="a@b.c", course_code="CS101", kind="pdf")
+    await task_registry.finish_task("kept-1", "FAILURE", error="retry not queued", files_kept=True)
+    rec = await task_registry.get_task("kept-1")
+    assert rec["status"] == "FAILURE" and rec["files_kept"] is True
 
 
 @pytest.mark.asyncio

@@ -32,6 +32,15 @@ class ProviderTransientError(ValueError):
     """
 
 
+class ProviderRetriesExhaustedError(ProviderTransientError):
+    """The provider kept answering 5xx through every in-layer retry.
+
+    Still transient for interactive callers, but background tasks do not re-run on
+    it: the provider layer already retried with backoff, and stacking task-level
+    retries on top would hit a failing provider up to 9 times per call.
+    """
+
+
 def _no_key_error(keyring: "KeyRing", context: str) -> ValueError:
     if keyring.keys:  # keys exist but all are cooling down after 429s
         return ProviderTransientError(f"[{context}] All keys in cooldown, no key available")
@@ -187,7 +196,9 @@ class ProviderRouter:
                     logger.info("[%s] retrying in %ds (attempt %d/3)", context, wait, attempt + 1)
                     await asyncio.sleep(wait)
                     continue
-                raise ProviderTransientError(f"[{context}] failed after 3 retries: {e}") from e
+                # A server that answered 5xx three times is failing, not briefly unreachable.
+                error_cls = ProviderRetriesExhaustedError if isinstance(e, httpx.HTTPStatusError) else ProviderTransientError
+                raise error_cls(f"[{context}] failed after 3 retries: {e}") from e
             except ValueError:
                 raise
         raise ProviderTransientError(f"[{context}] failed after 3 retries: {last_error}")
