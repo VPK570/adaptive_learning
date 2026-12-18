@@ -292,6 +292,8 @@ class ProviderRouter:
         disable_thinking: bool = True,
         images: list[dict] | None = None,
         session_id: str | None = None,
+        seed: int | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> str:
         base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model, has_images=bool(images))
         if images:
@@ -305,6 +307,12 @@ class ProviderRouter:
         }
         if max_tokens is not None:
             request_body["max_tokens"] = max_tokens
+        # Fixed seed + temperature 0 make output reproducible where the provider
+        # honours them (vLLM, Gemini's OpenAI endpoint); others ignore the field.
+        if seed is not None:
+            request_body["seed"] = seed
+        if response_format is not None:
+            request_body["response_format"] = response_format
         allow_empty = keyring is self._self_hosted_keys
         try:
             async with self._llm_slots:

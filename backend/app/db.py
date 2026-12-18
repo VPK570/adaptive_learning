@@ -212,12 +212,41 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS subtopics[*] ON TABLE course_topic TYPE string;
             DEFINE FIELD IF NOT EXISTS prerequisites ON TABLE course_topic TYPE array;
             DEFINE FIELD IF NOT EXISTS prerequisites[*] ON TABLE course_topic TYPE string;
-            DEFINE FIELD IF NOT EXISTS bloom_level ON TABLE course_topic TYPE option<string>;
+            -- #105: topics carry no Bloom level any more (the knowledge-tracing model keeps its own).
+            REMOVE FIELD IF EXISTS bloom_level ON TABLE course_topic;
             DEFINE FIELD IF NOT EXISTS learning_objectives ON TABLE course_topic TYPE array;
             DEFINE FIELD IF NOT EXISTS learning_objectives[*] ON TABLE course_topic TYPE string;
             DEFINE FIELD IF NOT EXISTS order_index ON TABLE course_topic TYPE number;
             DEFINE FIELD IF NOT EXISTS embedding ON TABLE course_topic TYPE option<array>;
+            DEFINE FIELD IF NOT EXISTS module_no ON TABLE course_topic TYPE option<int>;
+            DEFINE FIELD IF NOT EXISTS source_quote ON TABLE course_topic TYPE option<string>;
             DEFINE INDEX IF NOT EXISTS ct_course_topic_idx ON TABLE course_topic FIELDS course_code, topic_name UNIQUE;
+
+            -- #105: approved curriculum structure (modules -> topics, course outcomes).
+            -- TODO(#147): move these into a migration once the migration system lands.
+            DEFINE TABLE IF NOT EXISTS course_module SCHEMAFULL;
+            DEFINE FIELD IF NOT EXISTS course_code ON TABLE course_module TYPE string;
+            DEFINE FIELD IF NOT EXISTS module_no ON TABLE course_module TYPE int;
+            DEFINE FIELD IF NOT EXISTS title ON TABLE course_module TYPE string;
+            DEFINE FIELD IF NOT EXISTS hours ON TABLE course_module TYPE option<int>;
+            DEFINE FIELD IF NOT EXISTS assessable ON TABLE course_module TYPE bool DEFAULT true;
+            DEFINE INDEX IF NOT EXISTS course_module_idx ON TABLE course_module FIELDS course_code, module_no UNIQUE;
+
+            DEFINE TABLE IF NOT EXISTS course_outcome SCHEMAFULL;
+            DEFINE FIELD IF NOT EXISTS course_code ON TABLE course_outcome TYPE string;
+            DEFINE FIELD IF NOT EXISTS co_no ON TABLE course_outcome TYPE int;
+            DEFINE FIELD IF NOT EXISTS text ON TABLE course_outcome TYPE string;
+            DEFINE FIELD IF NOT EXISTS module_nos ON TABLE course_outcome TYPE array<int>;
+            DEFINE FIELD IF NOT EXISTS topic_names ON TABLE course_outcome TYPE array<string>;
+            DEFINE INDEX IF NOT EXISTS course_outcome_idx ON TABLE course_outcome FIELDS course_code, co_no UNIQUE;
+
+            -- Extracted syllabus awaiting faculty review (status pending|approved).
+            DEFINE TABLE IF NOT EXISTS curriculum_draft SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS curriculum_draft_course_idx ON TABLE curriculum_draft FIELDS course_code;
+            DEFINE INDEX IF NOT EXISTS curriculum_draft_id_idx ON TABLE curriculum_draft FIELDS draft_id UNIQUE;
+            -- Extraction results keyed by sha256(extractor version + normalised text).
+            DEFINE TABLE IF NOT EXISTS curriculum_extract_cache SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS curriculum_extract_cache_key_idx ON TABLE curriculum_extract_cache FIELDS key UNIQUE;
 
             DEFINE TABLE IF NOT EXISTS course SCHEMAFULL;
             DEFINE FIELD IF NOT EXISTS course_code ON TABLE course TYPE string;
@@ -326,6 +355,9 @@ class SurrealDBManager:
                 DELETE image_chunk WHERE course_code = $before.course_code;
                 DELETE curriculum_chunk WHERE course_code = $before.course_code;
                 DELETE course_topic WHERE course_code = $before.course_code;
+                DELETE course_module WHERE course_code = $before.course_code;
+                DELETE course_outcome WHERE course_code = $before.course_code;
+                DELETE curriculum_draft WHERE course_code = $before.course_code;
                 DELETE knowledge_state WHERE course_code = $before.course_code;
                 DELETE question_log WHERE course_code = $before.course_code;
                 DELETE topic_prerequisite WHERE course_code = $before.course_code;

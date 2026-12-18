@@ -302,7 +302,9 @@ def ingest_pdf_task(
 
 
 @celery_app.task(bind=True, max_retries=INGEST_MAX_RETRIES)
-def ingest_curriculum_task(self, course_code: str, document_title: str, filepath: str, topic: str = "") -> dict:
+def ingest_curriculum_task(
+    self, course_code: str, document_title: str, filepath: str, topic: str = "", replace: bool = False,
+) -> dict:
     from app.curriculum import CurriculumManager
     cm = CurriculumManager()
     keep_files = False
@@ -313,6 +315,7 @@ def ingest_curriculum_task(self, course_code: str, document_title: str, filepath
             filepath=filepath,
             topic=topic,
             progress_cb=_progress_reporter(self),
+            replace=replace,
         ))
     except Exception as exc:
         try:

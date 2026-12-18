@@ -3,13 +3,15 @@ import uuid
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse
 
 from app.auth import require_role
 from app.config import settings
 from app.courses import ensure_course_access, invalidate_course_context
 from app.db import get_db
 from app.pdf_extractor import PDFValidationError, validate_pdf_bytes
+from app.schemas import CurriculumDraftAction
 from app.task_registry import record_task
 from app.tasks import ingest_curriculum_task, ingest_pdf_task
 from app.validation import (
@@ -73,18 +75,8 @@ async def ingest_pdf(
         raise
 
 
-@router.post("/curriculum")
-async def upload_curriculum(
-    file: Annotated[UploadFile, Form(...)],
-    course_code: Annotated[str, Form(...)],
-    topic: Annotated[str, Form()] = "",
-    user=Depends(require_role("faculty", "admin")),
-):
-    course_code = validate_course_code(course_code)
-    await ensure_course_access(user, course_code)
-    topic = sanitize_text(topic, MAX_TOPIC_LENGTH)
+async def _enqueue_curriculum(file: UploadFile, course_code: str, topic: str, user: dict, replace: bool) -> dict:
     content = await _read_valid_pdf(file)
-
     storage_dir = Path(settings.STORAGE_DIR)
     storage_dir.mkdir(parents=True, exist_ok=True)
     temp_path = str(storage_dir / f"curriculum_{uuid.uuid4().hex}.pdf")
@@ -99,7 +91,8 @@ async def upload_curriculum(
         task_id = uuid.uuid4().hex
         await record_task(task_id, owner_email=user.get("email", ""), course_code=course_code, kind="curriculum")
         ingest_curriculum_task.apply_async(
-            kwargs={"course_code": course_code, "document_title": title, "filepath": temp_path, "topic": topic},
+            kwargs={"course_code": course_code, "document_title": title, "filepath": temp_path,
+                    "topic": topic, "replace": replace},
             task_id=task_id,
         )
         return {"task_id": task_id, "status": "PENDING"}
@@ -107,6 +100,101 @@ async def upload_curriculum(
         if os.path.exists(temp_path):
             os.remove(temp_path)
         raise
+
+
+@router.post("/curriculum")
+async def upload_curriculum(
+    request: Request,
+    file: Annotated[UploadFile, Form(...)],
+    course_code: Annotated[str, Form(...)],
+    topic: Annotated[str, Form()] = "",
+    user=Depends(require_role("faculty", "admin")),
+):
+    """Upload a course's syllabus. A course holds one curriculum: when it already has
+    one this returns 409 and the client must replace it explicitly (PUT)."""
+    course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
+    topic = sanitize_text(topic, MAX_TOPIC_LENGTH)
+    if await request.app.state.curriculum.has_curriculum(course_code):
+        return JSONResponse(status_code=409, content={
+            "detail": "course already has a curriculum",
+            "replace_endpoint": "PUT /curriculum",
+        })
+    return await _enqueue_curriculum(file, course_code, topic, user, replace=False)
+
+
+@router.put("/curriculum")
+async def replace_curriculum(
+    file: Annotated[UploadFile, Form(...)],
+    course_code: Annotated[str, Form(...)],
+    topic: Annotated[str, Form()] = "",
+    user=Depends(require_role("faculty", "admin")),
+):
+    """Replace the course's syllabus. The old document and chunks are swapped out in
+    the ingest transaction; live topics change only when the new draft is approved."""
+    course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
+    topic = sanitize_text(topic, MAX_TOPIC_LENGTH)
+    return await _enqueue_curriculum(file, course_code, topic, user, replace=True)
+
+
+@router.get("/curriculum/draft")
+async def get_curriculum_draft(
+    request: Request,
+    course_code: str = Query(...),
+    user=Depends(require_role("faculty", "admin")),
+):
+    course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
+    draft = await request.app.state.curriculum.get_draft(course_code)
+    if not draft:
+        raise HTTPException(404, "No pending curriculum draft for this course")
+    return draft
+
+
+async def _draft_course(request: Request, draft_id: str, user: dict) -> str:
+    """Resolve a draft to its course and check the caller may manage that course."""
+    draft = await request.app.state.curriculum.find_draft(draft_id)
+    if not draft or draft.get("status") != "pending":
+        raise HTTPException(404, "No pending curriculum draft with that id")
+    await ensure_course_access(user, draft["course_code"])
+    return draft["course_code"]
+
+
+@router.put("/curriculum/draft")
+async def save_curriculum_draft(
+    request: Request,
+    body: CurriculumDraftAction,
+    user=Depends(require_role("faculty", "admin")),
+):
+    if body.payload is None:
+        raise HTTPException(400, "payload is required")
+    course_code = await _draft_course(request, body.draft_id, user)
+    return await request.app.state.curriculum.save_draft(course_code, body.draft_id, body.payload)
+
+
+@router.post("/curriculum/approve")
+async def approve_curriculum_draft(
+    request: Request,
+    body: CurriculumDraftAction,
+    user=Depends(require_role("faculty", "admin")),
+):
+    course_code = await _draft_course(request, body.draft_id, user)
+    try:
+        return await request.app.state.curriculum.approve_draft(course_code, body.draft_id, body.payload)
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from e
+
+
+@router.post("/curriculum/reject")
+async def reject_curriculum_draft(
+    request: Request,
+    body: CurriculumDraftAction,
+    user=Depends(require_role("faculty", "admin")),
+):
+    course_code = await _draft_course(request, body.draft_id, user)
+    await request.app.state.curriculum.reject_draft(course_code, body.draft_id)
+    return {"status": "rejected"}
 
 
 @router.delete("/materials/{course_code}")
@@ -165,9 +253,10 @@ async def delete_curriculum(
                    {"code": course_code, "title": filename})
     await db.query("DELETE document WHERE course_code = $code AND filename = $title",
                    {"code": course_code, "title": filename})
-    # ponytail: clear topics instead of re-extracting
-    await db.query("DELETE course_topic WHERE course_code = $code", {"code": course_code})
-    await db.query("DELETE topic_prerequisite WHERE course_code = $code", {"code": course_code})
+    # One curriculum per course: removing it clears the live tree and any draft.
+    from app.topics import clear_curriculum
+    await clear_curriculum(course_code)
+    await db.query("DELETE curriculum_draft WHERE course_code = $code", {"code": course_code})
 
     invalidate_course_context(course_code)
     # Delete physical file if exists

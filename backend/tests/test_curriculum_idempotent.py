@@ -14,9 +14,9 @@ PAGES = [SimpleNamespace(page_num=i, text=f"Unit {i}: syllabus content") for i i
 def _patches(pages=PAGES):
     return (
         patch("app.pdf_extractor.extract_all_pages", new=AsyncMock(return_value=pages)),
-        patch("app.topics.extract_topics_from_syllabus", new=AsyncMock(return_value=[])),
-        patch("app.topics.store_course_topics", new=AsyncMock()),
-        patch("app.topics.embed_course_topics", new=AsyncMock()),
+        patch("app.curriculum_extract.syllabus_text", new=AsyncMock(return_value="text")),
+        patch("app.curriculum_extract.build_draft",
+              new=AsyncMock(return_value={"method": "rules", "modules": [], "outcomes": []})),
     )
 
 
@@ -45,7 +45,7 @@ async def test_redelivered_run_past_dedup_check_does_not_duplicate(surreal_db, t
         return await original(sql, params)
 
     p = _patches()
-    with p[0], p[1], p[2], p[3], patch.object(surreal_db, "query", side_effect=skip_dedup), \
+    with p[0], p[1], p[2], patch.object(surreal_db, "query", side_effect=skip_dedup), \
          patch("app.curriculum.get_db", new=AsyncMock(return_value=surreal_db)):
         first = await CurriculumManager().ingest_curriculum(COURSE, "Syllabus", pdf)
         second = await CurriculumManager().ingest_curriculum(COURSE, "Syllabus", pdf)
@@ -61,7 +61,7 @@ async def test_redelivered_run_past_dedup_check_does_not_duplicate(surreal_db, t
 async def test_concurrent_double_run_leaves_one_version(surreal_db, tmp_path):
     pdf = _write(tmp_path, "syl.pdf", b"%PDF-1.4 concurrent-140")
     p = _patches()
-    with p[0], p[1], p[2], p[3]:
+    with p[0], p[1], p[2]:
         results = await asyncio.gather(
             CurriculumManager().ingest_curriculum(COURSE, "Syllabus", pdf),
             CurriculumManager().ingest_curriculum(COURSE, "Syllabus", pdf),
@@ -77,10 +77,10 @@ async def test_new_version_of_same_title_replaces_old_rows(surreal_db, tmp_path)
     v1 = _write(tmp_path, "v1.pdf", b"%PDF-1.4 version-one-140")
     v2 = _write(tmp_path, "v2.pdf", b"%PDF-1.4 version-two-140")
     p = _patches()
-    with p[0], p[1], p[2], p[3]:
+    with p[0], p[1], p[2]:
         await CurriculumManager().ingest_curriculum(COURSE, "Syllabus", v1)
     p = _patches(PAGES[:2])
-    with p[0], p[1], p[2], p[3]:
+    with p[0], p[1], p[2]:
         await CurriculumManager().ingest_curriculum(COURSE, "Syllabus", v2)
     n_chunks, docs = await _counts(surreal_db)
     assert n_chunks == 2

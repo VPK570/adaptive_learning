@@ -111,7 +111,7 @@ async def get_student_course_map(user_email: str, course_code: str) -> dict:
             "topic_id": name,
             "topic_name": name,
             "mastery_score": mastery,
-            "bloom_level": t.get("bloom_level", "Remember"),
+            "module_no": t.get("module_no"),
             "prerequisites": t.get("prerequisites", []),
             "status": status,
             "attempts": topic_attempts.get(name, 0),
