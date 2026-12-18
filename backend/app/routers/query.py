@@ -232,8 +232,10 @@ async def query_ws(websocket: WebSocket):
             message_id = None
             if full_response:
                 try:
-                    message_id = await _persist_turn(data, uid, full_response, metadata, image_ids,
-                                                     add_message, get_db)
+                    # Shielded: a cancel arriving now stops the reply, not the write, so the turn
+                    # is never left half-saved (query_log without its chat messages).
+                    message_id = await _shielded(
+                        _persist_turn(data, uid, full_response, metadata, image_ids, add_message, get_db))
                 except Exception as e:
                     logger.error("Failed to persist query_log for course=%s: %s", data.get("course_code"), e)
             if not cancel_event.is_set():
@@ -275,6 +277,28 @@ async def query_ws(websocket: WebSocket):
         task = active["task"]
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
+
+
+# Strong refs to shielded writes that outlive a cancelled generation (asyncio keeps only weak refs).
+_background_writes: set[asyncio.Task] = set()
+
+
+def _log_orphaned_write(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("Background turn persistence failed: %s", task.exception())
+
+
+async def _shielded(coro):
+    """Run ``coro`` to completion even if the awaiting task is cancelled. The caller still sees
+    the CancelledError; the write finishes in the background."""
+    task = asyncio.ensure_future(coro)
+    _background_writes.add(task)
+    task.add_done_callback(_background_writes.discard)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        task.add_done_callback(_log_orphaned_write)  # nobody is left to see its result
+        raise
 
 
 def _load_chat_images(image_ids: list[str]) -> list[dict] | None:

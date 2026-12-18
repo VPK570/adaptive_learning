@@ -276,3 +276,42 @@ class TestQueryWebSocketLifecycle:
             assert not any("slow-one" in m.get("content", "") for m in msgs)
 
         assert self._run(monkeypatch, script) == ["fast"]
+
+    def test_cancel_during_persist_does_not_leave_partial_turn(self, monkeypatch):
+        import asyncio as _asyncio
+        import threading
+
+        import server
+
+        class FakeEngine:
+            async def query_stream(self, query, **kwargs):
+                yield {"type": "content", "content": "answer"}
+
+        user = {"email": "stud@uni.edu", "role": "student", "is_active": True}
+        monkeypatch.setattr(server.app.state, "engine", FakeEngine(), raising=False)
+        started, finished = threading.Event(), threading.Event()
+        writes = []
+
+        async def slow_persist(data, *a, **k):
+            writes.append("query_log")
+            started.set()
+            await _asyncio.sleep(0.3)  # cancel lands here, between the turn's writes
+            writes.append("chat_messages")
+            finished.set()
+            return "msg-1"
+
+        with patch("app.auth.decode_token", return_value={"sub": user["email"]}), \
+             patch("app.auth.get_user_by_email", new=AsyncMock(return_value=user)), \
+             patch("app.routers.query.ensure_course_access", new=AsyncMock()), \
+             patch("app.chat_history.get_course_history", new=AsyncMock(return_value=[])), \
+             patch("app.routers.query._persist_turn", new=slow_persist):
+            client = TestClient(server.app)
+            with client.websocket_connect("/query/ws") as ws:
+                ws.send_json({"type": "auth", "token": "t"})
+                assert ws.receive_json()["type"] == "auth_ok"
+                self._query(ws, "q")
+                assert ws.receive_json()["content"] == "answer"
+                assert started.wait(2)
+                ws.send_json({"type": "cancel"})
+                assert finished.wait(2), "cancel aborted the turn mid-persist"
+        assert writes == ["query_log", "chat_messages"]
