@@ -1,7 +1,8 @@
+import asyncio
 import logging
+import os
 import sys
 import time
-import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -18,27 +19,17 @@ load_dotenv()
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from app.logging_middleware import request_id_var  # noqa: E402
+from app.logging_middleware import configure_logging, new_request_id, request_id_var  # noqa: E402
 from app.metrics import metrics  # noqa: E402
 
-# Ensure every log record has request_id before any module logs
-_old_factory = logging.getLogRecordFactory()
-def _make_record(*args, **kwargs):
-    r = _old_factory(*args, **kwargs)
-    r.request_id = request_id_var.get()[:8] or "-"
-    return r
-logging.setLogRecordFactory(_make_record)
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-8s | %(request_id)s | %(name)s | %(message)s",
-    force=True,
-)
+# Every log record carries request_id; LOG_FORMAT=json gives one JSON object per line.
+configure_logging(os.getenv("LOG_FORMAT", "text").lower())
 
 from app.auth import decode_token, get_user_by_email  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.curriculum import CurriculumManager  # noqa: E402
 from app.knowledge_state import KnowledgeStateManager  # noqa: E402
+from app.observability import HTTP_LATENCY, HTTP_REQUESTS, metrics_access_allowed  # noqa: E402
 from app.query_engine import QueryEngine  # noqa: E402
 from app.rag import RAGPipeline  # noqa: E402
 from app.routers import admin as admin_routes  # noqa: E402
@@ -125,18 +116,9 @@ async def limit_upload_size(request: Request, call_next):
     return await call_next(request)
 
 
-PUBLIC_PREFIXES = ("/auth", "/health", "/healthz", "/docs", "/openapi.json", "/redoc")
-
-
-@app.middleware("http")
-async def request_id_middleware(request: Request, call_next):
-    rid = request.headers.get("X-Request-ID", uuid.uuid4().hex[:12])
-    request.state.request_id = rid
-    token = request_id_var.set(rid)
-    try:
-        return await call_next(request)
-    finally:
-        request_id_var.reset(token)
+# Skip JWT auth for these. /metrics is not public: it does its own check
+# (internal network without a proxy hop, or METRICS_TOKEN) in the handler.
+PUBLIC_PREFIXES = ("/auth", "/health", "/healthz", "/readyz", "/metrics", "/docs", "/openapi.json", "/redoc")
 
 
 @app.middleware("http")
@@ -162,25 +144,107 @@ async def auth_middleware(request: Request, call_next):
     return await call_next(request)
 
 
+_NO_ACCESS_LOG = ("/healthz", "/readyz", "/metrics")
+
+
+def _route_label(request: Request) -> str:
+    """Route template (e.g. /courses/{course_code}) so metric labels stay low-cardinality."""
+    route = request.scope.get("route")
+    return getattr(route, "path", None) or "unmatched"
+
+
+def _observe(request: Request, status: int, duration_s: float) -> None:
+    rid = request_id_var.get()
+    metrics.record(request.method, request.url.path, status, duration_s * 1000, rid)
+    route = _route_label(request)
+    HTTP_REQUESTS.labels(method=request.method, route=route, status=str(status)).inc()
+    HTTP_LATENCY.labels(method=request.method, route=route).observe(duration_s)
+    if request.url.path not in _NO_ACCESS_LOG or status >= 400:
+        logger.info(
+            "%s %s %s %.1fms", request.method, request.url.path, status, duration_s * 1000,
+            extra={"method": request.method, "path": request.url.path, "status": status,
+                   "duration_ms": round(duration_s * 1000, 1)},
+        )
+
+
 @app.middleware("http")
 async def metrics_middleware(request: Request, call_next):
     start = time.perf_counter()
     try:
         response = await call_next(request)
     except Exception:
-        metrics.record(request.method, request.url.path, 500, (time.perf_counter() - start) * 1000,
-                       request_id_var.get()[:8])
+        _observe(request, 500, time.perf_counter() - start)
         raise
-    duration_ms = (time.perf_counter() - start) * 1000
-    metrics.record(request.method, request.url.path, response.status_code, duration_ms,
-                   request_id_var.get()[:8])
-    logger.info("%s %s %s %.1fms", request.method, request.url.path, response.status_code, duration_ms)
+    _observe(request, response.status_code, time.perf_counter() - start)
     return response
 
 
+# Registered last so it is the outermost middleware: every log line and metric
+# recorded further in (auth, metrics, handlers) sees the request ID.
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    rid = new_request_id(request.headers.get("X-Request-ID"))
+    request.state.request_id = rid
+    token = request_id_var.set(rid)
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = rid
+        return response
+    finally:
+        request_id_var.reset(token)
+
+
 @app.get("/healthz")
+@limiter.exempt
 async def healthz():
+    """Liveness: the process is up and serving. No dependency calls."""
     return {"status": "ok"}
+
+
+@app.get("/readyz")
+@limiter.exempt
+async def readyz():
+    """Readiness: 503 unless SurrealDB and the Redis broker answer within READINESS_TIMEOUT.
+
+    Provider (LLM/embedding) health is reported from a TTL cache and never gates readiness.
+    """
+    from app.readiness import provider_health, readiness
+
+    checks = await readiness()
+    ready = all(checks.values())
+    providers = provider_health.peek()
+    body = {
+        "status": "ready" if ready else "not_ready",
+        "checks": {name: "ok" if ok else "error" for name, ok in checks.items()},
+        "providers": {name: "ok" if ok else "error" for name, ok in providers.items()} if providers else "unknown",
+    }
+    return JSONResponse(status_code=200 if ready else 503, content=body)
+
+
+@app.get("/metrics", include_in_schema=False)
+@limiter.exempt
+async def prometheus_metrics(request: Request):
+    """Prometheus scrape endpoint. Internal network (no proxy hop) or METRICS_TOKEN only."""
+    if not metrics_access_allowed(
+        request.client.host if request.client else None,
+        request.headers,
+        settings.METRICS_TOKEN,
+        settings.METRICS_ALLOW_PRIVATE_NETWORKS,
+    ):
+        return JSONResponse(status_code=403, content={"detail": "Forbidden"})
+
+    from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
+
+    from app.observability import refresh_celery_stats
+    from app.readiness import provider_health, readiness, redis_client
+
+    await readiness()
+    provider_health.peek()
+    try:
+        await asyncio.wait_for(refresh_celery_stats(redis_client()), timeout=settings.READINESS_TIMEOUT)
+    except asyncio.TimeoutError:
+        pass
+    return Response(content=generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
 
 app.include_router(query.router)
@@ -196,8 +260,6 @@ app.include_router(analytics.router)
 app.include_router(users_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(tasks_routes.router)
-
-import os
 
 from app.validation import validate_course_code, validate_filename
 

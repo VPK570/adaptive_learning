@@ -15,7 +15,9 @@
 
 ## Backend
 
-- **Auth:** Middleware in `server.py` validates JWT on every non-public request, sets `request.state.user`. Role checks via `require_role()` from `app/auth.py`. Public routes: `/auth`, `/health`, `/healthz`, `/docs`, `/openapi.json`, `/redoc`, `GET /chat-images/*`.
+- **Auth:** Middleware in `server.py` validates JWT on every non-public request, sets `request.state.user`. Role checks via `require_role()` from `app/auth.py`. Public routes: `/auth`, `/health`, `/healthz`, `/readyz`, `/docs`, `/openapi.json`, `/redoc`, `GET /chat-images/*`. `/metrics` skips JWT but allows only un-proxied private-network requests or `METRICS_TOKEN`.
+- **Probes & metrics:** `/healthz` = liveness, `/readyz` = SurrealDB + Redis (503 when down); provider health is TTL-cached and never gates readiness. Prometheus metrics in `app/observability.py`; Prometheus + Grafana in compose (localhost-only). See `docs/HOSTING.md`.
+- **DB access:** `get_db()` returns a `SurrealPool` (`app/db.py`, `SURREAL_POOL_SIZE` connections). Each call borrows a connection, so keep a transaction inside one `query()` string.
 - **Default users** (created on startup): `student@test.com`, `faculty@test.com`, `admin@test.com` — all password `password123`.
 - **DI:** routers read services from `request.app.state` (RAGPipeline, QueryEngine, CurriculumManager, KnowledgeStateManager). No IoC container.
 - **RAG pipeline:** Gatekeeper → Enrichment → Hybrid Retrieval (BM25+vector HNSW, RRF) → Generation → Verification → Citation.
