@@ -32,6 +32,10 @@ celery_app.config_from_object({
             "task": "app.tasks.nightly_scheduler_task",
             "schedule": crontab(hour=2, minute=0),
         },
+        "reap-stale-staging": {
+            "task": "app.tasks.reap_staging_task",
+            "schedule": crontab(minute=17),
+        },
     },
 })
 
@@ -304,3 +308,21 @@ def nightly_scheduler_task() -> dict:
     return {"status": "ok"}
 
 
+
+
+@celery_app.task(name="app.tasks.reap_staging_task")
+def reap_staging_task() -> dict:
+    """Remove ``~staging~`` chunks left by an ingest whose worker was killed."""
+    from app.rag import reap_stale_staging
+    reaped = _worker_loop.run_until_complete(reap_stale_staging())
+    return {"reaped": reaped}
+
+
+@signals.worker_ready.connect
+def reap_staging_on_startup(sender=None, **kwargs):
+    # Enqueue rather than run inline: worker_ready fires in the parent process,
+    # and a DB connection opened there would be shared with forked children.
+    try:
+        reap_staging_task.delay()
+    except Exception:
+        logger.exception("Could not enqueue the staging reaper at worker startup")

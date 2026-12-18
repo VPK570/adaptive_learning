@@ -50,6 +50,23 @@ async def mark_retrying(task_id: str, message: str) -> None:
     )
 
 
+async def revoke_if_pending(task_id: str, *, error: str = "Cancelled") -> str | None:
+    """Mark a task REVOKED unless it already reached a terminal state.
+
+    One conditional UPDATE, so a worker that persisted SUCCESS/FAILURE between the
+    caller's status check and this write is never overwritten. Returns the status
+    the record holds afterwards (None if there is no record).
+    """
+    db = await get_db()
+    await db.query(
+        "UPDATE ingest_task MERGE { status: 'REVOKED', error: $error, finished_at: $now }"
+        " WHERE task_id = $tid AND status NOT IN $terminal",
+        {"tid": task_id, "error": error, "now": time.time(), "terminal": sorted(TERMINAL_STATES)},
+    )
+    record = await get_task(task_id)
+    return record.get("status") if record else None
+
+
 def can_access(user: dict[str, Any], record: dict[str, Any] | None) -> bool:
     if record is None:
         return False

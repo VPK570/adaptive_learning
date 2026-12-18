@@ -80,8 +80,9 @@ async def revoke_task(task_id: str, user=Depends(require_role("faculty", "admin"
     # Cooperative revoke: the worker discards the queued task before it starts,
     # and its task_revoked handler removes the uploaded file.
     celery_app.control.revoke(task_id)
-    await task_registry.finish_task(task_id, "REVOKED", error="Cancelled")
-    return {"task_id": task_id, "status": "REVOKED"}
+    # Conditional write: if the worker finished in the meantime, its outcome stands.
+    status = await task_registry.revoke_if_pending(task_id, error="Cancelled")
+    return {"task_id": task_id, "status": status or "REVOKED"}
 
 
 @router.post("/scheduler/run")

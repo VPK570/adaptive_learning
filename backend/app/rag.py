@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import logging
+import time
 import uuid
 from typing import Any
 
@@ -72,7 +73,63 @@ STAGING_MARK = "~staging~"
 
 
 def staging_course_code(course_code: str) -> str:
-    return f"{course_code}{STAGING_MARK}{uuid.uuid4().hex}"
+    # The creation time is part of the code so the reaper can tell stale stages apart.
+    return f"{course_code}{STAGING_MARK}{int(time.time())}-{uuid.uuid4().hex}"
+
+
+def _parse_staging_code(stage_code: str) -> tuple[str, float]:
+    """Return (course_code, created_at) for a staging code; legacy codes report 0."""
+    course_code, _, suffix = stage_code.partition(STAGING_MARK)
+    stamp, sep, _ = suffix.partition("-")
+    try:
+        return course_code, float(stamp) if sep else 0.0
+    except ValueError:
+        return course_code, 0.0
+
+
+async def reap_stale_staging(
+    db=None, *, max_age_s: float | None = None, owner_window_s: float | None = None,
+) -> list[str]:
+    """Drop staged chunks a dead worker left behind.
+
+    A SIGKILL mid-ingest skips the ``_drop_staging`` cleanup, leaving rows under a
+    ``~staging~`` course code that nothing will ever commit. A stage is reaped when
+    it is older than ``max_age_s`` and its course has no in-flight ingest task
+    (a non-terminal ``ingest_task`` row younger than ``owner_window_s``) that
+    could still be writing to it. Returns the reaped staging codes.
+    """
+    from app.task_registry import TERMINAL_STATES
+
+    db = db or await get_db()
+    max_age_s = settings.STAGING_REAP_AGE_S if max_age_s is None else max_age_s
+    owner_window_s = settings.STAGING_OWNER_WINDOW_S if owner_window_s is None else owner_window_s
+    now = time.time()
+
+    codes: set[str] = set()
+    for table in ("text_chunk", "image_chunk"):
+        rows = await db.query(
+            f"SELECT course_code FROM {table} WHERE string::contains(course_code, $mark) GROUP BY course_code",
+            {"mark": STAGING_MARK},
+        ) or []
+        codes.update(r["course_code"] for r in rows if r.get("course_code"))
+
+    reaped = []
+    for code in sorted(codes):
+        course_code, created_at = _parse_staging_code(code)
+        if now - created_at < max_age_s:
+            continue
+        in_flight = await db.query(
+            "SELECT id FROM ingest_task WHERE course_code = $code AND status NOT IN $terminal"
+            " AND created_at > $since LIMIT 1",
+            {"code": course_code, "terminal": sorted(TERMINAL_STATES), "since": now - owner_window_s},
+        ) or []
+        if in_flight:
+            continue
+        await _drop_staging(db, code)
+        reaped.append(code)
+    if reaped:
+        logger.warning("Reaped %d stale staging version(s): %s", len(reaped), ", ".join(reaped))
+    return reaped
 
 
 async def _drop_staging(db, stage_code: str) -> None:
