@@ -40,6 +40,9 @@ class Settings:
     SELF_HOSTED_MULTIMODAL_EMBED: bool = os.getenv("SELF_HOSTED_MULTIMODAL_EMBED", "true").lower() == "true"
     SELF_HOSTED_FALLBACK: bool = os.getenv("SELF_HOSTED_FALLBACK", "false").lower() == "true"
     EMBEDDING_DIM: int = int(os.getenv("EMBEDDING_DIM", "0"))
+    # Dev/test convenience: apply pending schema migrations on first DB connect. In compose
+    # the one-shot `migrate` service does this and services only verify the schema.
+    AUTO_MIGRATE: bool = os.getenv("AUTO_MIGRATE", "false").lower() == "true"
 
     RERANK_ENABLED: bool = os.getenv("RERANK_ENABLED", "false").lower() == "true"
     RERANK_URL: str = os.getenv("RERANK_URL", "").rstrip("/")
