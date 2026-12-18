@@ -72,3 +72,13 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Shellcheck
+        run: shellcheck -x scripts/*.sh
+      - name: Backup script tests (archive, checksums, retention)
+        run: ./scripts/test_backup.sh
