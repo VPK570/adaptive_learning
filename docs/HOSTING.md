@@ -13,7 +13,7 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
 - GPU host always runs both compose files:
   `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d`
 - Never run `make deploy` (that deploys the EC2 demo; the CI `images` job publishes from `main` only, after tests pass).
-- Images: `ghcr.io/vpk570/adaptive_learning-backend|frontend:${TAG:-latest}`; pin with `TAG=sha-<short>`.
+- Images: `ghcr.io/vpk570/adaptive_learning-backend|frontend:${TAG:-latest}`; pin with `TAG=sha-<short>`. CI moves `latest` only after both images for a commit are pushed, so `latest` always names a matching backend/frontend pair.
 - Services: caddy (host 80/443), frontend :3000, backend :8001, worker (Celery, `--concurrency=4`),
   beat, redis, surrealdb (SurrealKV), chat (vLLM), embed (llama.cpp), storage-init (chown sidecar).
 

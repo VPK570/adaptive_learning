@@ -225,9 +225,10 @@ GitHub Actions (public repo — free minutes). One workflow, `.github/workflows/
 |-----|-------|------|
 | `backend` | — | `ruff` + `pytest` against an in-memory SurrealDB container. |
 | `frontend` | — | `eslint` + production build (strict type check). |
-| `images` | `backend`, `frontend` | Builds both Docker images. On PRs it only builds. On `main` it pushes to GHCR, tagged `sha-<short>` and `latest`. |
+| `images` | `backend`, `frontend` | Builds both Docker images. On PRs it only builds. On `main` it pushes each to GHCR tagged `sha-<short>` only. |
+| `promote` | `images` | `main` only: retags both `sha-<short>` images as `latest` (`docker buildx imagetools create`). Runs only if every image built, so `latest` is never a mix of old and new. |
 
-A failing check means no image is published. A newer push to `main` cancels the older run, so an older run can't overwrite `latest`. Pushing needs `packages: write`, which is granted only to the `images` job.
+A failing check means no image is published. A newer push to `main` cancels the older run, so an older run can't overwrite `latest`. Pushing needs `packages: write`, which is granted only to the `images` and `promote` jobs.
 
 Images:
 - `ghcr.io/vpk570/adaptive_learning-backend` (also used by `worker` and `beat`)
