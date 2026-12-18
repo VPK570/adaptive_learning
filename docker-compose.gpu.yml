@@ -111,6 +111,17 @@ services:
       - ./backend/storage:/app/storage
       - ./backend/uploads:/app/uploads
 
+  # Same embedding config as backend/worker so `migrate` records (and `migrate reindex`
+  # embeds with) the dimension the services will verify against.
+  migrate:
+    environment:
+      EMBEDDING_PROVIDER: self_hosted
+      SELF_HOSTED_EMBED_URL: http://embed:8000/v1
+      SELF_HOSTED_EMBED_MODEL: Qwen/Qwen3-VL-Embedding-8B
+      SELF_HOSTED_MULTIMODAL_EMBED: "true"
+      SELF_HOSTED_FALLBACK: "false"
+      EMBEDDING_DIM: "4096"
+
   backend:
     environment:
       LLM_PROVIDER: self_hosted

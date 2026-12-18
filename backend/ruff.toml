@@ -10,6 +10,8 @@ ignore = ["E501"]
 # W291/W293: trailing whitespace is INSIDE f-string SQL/prompt strings sent to
 # SurrealDB/LLM — removing it changes runtime payloads
 "app/config.py" = ["N802"]
+# N999: migration modules are named NNNN_slug.py so they sort and number themselves
+"app/migrations/*" = ["N999"]
 "app/query_engine.py" = ["E402"]
 "server.py" = ["E402"]
 "tests/conftest.py" = ["E402", "N813"]

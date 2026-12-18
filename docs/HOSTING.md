@@ -61,6 +61,48 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
   non-fatal (text falls back per-chunk, image batch skipped). `embed | stop: cancel task` is llama.cpp cancel noise.
 - Ingestion classification also calls the chat model; expect chat latency spikes during bulk ingest.
 
+## Schema migrations
+- The schema lives in numbered migrations under `backend/app/migrations/` (`0001_baseline.py`, ...).
+  Applied ones are recorded in the `schema_migration` table with a checksum; the HNSW dimension is in
+  `schema_meta:embedding`.
+- The one-shot `migrate` service (`python -m app.migrate`) runs on every `up` before backend, worker and
+  beat start (`service_completed_successfully`). It holds the `schema_lock:migrate` record while it works,
+  so parallel runs queue instead of racing.
+- backend/worker/beat never change the schema (compose forces `AUTO_MIGRATE=false`). On first DB connect
+  they check the version and the embedding dimension and exit with a clear error if the DB is behind,
+  newer than the image, has an edited migration, or was indexed at a different dimension.
+- Status: `docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm migrate python -m app.migrate --status`
+- Crashed runner left the lock behind (locks older than 30 min are broken automatically):
+  `docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm migrate python -m app.migrate unlock`
+- Adding a schema change: add `NNNN_slug.py` with a `SQL` string (next number). Never edit an applied
+  migration; its checksum is verified on every start.
+- Rolling back an image to one older than the DB schema fails closed ("schema is newer than this code").
+  Roll back the DB too (`make restore` from the backup taken before the upgrade) or roll forward.
+
+## Changing the embedding model / dimension (reindex)
+Changing `EMBEDDING_DIM` or the embedding model makes every stored vector and HNSW index stale. Services
+refuse to start until the DB is reindexed. Procedure:
+
+1. **Backup.** `make backup` (#121). Note the backup name; it is the rollback.
+2. **Quiesce.** Stop ingestion and API traffic so nothing writes vectors mid-reindex:
+   `docker compose -f docker-compose.yml -f docker-compose.gpu.yml stop worker beat backend frontend`
+3. **Configure.** Set the new embedding model and `EMBEDDING_DIM=<N>` in `backend/.env` (and in
+   `docker-compose.gpu.yml` for `migrate`, `backend`, `worker`). Make sure the `embed` service serves
+   the new model.
+4. **Dry run.** `docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm migrate python -m app.migrate reindex --dim <N>` prints what it will do.
+5. **Reindex.** `docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm migrate python -m app.migrate reindex --dim <N> --confirm`
+   It checks the provider really returns N-d vectors, takes the migration lock, drops the HNSW indexes,
+   re-embeds every `text_chunk`, `image_chunk`, `curriculum_chunk` row and the cached `course_topic`
+   vectors, recreates the indexes at N dims and records N in `schema_meta`. Search is down meanwhile.
+   Image chunks are re-embedded from their stored text description (image bytes are not kept in the DB);
+   re-upload a PDF to get multimodal image vectors back for it.
+6. **Verify.** The command fails unless row counts are unchanged, no vector has the wrong length, every
+   index reports N dims and an HNSW search returns hits. Then `... python -m app.migrate --status`, start
+   the stack (`docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d`), and run a chat query against an ingested course.
+7. **Rollback.** If the reindex or verification fails, or answers look wrong: stop the stack, put the old
+   model/`EMBEDDING_DIM` back in `backend/.env`, `make restore` the backup from step 1, and `up -d`.
+   A partly reindexed DB is not usable with either config, so always restore rather than resume.
+
 ## Useful commands
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.gpu.yml ps
