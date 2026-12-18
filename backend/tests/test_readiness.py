@@ -173,3 +173,30 @@ async def test_unreachable_redis_is_not_ready(monkeypatch):
     monkeypatch.setattr(readiness, "redis_client", lambda: client)
     assert await readiness._run("redis", readiness.check_redis) is False
     await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_readiness_timeout_does_not_cancel_shared_connect(monkeypatch):
+    """With no pool, readiness starts one detached connect and never cancels it on timeout."""
+    from app.db import SurrealDBManager
+
+    monkeypatch.setattr(SurrealDBManager, "_instance", None)
+    monkeypatch.setattr(SurrealDBManager, "_connect_task", None)
+    release = asyncio.Event()
+    connects = 0
+
+    async def hung_get_db():
+        nonlocal connects
+        connects += 1
+        await release.wait()
+        return None
+
+    monkeypatch.setattr(SurrealDBManager, "get_db", hung_get_db)
+    assert await readiness._run("surrealdb", readiness.check_surrealdb) is False
+    assert await readiness._run("surrealdb", readiness.check_surrealdb) is False
+    task = SurrealDBManager._connect_task
+    await asyncio.sleep(0)  # let the detached connect start
+    assert task is not None and not task.done()
+    assert connects == 1  # the second probe joined the in-flight connect
+    release.set()
+    await task

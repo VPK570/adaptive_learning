@@ -158,9 +158,29 @@ class SurrealPool:
             await self._discard(self._idle.pop())
 
 
+def _consume_connect_result(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("Background SurrealDB connect failed: %s", task.exception())
+
+
 class SurrealDBManager:
     _instance: Optional[SurrealPool] = None
     _lock = asyncio.Lock()
+    _connect_task: Optional[asyncio.Task] = None
+
+    @classmethod
+    def connect_in_background(cls) -> asyncio.Task:
+        """Start one detached get_db(), or return the one already running.
+
+        Probes with a deadline use this so their timeout never cancels the shared connect
+        path (retries, schema init, manager lock) half way through.
+        """
+        task = cls._connect_task
+        if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+            task = asyncio.get_running_loop().create_task(cls.get_db())
+            task.add_done_callback(_consume_connect_result)
+            cls._connect_task = task
+        return task
 
     @classmethod
     async def get_db(cls) -> SurrealPool:
@@ -199,10 +219,11 @@ class SurrealDBManager:
 
     @classmethod
     async def _connect_once(cls) -> AsyncSurreal:
+        logger.info("Creating SurrealDB instance: url=%s ns=%s db=%s",
+                    settings.SURREAL_URL, settings.SURREAL_NS, settings.SURREAL_DB)
+        instance = AsyncSurreal(settings.SURREAL_URL)
+
         async def _do_connect() -> AsyncSurreal:
-            logger.info("Creating SurrealDB instance: url=%s ns=%s db=%s",
-                        settings.SURREAL_URL, settings.SURREAL_NS, settings.SURREAL_DB)
-            instance = AsyncSurreal(settings.SURREAL_URL)
             await instance.connect()
             await instance.signin({
                 "user": settings.SURREAL_USER,
@@ -213,7 +234,14 @@ class SurrealDBManager:
             logger.info("SurrealDB schema initialization completed")
             return instance
 
-        return await asyncio.wait_for(_do_connect(), timeout=_CONNECT_TIMEOUT)
+        try:
+            return await asyncio.wait_for(_do_connect(), timeout=_CONNECT_TIMEOUT)
+        except BaseException:
+            try:
+                await instance.close()
+            except Exception:
+                pass
+            raise
 
     @classmethod
     async def _open_connection(cls) -> AsyncSurreal:
@@ -240,8 +268,16 @@ class SurrealDBManager:
 
     @classmethod
     async def health_check(cls, timeout: Optional[float] = None) -> bool:
+        """Ping SurrealDB. With a timeout, never connect inline: if there is no pool yet, start
+        (or join) a background connect and report unhealthy, so the deadline cannot cancel the
+        shared connect path and leak a half-open socket. Pool checkouts clean up on cancel."""
         async def _ping() -> None:
-            db = await cls.get_db()
+            db = cls._instance
+            if db is None:
+                if timeout is not None:
+                    cls.connect_in_background()
+                    raise ConnectionError("not connected; reconnect started in background")
+                db = await cls.get_db()
             await db.query("RETURN 1")
 
         try:

@@ -46,7 +46,8 @@ def redis_client():
 async def check_surrealdb() -> bool:
     from app.db import SurrealDBManager
 
-    return await SurrealDBManager.health_check()
+    # Pass the deadline down so health_check never runs the shared connect under it.
+    return await SurrealDBManager.health_check(timeout=settings.READINESS_TIMEOUT)
 
 
 async def check_redis() -> bool:
