@@ -75,7 +75,13 @@ export const chatApi = {
     const token = useAuthStore.getState().token;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${window.location.host}/query/ws`;
-    let ws = new WebSocket(url);
+    if (!token) {
+      queueMicrotask(() => callbacks.onError(new Error('Not authenticated')));
+      return { close: () => {}, cancel: () => {}, regenerate: () => {} };
+    }
+    // The server authenticates the handshake itself (before accepting), so the JWT travels as a
+    // subprotocol: browsers cannot set headers on a WebSocket, and a query string would be logged.
+    let ws = new WebSocket(url, ['bearer', token]);
     let authenticated = false;
     let closed = false;
 
@@ -88,15 +94,6 @@ export const chatApi = {
     const cleanup = () => {
       closed = true;
       if (ws) { ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null; ws.close(); ws = null; }
-    };
-
-    ws.onopen = () => {
-      if (!token) {
-        cleanup();
-        callbacks.onError(new Error('Not authenticated'));
-        return;
-      }
-      send({ type: 'auth', token });
     };
 
     ws.onmessage = (event) => {

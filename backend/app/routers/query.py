@@ -102,32 +102,60 @@ async def get_chunks(
     ]
 
 
-@router.websocket("/query/ws")
-async def query_ws(websocket: WebSocket):
+WS_AUTH_SUBPROTOCOL = "bearer"  # browsers can't set headers on a WebSocket; the JWT rides as a subprotocol
+
+
+def _ws_bearer_token(websocket: WebSocket) -> str | None:
+    """Token from ``Sec-WebSocket-Protocol: bearer, <jwt>`` (``new WebSocket(url, ['bearer', jwt])``)."""
+    offered = [p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",")]
+    if len(offered) == 2 and offered[0] == WS_AUTH_SUBPROTOCOL and 0 < len(offered[1]) <= 4096:
+        return offered[1]
+    return None
+
+
+async def _ws_authenticate(websocket: WebSocket) -> dict | None:
     from app.auth import decode_token, get_user_by_email
 
-    await websocket.accept()
+    token = _ws_bearer_token(websocket)
+    if token is None:
+        return None
     try:
-        first = await asyncio.wait_for(websocket.receive_json(), timeout=10.0)
-        token = first.get("token") if first.get("type") == "auth" else None
-        payload = decode_token(token) if isinstance(token, str) and len(token) <= 4096 else None
-        user = await get_user_by_email(payload.get("sub", "")) if payload else None
-        if not user or not user.get("is_active", True):
-            await websocket.close(code=4001)
-            return
-        await websocket.send_json({"type": "auth_ok"})
+        payload = decode_token(token)
+    except HTTPException:
+        return None
+    user = await get_user_by_email(str(payload.get("sub") or ""))
+    if not user or not user.get("is_active", True):
+        return None
+    return user
+
+
+def _limit_key(user: dict) -> str:
+    """Per-account limiter key: the stable user id, else the normalised email, so case variants of
+    one address can never count as separate accounts."""
+    return str(user.get("id") or user.get("email") or "").strip().lower()
+
+
+@router.websocket("/query/ws")
+async def query_ws(websocket: WebSocket):
+    # Authenticate BEFORE accepting: an unauthenticated client never gets an open socket. Closing
+    # before accept makes Starlette deny the handshake (close code 1008, policy violation).
+    # Course access is checked per query below, since one socket can serve several courses.
+    try:
+        user = await _ws_authenticate(websocket)
     except Exception:
-        try:
-            await websocket.close(code=4001)
-        except Exception:
-            pass
+        logger.exception("WS auth failed")
+        user = None
+    if user is None:
+        await websocket.close(code=1008)
         return
+    await websocket.accept(subprotocol=WS_AUTH_SUBPROTOCOL)
+    await websocket.send_json({"type": "auth_ok"})
 
     # One pending query slot (latest wins) and at most one generation task at a time. Each
     # generation has its own cancel event, so cancelling one can never touch the consumer loop
     # or a later generation. Every accepted query holds a per-user QueryLease (ws_limits) that is
     # released when its generation finishes or is cancelled, superseded or disconnected.
-    uid = user.get("email", "")
+    limit_key = _limit_key(user)
     limiter = ws_limits.limiter
     query_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
     last_query_data = None
@@ -156,7 +184,7 @@ async def query_ws(websocket: WebSocket):
         query_queue.put_nowait((data, lease))
 
     async def start_query(data) -> bool:
-        lease, code, retry_after = limiter.try_start_query(uid)
+        lease, code, retry_after = limiter.try_start_query(limit_key)
         if lease is None:
             if code == "busy":
                 msg = {"type": "error", "code": "busy",
@@ -305,13 +333,13 @@ async def query_ws(websocket: WebSocket):
     recv_task = asyncio.create_task(receiver())
     run_task = asyncio.create_task(runner())
     conn["recv_task"] = recv_task
-    limiter.register_connection(uid, handle)
+    limiter.register_connection(limit_key, handle)
     try:
         # The connection lives as long as the receiver (or until a newer connection of the same
         # user evicts it); the runner only ends by cancellation. asyncio.wait never raises.
         await asyncio.wait([recv_task])
     finally:
-        limiter.unregister_connection(uid, handle)
+        limiter.unregister_connection(limit_key, handle)
         cancel_active()
         run_task.cancel()
         recv_task.cancel()

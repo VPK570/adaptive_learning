@@ -116,7 +116,7 @@ Delete an ingested curriculum document, its chunks, and extracted course topics/
 
 **`WS /query/ws`**
 
-WebSocket endpoint for real-time tutoring. First message must be `{"type": "auth", "token": "<jwt>"}`; then send `{"type": "query", "data": {...QueryRequest}}`. Server frames:
+WebSocket endpoint for real-time tutoring. Authenticate in the handshake by offering the subprotocols `bearer, <jwt>` (browser: `new WebSocket(url, ["bearer", jwt])`); the server accepts with subprotocol `bearer` and sends `{"type": "auth_ok"}`. A missing/invalid token or inactive user is rejected before accept (close code 1008). Then send `{"type": "query", "data": {...QueryRequest}}`. Server frames:
 
 - `thinking` — one line describing the chosen teaching approach (topic, mastery, strategy, target Bloom level)
 - `content` — answer text. Concept answers stream in pieces; problem-solving / answer-seeking answers arrive as **one** frame after the output guardrails have run

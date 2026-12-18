@@ -9,6 +9,13 @@ Three limits, each disabled when set to 0 or less:
   reloaded tab is never locked out by its own dead predecessor;
 - running queries per user: a query while the user already has this many is refused ("busy");
 - queries per rolling minute per user: refused ("rate_limited") once the window is full.
+
+Eviction tradeoff (deliberate): evicting the oldest connection means one account can knock its
+own other tab offline, and anyone holding the account's token can do the same. Rejecting the
+newest instead would lock a user out after a reload until the dead socket times out, which is the
+common case; a token holder can already act as the user, so eviction adds no new power. The
+frontend never auto-reconnects after a 4000 close, so two tabs cannot evict each other in a loop.
+Connections are keyed by the caller's account key (user id, else lower-cased email).
 """
 from __future__ import annotations
 
