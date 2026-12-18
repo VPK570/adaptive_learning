@@ -1,0 +1,40 @@
+   Course Code                    Course Title                 L     T       P       C
+    BXYZ101                  Applied Hydrology                 3     0       0       3
+   Pre-requisite      Fluid Mechanics                           Syllabus Version
+                                                                         1
+Course Objectives
+1. Introduce the hydrologic cycle and its measurement.
+2. Teach design of drainage structures.
+
+Course Outcomes
+1. Explain the components of the hydrologic cycle and rainfall
+measurement.
+2. Design urban drainage channels and culverts using hydrographs.
+3. Estimate groundwater flow to wells in confined aquifers.
+Module:1              Hydrologic Cycle                                       6 hours
+Rainfall Measurement- (Rain gauges, Radar, Satellite), Evaporation and transpiration.
+Infiltration indices, the water budget equation.
+                      Surface Runoff and
+Module:2                                                                         8 hours
+                      Drainage Design
+Introduction to Hydrographs, Unit hydrograph theory, applications of hydrographs - flood
+routing, reservoir routing, and channel routing, Culvert Design-Inlet control and outlet
+control. Open channel drainage.
+Module:3              Groundwater                                            7 hours
+  Aquifer properties, Darcy law, Steady flow to wells - (confined, unconfined), Well
+  interference.
+  Module:4              Contemporary Issues                                  2 hours
+  Industry Expert Guest Lectures
+                                           Total Lecture Hours:             23 hours
+  Text Book(s)
+1. A Author, "Hydrology Basics", Example Press, 2nd Edition, 2020
+  Reference Books
+1. B Writer, "Groundwater Handbook", Sample
+   Publishers, 3rd Edition, 2019
+  Indicative Experiments
+  1. Measurement of infiltration rate using double ring                       2 hours
+  2. Pumping test analysis for
+                                                                              4 hours
+  confined aquifer
+                                              Total Laboratory Hours:       6 hours
+Mode of Evaluation : Continuous Assessment Test
