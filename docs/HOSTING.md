@@ -22,6 +22,23 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
 - Run `make check-config` before deploying: it validates both compose files, the Caddyfile, and
   Caddy/Next/backend route parity.
 
+## Health probes
+- `/healthz`: liveness. Always 200 while the process runs; used by the image's HEALTHCHECK.
+- `/readyz`: readiness. 503 unless SurrealDB and the Redis broker each answer within 2 s. Point load
+  balancers and uptime monitors here. The compose `backend` healthcheck uses it, so
+  `docker compose ps` shows the backend unhealthy while a dependency is down.
+- `/health`: human-readable dependency report, always 200, includes LLM/embedding providers. Provider
+  probes are cached for 30 s, so a public endpoint cannot be used to hammer external APIs. Provider
+  outages are deliberately not part of readiness.
+- `worker`: `celery inspect ping` against its own node every 60 s. `beat`: runs with
+  `app.beat_heartbeat:HeartbeatScheduler`, which touches `/tmp/celery-beat-heartbeat` on every tick
+  (`--max-interval 30`); the healthcheck (`python -m app.beat_heartbeat`) fails when the file is
+  missing or older than 120 s (`BEAT_HEARTBEAT_MAX_AGE_S`), so a hung or dead beat shows unhealthy.
+- `/readyz` probes only the existing SurrealDB connection. If there is none, it starts one shared
+  background reconnect and answers 503; its 2 s timeout never cancels a reconnect in progress.
+- `/health` refreshes the provider cache single-flight: concurrent requests share one probe.
+- Not covered yet (#123): metrics export, alerting rules and a runbook.
+
 ## Local models (no cloud LLM/embedding)
 - chat: vLLM `v0.34.0`; model `cyankiwi/Qwen3-VL-8B-Instruct-AWQ-4bit`; alias `local-vlm`;
   `--max-model-len 8192 --gpu-memory-utilization 0.90`; `ipc: host`; `HF_HOME=/models/hf-cache`.

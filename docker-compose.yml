@@ -90,7 +90,9 @@ services:
     mem_limit: 4g
     logging: *default-logging
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/healthz')"]
+      # Readiness, not liveness: unhealthy while SurrealDB or Redis is unreachable.
+      # The image's own HEALTHCHECK stays on the cheap /healthz.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/readyz', timeout=5)"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -127,8 +129,13 @@ services:
     restart: unless-stopped
     mem_limit: 4g
     logging: *default-logging
+    # Fails when this worker cannot answer a broker ping (stalled, or Redis down).
     healthcheck:
-      disable: true
+      test: ["CMD-SHELL", "celery -A app.tasks inspect ping -d celery@$$HOSTNAME --timeout 10 >/dev/null"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 60s
     command: celery -A app.tasks worker --loglevel=info --concurrency=4
     depends_on:
       redis:
@@ -157,9 +164,15 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     logging: *default-logging
+    # Beat has no ping endpoint. HeartbeatScheduler touches a file on every tick (at least every
+    # 30 s via --max-interval); the check fails when it is older than 120 s, i.e. beat is hung or dead.
     healthcheck:
-      disable: true
-    command: celery -A app.tasks beat --loglevel=info
+      test: ["CMD", "python", "-m", "app.beat_heartbeat"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    command: celery -A app.tasks beat --loglevel=info -S app.beat_heartbeat:HeartbeatScheduler --max-interval 30
     depends_on:
       redis:
         condition: service_healthy
