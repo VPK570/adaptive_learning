@@ -23,9 +23,21 @@ def _broker_url() -> str:
 
 
 async def check_surrealdb() -> bool:
-    from app.db import SurrealDBManager
+    """Probe the current connection only; never run the shared reconnect under our timeout.
 
-    return await SurrealDBManager.health_check()
+    SurrealDBManager.health_check() goes through _get_instance(), which may reconnect (up to
+    5 x 30 s, holding the manager lock). Wrapping that in wait_for() would cancel a reconnect
+    half way and leak the half-open socket. Instead: with no live connection, start (or join)
+    a background reconnect that is not tied to this request and report not ready.
+    """
+    from app.db import SurrealDBManager, _is_alive
+
+    instance = SurrealDBManager._instance
+    if instance is None or not _is_alive(instance):
+        SurrealDBManager.reconnect_in_background()
+        return False
+    await instance.query("RETURN 1")
+    return True
 
 
 async def check_redis() -> bool:

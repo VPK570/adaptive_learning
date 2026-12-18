@@ -72,3 +72,90 @@ def test_health_caches_provider_probes(monkeypatch):
         for _ in range(3):
             assert client.get("/health").status_code == 200
     assert probe.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_health_provider_refresh_is_single_flight(monkeypatch):
+    from app.routers import query
+    monkeypatch.setitem(query._provider_health, "status", None)
+    started = asyncio.Event()
+
+    async def slow_probe():
+        started.set()
+        await asyncio.sleep(0.05)
+        return {"llm": True, "embeddings": True}
+
+    probe = AsyncMock(side_effect=slow_probe)
+    with patch("app.provider_router.router.health_status", new=probe):
+        results = await asyncio.gather(*(query._cached_provider_health() for _ in range(5)))
+    assert probe.await_count == 1
+    assert all(r == {"llm": True, "embeddings": True} for r in results)
+
+
+@pytest.mark.asyncio
+async def test_readyz_timeout_does_not_cancel_shared_reconnect(monkeypatch):
+    """A hung reconnect keeps running in the background after the readiness check gives up."""
+    from app.db import SurrealDBManager
+
+    monkeypatch.setattr(readiness, "CHECK_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(SurrealDBManager, "_instance", None)
+    monkeypatch.setattr(SurrealDBManager, "_reconnect_task", None)
+    release = asyncio.Event()
+    connects = 0
+
+    async def hung_get_instance():
+        nonlocal connects
+        connects += 1
+        await release.wait()
+        return object()
+
+    monkeypatch.setattr(SurrealDBManager, "_get_instance", hung_get_instance)
+    with patch.dict(readiness.CHECKS, {"surrealdb": readiness.check_surrealdb}, clear=True):
+        assert await readiness.readiness() == {"surrealdb": False}
+        assert await readiness.readiness() == {"surrealdb": False}
+    task = SurrealDBManager._reconnect_task
+    assert task is not None and not task.done() and not task.cancelled()
+    assert connects == 1  # second probe joined the in-flight reconnect
+    release.set()
+    await task
+
+
+@pytest.mark.asyncio
+async def test_readyz_probes_live_connection(monkeypatch):
+    from app.db import SurrealDBManager
+
+    class Live:
+        recv_task = None
+        query = AsyncMock(return_value=[1])
+
+    monkeypatch.setattr(SurrealDBManager, "_instance", Live())
+    assert await readiness.check_surrealdb() is True
+    Live.query.assert_awaited_once_with("RETURN 1")
+
+
+def test_beat_heartbeat_age(tmp_path, monkeypatch):
+    from app import beat_heartbeat
+
+    hb = tmp_path / "hb"
+    monkeypatch.setattr(beat_heartbeat, "HEARTBEAT_FILE", hb)
+    assert beat_heartbeat.main() == 1  # missing
+    beat_heartbeat.touch(hb)
+    assert beat_heartbeat.main() == 0
+    import os
+    old = hb.stat().st_mtime - beat_heartbeat.MAX_AGE_S - 10
+    os.utime(hb, (old, old))
+    assert beat_heartbeat.main() == 1
+
+
+def test_heartbeat_scheduler_touches_file_on_tick(tmp_path, monkeypatch):
+    from celery.beat import PersistentScheduler
+
+    from app import beat_heartbeat
+
+    hb = tmp_path / "hb"
+    monkeypatch.setattr(beat_heartbeat, "HEARTBEAT_FILE", hb)
+    monkeypatch.setattr(beat_heartbeat, "touch", lambda path=hb: path.write_text("x"))
+    monkeypatch.setattr(PersistentScheduler, "tick", lambda self, *a, **k: 7.0)
+    sched = object.__new__(beat_heartbeat.HeartbeatScheduler)
+    assert sched.tick() == 7.0
+    assert hb.exists()

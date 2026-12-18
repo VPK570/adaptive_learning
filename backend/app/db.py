@@ -60,10 +60,16 @@ class ResilientDB:
         return _call
 
 
+def _consume_reconnect_result(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning("Background SurrealDB reconnect failed: %s", task.exception())
+
+
 class SurrealDBManager:
     _instance: Optional[AsyncSurreal] = None
     _lock = asyncio.Lock()
     _proxy: Optional["ResilientDB"] = None
+    _reconnect_task: Optional[asyncio.Task] = None
 
     @classmethod
     async def get_db(cls) -> "ResilientDB":
@@ -123,6 +129,20 @@ class SurrealDBManager:
             return instance
 
         return await asyncio.wait_for(_do_connect(), timeout=_CONNECT_TIMEOUT)
+
+    @classmethod
+    def reconnect_in_background(cls) -> asyncio.Task:
+        """Start one detached reconnect, or return the one already running.
+
+        Callers with a deadline (readiness probes) use this so their timeout never cancels the
+        shared connect path mid-attempt.
+        """
+        task = cls._reconnect_task
+        if task is None or task.done():
+            task = asyncio.get_running_loop().create_task(cls._get_instance())
+            task.add_done_callback(_consume_reconnect_result)
+            cls._reconnect_task = task
+        return task
 
     @classmethod
     async def health_check(cls) -> bool:
