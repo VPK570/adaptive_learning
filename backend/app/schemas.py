@@ -121,6 +121,12 @@ class AdaptiveQuizRequest(BaseModel):
     count: int = Field(5, ge=1, le=20)
 
 
+class AnswerQuestionRequest(BaseModel):
+    quiz_id: str = Field(..., max_length=100)
+    q_index: int = Field(..., ge=0, le=49)
+    answer_index: int = Field(..., ge=0, le=9)
+
+
 class SaveQuizRequest(BaseModel):
     course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
     topic: str = Field(..., max_length=MAX_TOPIC_LENGTH)

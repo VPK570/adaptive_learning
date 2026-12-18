@@ -149,13 +149,24 @@ export default function QuizPage() {
     }
   };
 
-  const handleSelectOption = (index: number) => {
-    if (answered) return;
+  const handleSelectOption = async (index: number) => {
+    if (answered || !quizId) return;
+    const qIndex = currentIndex;
     setSelectedOption(index);
     setAnswered(true);
-    const updated = [...questions];
-    updated[currentIndex] = { ...updated[currentIndex], user_answer_index: index, is_correct: index === updated[currentIndex].correct_index };
-    setQuestions(updated);
+    try {
+      // The answer key never reaches the client before an answer: the server grades and reveals it.
+      const res = await quizApi.answer(quizId, qIndex, index);
+      setQuestions(prev => prev.map((item, i) => i === qIndex ? {
+        ...item, user_answer_index: res.user_answer_index, is_correct: res.is_correct,
+        correct_index: res.correct_index, explanation: res.explanation,
+      } : item));
+      setSelectedOption(res.user_answer_index);
+    } catch {
+      setSelectedOption(null);
+      setAnswered(false);
+      showToast('Could not check your answer. Please try again.', 'error');
+    }
   };
 
   const saveResults = async (finished: QuizQuestion[]) => {
@@ -169,6 +180,8 @@ export default function QuizPage() {
       });
       // later retakes of these questions are graded against the saved copy
       if (res.id) setQuizId(res.id);
+      // show the server's grading, not anything computed locally
+      if (res.questions?.length === finished.length) setQuestions(res.questions);
       setSaved(true);
       queryClient.invalidateQueries({ queryKey: ['quiz-saved', courseCode] });
       queryClient.invalidateQueries({ queryKey: ['review-queue', courseCode] });
@@ -484,7 +497,7 @@ export default function QuizPage() {
                   })}
                 </div>
 
-                {answered && (
+                {answered && q.correct_index != null && (
                   <div className={styles.feedbackArea}>
                     <div style={{ display: 'flex', gap: 'var(--space-3)', alignItems: 'flex-start' }}>
                       <div style={{ padding: 'var(--space-2)', borderRadius: 'var(--radius-md)', background: 'rgba(78, 222, 163, 0.2)', color: 'var(--color-secondary)' }}>

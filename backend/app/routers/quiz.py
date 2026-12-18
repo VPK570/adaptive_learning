@@ -11,7 +11,7 @@ from app.knowledge_state import BLOOM_LABELS
 from app.llm_json import safe_json_parse
 from app.planner import heuristic_topic
 from app.provider_router import router as client
-from app.schemas import AdaptiveQuizRequest, QuizRequest, SaveQuizRequest
+from app.schemas import AdaptiveQuizRequest, AnswerQuestionRequest, QuizRequest, SaveQuizRequest
 from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
 
 router = APIRouter()
@@ -25,13 +25,14 @@ def _normalize_topic(topic: str, syllabus: list[str]) -> str:
 
 
 def _public_questions(questions: list[dict]) -> list[dict]:
+    """What a student sees before answering: no answer key and no explanation. Both stay in the
+    stored draft; the key is revealed per question by /quiz/answer (which locks that answer) or
+    for the whole quiz by /quiz/save."""
     out = []
     for i, q in enumerate(questions):
         out.append({
             "question": q.get("question", ""),
             "options": q.get("options", []),
-            "correct_index": q.get("correct_index"),
-            "explanation": q.get("explanation", ""),
             "bloom_level": q.get("bloom_level"),
             "q_index": i,
             "user_answer_index": -1,
@@ -119,8 +120,9 @@ async def _store_draft(user_email: str, course_code: str, topic: str, questions:
     db = await get_db()
     res = await db.query(
         "CREATE quiz_draft CONTENT { user_id: $uid, course_code: $cc, topic: $t, questions: $q, adaptive: $a, "
-        "reason: $r, created_at: time::now() } RETURN id",
-        {"uid": user_email, "cc": course_code, "t": topic, "q": questions, "a": adaptive, "r": reason},
+        "reason: $r, answers: $ans, created_at: time::now() } RETURN id",
+        {"uid": user_email, "cc": course_code, "t": topic, "q": questions, "a": adaptive, "r": reason,
+         "ans": [-1] * len(questions)},
     )
     return str(res[0]["id"])
 
@@ -175,20 +177,87 @@ async def review_due(course_code: str, request: Request, user: dict = Depends(ge
     return {"due": due, "recommended": rec}
 
 
-async def _load_source_questions(source_id: str, user_email: str) -> tuple[list[dict], str, bool] | None:
-    """Questions with the answer key, from a draft (first attempt) or a saved quiz (retake)."""
-    db = await get_db()
+def _source_table(source_id: str) -> str:
     table = source_id.split(":", 1)[0] if ":" in source_id else ""
-    if table not in ("quiz_draft", "quiz"):
+    return table if table in ("quiz_draft", "quiz") else ""
+
+
+async def _load_source_row(source_id: str, user_email: str) -> dict | None:
+    table = _source_table(source_id)
+    if not table:
         return None
+    db = await get_db()
     rows = await db.query(
         f"SELECT * FROM {table} WHERE id = type::record($id) AND user_id = $uid LIMIT 1",
         {"id": source_id, "uid": user_email},
     ) or []
-    if not rows:
-        return None
-    row = rows[0]
-    return list(row.get("questions") or []), row.get("topic") or "", table == "quiz"
+    return rows[0] if rows else None
+
+
+def _locked_answers(row: dict, n: int) -> list[int]:
+    raw = row.get("answers")
+    if not isinstance(raw, list) or len(raw) != n:
+        return [-1] * n
+    out = []
+    for a in raw:
+        try:
+            out.append(int(a))
+        except (TypeError, ValueError):
+            out.append(-1)
+    return out
+
+
+@router.post("/quiz/answer")
+async def answer_question(
+    body: AnswerQuestionRequest,
+    user: dict = Depends(get_current_user_from_request),
+):
+    """Grade one question for immediate feedback. On a first attempt (quiz_draft) the first answer
+    is locked, so the revealed key cannot be used to change it before /quiz/save."""
+    user_email = user.get("email", "")
+    row = await _load_source_row(body.quiz_id, user_email)
+    if row is None:
+        raise HTTPException(404, "Quiz not found")
+    await ensure_course_access(user, row.get("course_code") or "")
+    questions = list(row.get("questions") or [])
+    if not 0 <= body.q_index < len(questions):
+        raise HTTPException(400, "Question index out of range")
+    q = questions[body.q_index]
+    if not 0 <= body.answer_index < len(q.get("options") or []):
+        raise HTTPException(400, "Answer index out of range")
+
+    answer = body.answer_index
+    if _source_table(body.quiz_id) == "quiz_draft":
+        db = await get_db()
+        for _ in range(5):
+            locked = _locked_answers(row, len(questions))
+            if locked[body.q_index] >= 0:
+                answer = locked[body.q_index]
+                break
+            new = list(locked)
+            new[body.q_index] = body.answer_index
+            # compare-and-set so concurrent answers to the same draft cannot overwrite each other
+            updated = await db.query(
+                "UPDATE type::record($id) SET answers = $new WHERE user_id = $uid AND "
+                "(answers = $old OR answers = NONE) RETURN AFTER",
+                {"id": body.quiz_id, "uid": user_email, "new": new,
+                 "old": row.get("answers") if isinstance(row.get("answers"), list) else locked},
+            )
+            if updated:
+                break
+            row = await _load_source_row(body.quiz_id, user_email)
+            if row is None:
+                raise HTTPException(404, "Quiz not found")
+        else:
+            raise HTTPException(409, "Could not record the answer, please retry")
+
+    return {
+        "q_index": body.q_index,
+        "user_answer_index": answer,
+        "is_correct": answer == q.get("correct_index"),
+        "correct_index": q.get("correct_index"),
+        "explanation": q.get("explanation", ""),
+    }
 
 
 @router.post("/quiz/save")
@@ -203,39 +272,42 @@ async def save_quiz(
     topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
     user_email = user.get("email", "")
 
+    if not body.quiz_id:
+        # Without a quiz id there is no stored answer key to grade against, and client-reported
+        # correctness/score is never trusted.
+        raise HTTPException(400, "quiz_id is required")
+    row = await _load_source_row(body.quiz_id, user_email)
+    if row is None or (row.get("course_code") and row.get("course_code") != course_code):
+        raise HTTPException(404, "Quiz not found")
+    stored = list(row.get("questions") or [])
+    topic = row.get("topic") or topic
+    retake = _source_table(body.quiz_id) == "quiz"
+
     answers = [q.get("user_answer_index", -1) if isinstance(q, dict) else -1 for q in body.questions]
+    if len(answers) != len(stored):
+        raise HTTPException(400, "Answer count does not match the quiz")
+    if not retake:
+        # an answer locked by /quiz/answer (its key was already revealed) wins over what the client sends now
+        locked = _locked_answers(row, len(stored))
+        answers = [lk if lk >= 0 else a for lk, a in zip(locked, answers)]
+
+    # Grade only from the stored key; client is_correct/score are ignored.
     graded: list[dict] = []
-    trusted = False
-    retake = False
-    if body.quiz_id:
-        loaded = await _load_source_questions(body.quiz_id, user_email)
-        if loaded is None:
-            raise HTTPException(404, "Quiz not found")
-        stored, stored_topic, retake = loaded
-        topic = stored_topic or topic
-        if len(answers) != len(stored):
-            raise HTTPException(400, "Answer count does not match the quiz")
-        for q, ans in zip(stored, answers):
-            try:
-                ans = int(ans)
-            except (TypeError, ValueError):
-                ans = -1
-            graded.append({**q, "user_answer_index": ans, "is_correct": ans == q.get("correct_index")})
-        trusted = True
-    else:
-        # Legacy client without a quiz id: store for the student's history, but client-reported
-        # correctness is never used as evidence about what they know.
-        graded = list(body.questions)
+    for q, ans in zip(stored, answers):
+        try:
+            ans = int(ans)
+        except (TypeError, ValueError):
+            ans = -1
+        graded.append({**q, "user_answer_index": ans, "is_correct": ans == q.get("correct_index")})
 
     score = sum(1 for q in graded if q.get("is_correct"))
     source = "quiz_retake" if retake else "quiz"
-    if trusted:
-        for q in graded:
-            bloom_level = q.get("bloom_level")
-            if q.get("user_answer_index", -1) < 0:
-                continue  # unanswered: no evidence either way
-            if isinstance(bloom_level, int) and 1 <= bloom_level <= 6:
-                await ks.update_state(user_email, course_code, topic, bloom_level, bool(q.get("is_correct")), source=source)
+    for q in graded:
+        bloom_level = q.get("bloom_level")
+        if q.get("user_answer_index", -1) < 0:
+            continue  # unanswered: no evidence either way
+        if isinstance(bloom_level, int) and 1 <= bloom_level <= 6:
+            await ks.update_state(user_email, course_code, topic, bloom_level, bool(q.get("is_correct")), source=source)
 
     db = await get_db()
     result = await db.query(
@@ -247,7 +319,7 @@ async def save_quiz(
     if body.quiz_id and body.quiz_id.startswith("quiz_draft:"):
         await db.query("DELETE type::record($id)", {"id": body.quiz_id})
     await log_event(user_email, course_code, "quiz_completed", {
-        "topic": topic, "score": score, "total": len(graded), "trusted": trusted, "retake": retake,
+        "topic": topic, "score": score, "total": len(graded), "trusted": True, "retake": retake,
         "adaptive": bool(body.adaptive),
         "items": [{"bloom": q.get("bloom_level"), "correct": bool(q.get("is_correct"))} for q in graded],
     })

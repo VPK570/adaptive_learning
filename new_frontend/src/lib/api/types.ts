@@ -68,8 +68,9 @@ export interface CourseStats {
 export interface QuizQuestion {
   question: string;
   options: string[];
-  correct_index: number;
-  explanation: string;
+  /** Absent until the question is answered (POST /quiz/answer) or the quiz is saved. */
+  correct_index?: number;
+  explanation?: string;
   user_answer_index?: number;
   is_correct?: boolean;
   bloom_level?: number;
@@ -83,6 +84,14 @@ export interface GeneratedQuiz {
   reason?: string;
   bloom_levels?: number[];
   questions: QuizQuestion[];
+}
+
+export interface AnswerResult {
+  q_index: number;
+  user_answer_index: number;
+  is_correct: boolean;
+  correct_index: number;
+  explanation: string;
 }
 
 export interface SaveQuizResponse {
