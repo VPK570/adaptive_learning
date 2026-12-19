@@ -116,7 +116,7 @@ Delete an ingested curriculum document, its chunks, and extracted course topics/
 
 **`WS /query/ws`**
 
-WebSocket endpoint for real-time Socratic chat streaming. Authenticates via `token` query param or first auth message; streams `thinking`, `content`, `metadata`, and `done` (including `message_id`) frames.
+WebSocket endpoint for real-time Socratic chat streaming. Authenticates via `token` query param or first auth message; streams `thinking`, `content`, `metadata`, and `done` (including `message_id` and, for students, a `rewards` summary) frames.
 
 The `metadata` frame carries the query outcome: `verified`, `out_of_scope` (from the gatekeeper's verdict; `null` when the gatekeeper call failed), `refused`, `gatekeeper_failed` and `generation_error`. Each answered question is stored in `query_log` and as a `chat_question` learning event.
 
@@ -601,6 +601,44 @@ Revoke/terminate a running background task. Requires `faculty` or `admin` role.
 **`POST /scheduler/run`**
 
 Manually trigger the nightly spaced-repetition scheduler. Requires `admin` role.
+
+---
+
+### Rewards
+
+XP, streaks, badges and leaderboards for students (issue #99). Always on; there is no opt-out from the leaderboard. Rewards never gate content.
+
+XP is awarded server-side only, idempotently per source:
+
+| Action | XP | Limit |
+|---|---|---|
+| Correct quiz answer (`POST /quiz/{id}/answer`) | `5 × bloom_level` (5 if unknown) | First correct answer per question, ever (retakes earn nothing) |
+| Flashcard review (`POST /flashcards/saved/{id}/review` or `record` with `results`) | 1 | Once per card per UTC day |
+| Tutor question (WebSocket `/query/ws`) | 2 | 10 XP/day; nothing for out-of-scope, refused or failed answers |
+| Streak bonus | 10 / 25 / 50 / 100 at 3 / 7 / 14 / 30 days | Not counted toward the daily cap |
+
+Each student can earn at most **200 XP per course per UTC day** (bonuses excluded). An action that would go over the cap gets the remainder; once capped, the source is not used up and can earn on a later day. Thumbs-up/down feedback never earns XP.
+
+The **streak** counts consecutive UTC days with any qualifying activity (answering a quiz question, reviewing a flashcard, recording a flashcard session, asking an on-syllabus question). Missing a day restarts it at 1 with no penalty.
+
+Quiz answer/save, flashcard review/record responses and the chat `done` frame include `rewards` (or `null` for non-students):
+```json
+{ "xp_awarded": 10, "xp_total": 130, "level": 3, "streak_days": 4,
+  "new_badges": [{ "code": "first_quiz", "name": "First Steps", "description": "Complete your first quiz.", "icon": "flag" }],
+  "duplicate": false, "capped": false }
+```
+
+**`GET /rewards/me?course_code=`** — students only. XP total, `level`, `xp_into_level`, `xp_for_next_level`, `progress` (0–1), `streak_days`, `best_streak`, `active_today`, `xp_today`, `daily_cap`, earned `badges`, `badges_total`, and the 10 most recent `recent_events`.
+
+**`GET /rewards/badges?course_code=`** — students only. The full catalog (10 badges) with `earned` / `earned_at` per badge. Badges are per course: `first_quiz`, `quiz_10`, `perfect_quiz` (all correct, 3+ questions), `streak_7`, `streak_30`, `flashcards_50`, `topic_mastered` (mastery ≥ 0.7 on any topic), `course_explorer` (tutor questions on 5 topics), `curious_mind` (25 tutor questions), `level_5`.
+
+**`GET /rewards/leaderboard?course_code=&period=week|all`** — anyone with access to the course (enrolled students, the owning faculty, admins). Top 20 by XP for the ISO week (Monday 00:00 UTC) or all time, with competition ranking (1, 2, 2, 4). Entries carry `display_name` (the user's name, or the part of their email before `@`), never the email:
+```json
+{ "course_code": "BAECE102", "period": "week", "week_start": "2026-12-14T00:00:00+00:00",
+  "entries": [{ "rank": 1, "display_name": "Ada Lovelace", "xp": 240, "is_me": true }],
+  "me": { "rank": 1, "display_name": "Ada Lovelace", "xp": 240, "is_me": true },
+  "participants": 12 }
+```
 
 ---
 

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { LayoutDashboard, ClipboardCheck, Layers, Activity, BarChart2, LogOut } from 'lucide-react';
+import { LayoutDashboard, ClipboardCheck, Layers, Activity, BarChart2, LogOut, Trophy } from 'lucide-react';
 import { useAuthStore } from '@/lib/store/authStore';
 import Modal from './Modal';
 import styles from './Sidebar.module.css';
@@ -16,6 +16,7 @@ export default function Sidebar({ navRole, activeNavKey, isOpen, onClose }) {
       { key: 'quiz', label: 'AI Quiz', icon: ClipboardCheck, href: '/student/quiz' },
       { key: 'flashcards', label: 'Flashcards', icon: Layers, href: '/student/flashcards' },
       { key: 'progress', label: 'Progress', icon: Activity, href: '/student/progress' },
+      { key: 'rewards', label: 'Rewards', icon: Trophy, href: '/student/rewards' },
     );
   } else if (navRole === 'faculty') {
     navItems.push(

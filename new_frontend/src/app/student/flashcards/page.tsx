@@ -6,7 +6,8 @@ import AppShell from '@/app/components/AppShell';
 import { flashcardsApi } from '@/lib/api/flashcards';
 import { coursesApi } from '@/lib/api/courses';
 import { Sparkles } from 'lucide-react';
-import type { Flashcard, SavedFlashcardSet, Course, StructuredTopic } from '@/lib/api/types';
+import type { Flashcard, SavedFlashcardSet, Course, StructuredTopic, RewardSummary } from '@/lib/api/types';
+import { announceBadges, announceRewards, mergeRewards } from '@/lib/rewards';
 import { useToast } from '@/app/components/ToastContext';
 
 const BLOOM_MAP: Record<string, string> = {
@@ -39,6 +40,7 @@ export default function FlashcardsPage() {
   const startTime = useRef(0);
   // One id per study run, so the server can ignore a card logged twice in the same run.
   const sessionIdRef = useRef('');
+  const sessionRewardsRef = useRef<RewardSummary | null>(null);
   const cardShownAt = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const phaseRef = useRef(phase);
@@ -84,6 +86,7 @@ export default function FlashcardsPage() {
       startTime.current = Date.now();
       cardShownAt.current = Date.now();
       sessionIdRef.current = newSessionId();
+      sessionRewardsRef.current = null;
       timerRef.current = setInterval(() => {
         setElapsed(Math.floor((Date.now() - startTime.current) / 1000));
       }, 1000);
@@ -105,6 +108,10 @@ export default function FlashcardsPage() {
         session_id: sessionIdRef.current,
         latency_ms: Math.max(0, Date.now() - cardShownAt.current),
         client_ts: new Date().toISOString(),
+      }).then(res => {
+        if (!res.rewards) return;
+        sessionRewardsRef.current = mergeRewards(sessionRewardsRef.current, { ...res.rewards, new_badges: [] });
+        announceBadges(showToast, res.rewards.new_badges);
       }).catch(() => showToast('Could not record this card', 'error'));
     }
     cardShownAt.current = Date.now();
@@ -215,9 +222,12 @@ export default function FlashcardsPage() {
     setRecording(true);
     try {
       // Cards were already logged one by one; this only updates the set's totals.
-      await flashcardsApi.record(activeSetId, { known_count: knownCount, total: cards.length, session_id: sessionIdRef.current });
+      const res = await flashcardsApi.record(activeSetId, { known_count: knownCount, total: cards.length, session_id: sessionIdRef.current });
       queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
+      queryClient.invalidateQueries({ queryKey: ['rewards'] });
       showToast('Progress recorded!', 'success');
+      announceRewards(showToast, mergeRewards(sessionRewardsRef.current, res.rewards));
+      sessionRewardsRef.current = null;
     } catch {
       showToast('Failed to record progress', 'error');
     }

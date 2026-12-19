@@ -7,7 +7,8 @@ import { quizApi } from '@/lib/api/quiz';
 import { coursesApi } from '@/lib/api/courses';
 import { analyticsApi } from '@/lib/api/analytics';
 import { Library, CheckCircle, SlidersHorizontal, BarChart3, Timer, Check, Lightbulb, ArrowRight, Trophy, X } from 'lucide-react';
-import type { QuizQuestion, QuizSession, SavedQuiz } from '@/lib/api/types';
+import type { QuizQuestion, QuizSession, RewardSummary, SavedQuiz } from '@/lib/api/types';
+import { announceBadges, announceRewards, mergeRewards } from '@/lib/rewards';
 import { useToast } from '@/app/components/ToastContext';
 import styles from './Quiz.module.css';
 
@@ -47,6 +48,7 @@ export default function QuizPage() {
   const [quizId, setQuizId] = useState<string | null>(null);
   const [answerPending, setAnswerPending] = useState(false);
   const questionStartRef = useRef(0);
+  const quizRewardsRef = useRef<RewardSummary | null>(null);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
   const { data: courses = [] } = useQuery({
@@ -115,6 +117,7 @@ export default function QuizPage() {
     setShowResults(false);
     setSaved(false);
     setTimer(0);
+    quizRewardsRef.current = null;
     questionStartRef.current = nowMs();
   };
 
@@ -153,6 +156,11 @@ export default function QuizPage() {
       } : item));
       setSelectedOption(result.selected_index);
       setAnswered(true);
+      if (result.rewards) {
+        // XP is summed up and shown once at the end; badges show as soon as they're earned.
+        quizRewardsRef.current = mergeRewards(quizRewardsRef.current, { ...result.rewards, new_badges: [] });
+        announceBadges(showToast, result.rewards.new_badges);
+      }
     } catch (e: any) {
       setSelectedOption(null);
       showToast(e?.response?.data?.detail || 'Could not submit your answer. Try again.', 'error');
@@ -165,9 +173,12 @@ export default function QuizPage() {
     if (!quizId || saved) return;
     setSaving(true);
     try {
-      await quizApi.save({ quiz_id: quizId });
+      const res = await quizApi.save({ quiz_id: quizId });
       setSaved(true);
       queryClient.invalidateQueries({ queryKey: ['quiz-saved', courseCode] });
+      queryClient.invalidateQueries({ queryKey: ['rewards'] });
+      if (res.first_completion) announceRewards(showToast, mergeRewards(quizRewardsRef.current, res.rewards));
+      quizRewardsRef.current = null;
     } catch {
       showToast('Failed to save results', 'error');
     } finally {

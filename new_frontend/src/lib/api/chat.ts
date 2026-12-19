@@ -1,6 +1,6 @@
 import { api } from './client';
 import { useAuthStore } from '@/lib/store/authStore';
-import type { ChatMessage, ChatSession, QueryRequest, ChatFeedbackRequest } from './types';
+import type { ChatMessage, ChatSession, QueryRequest, ChatFeedbackRequest, RewardSummary } from './types';
 
 function parseUserMessage(msg: ChatMessage): { text: string; images: string[] } {
   if (msg.role !== 'user' || !msg.content) return { text: msg.text || msg.content || '', images: [] };
@@ -49,7 +49,7 @@ export const chatApi = {
       onThinking: (text: string) => void;
       onContent: (text: string) => void;
       onMetadata: (meta: Record<string, unknown>) => void;
-      onDone: (messageId?: string) => void;
+      onDone: (messageId?: string, rewards?: RewardSummary | null) => void;
       onCancel: () => void;
       onError: (err: Error) => void;
     },
@@ -92,7 +92,7 @@ export const chatApi = {
         } else if (msg.type === 'thinking') { callbacks.onThinking(msg.content); }
         else if (msg.type === 'content') { callbacks.onContent(msg.content); }
         else if (msg.type === 'metadata') { callbacks.onMetadata(msg); }
-        else if (msg.type === 'done') { callbacks.onDone(msg.message_id); }
+        else if (msg.type === 'done') { callbacks.onDone(msg.message_id, msg.rewards); }
         else if (msg.type === 'error') { cleanup(); callbacks.onError(new Error(msg.content)); }
       } catch {}
     };
