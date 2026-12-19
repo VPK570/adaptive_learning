@@ -5,6 +5,7 @@ import AppShell from '@/app/components/AppShell';
 import RadialProgress from '@/app/components/RadialProgress';
 import StatTile from '@/app/components/StatTile';
 import CourseCard from '@/app/components/CourseCard';
+import RewardsCard from '@/app/components/RewardsCard';
 import { useQuery } from '@tanstack/react-query';
 import { coursesApi } from '@/lib/api/courses';
 import { analyticsApi } from '@/lib/api/analytics';
@@ -59,6 +60,8 @@ export default function StudentDashboard() {
             <StatTile iconName="Award" value={String(stats?.total_quizzes ?? 0)} label="Quizzes Taken" accent="secondary" />
           </div>
         </section>
+
+        <RewardsCard courses={courses} />
 
         <section className={styles.coursesSection}>
           <div className={styles.sectionHeader}>

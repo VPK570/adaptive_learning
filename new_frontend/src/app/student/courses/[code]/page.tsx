@@ -16,6 +16,7 @@ import { chatApi } from '@/lib/api/chat';
 import type { Course, ChatMessage, ChatSession, StudentCourseMap } from '@/lib/api/types';
 import { useQuery } from '@tanstack/react-query';
 import { useToast } from '@/app/components/ToastContext';
+import { announceBadges } from '@/lib/rewards';
 import styles from './CourseDetail.module.css';
 
 function cite(text: string) {
@@ -304,7 +305,9 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
               : m
           ));
         },
-        onDone: (messageId?: string) => {
+        onDone: (messageId, rewards) => {
+          // Chat XP is small and frequent, so only badges get a toast here.
+          announceBadges(showToast, rewards?.new_badges);
           setMessages(prev => prev
             .filter(m => m.id !== assistantId || m.text)
             .map(m => m.id === assistantId && messageId ? { ...m, id: messageId } : m));
@@ -320,7 +323,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         },
       },
     );
-  }, [inputValue, streaming, course, code, activeSessionId, imageIds, bloomLevel, selectedDocs, selectedTopics, refreshSessions]);
+  }, [inputValue, streaming, course, code, activeSessionId, imageIds, bloomLevel, selectedDocs, selectedTopics, refreshSessions, showToast]);
 
   const handleOpenSource = useCallback((path: string, page?: number) => {
     openAuthenticatedFile(path, page).catch(() => showToast('Failed to open PDF', 'error'));

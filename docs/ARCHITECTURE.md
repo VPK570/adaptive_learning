@@ -94,9 +94,25 @@ The platform is a multimodal RAG (Retrieval-Augmented Generation) adaptive learn
 ### SurrealDB (Primary Database)
 - **Type**: Document database with HNSW vector index support
 - **Mode**: Persistent SurrealKV mode in Docker (`surrealkv:///data/surrealdb.db`)
-- **Tables**: `course`, `document`, `text_chunk`, `image_chunk`, `curriculum_chunk`, `course_topic`, `topic_prerequisite`, `user`, `chat_message`, `query_log`, `question_log`, `quiz`, `flashcard_set`, `knowledge_state`
+- **Tables**: `course`, `document`, `text_chunk`, `image_chunk`, `curriculum_chunk`, `course_topic`, `topic_prerequisite`, `user`, `chat_message`, `query_log`, `question_log`, `quiz`, `flashcard_set`, `knowledge_state`, `learning_event`, `llm_call`, `reward_event`, `student_reward`, `user_badge`
 - **Schema**: Recreated on startup via `_init_schema()` — no migration system
 - **Access**: Direct SurrealQL queries (no ORM/abstraction layer)
+
+### Learning and LLM-call data (`app/learning_data.py`)
+Two append-only tables, written by the server with server timestamps. A failed write is logged and never fails the request.
+- **`learning_event`**: one row per student action: `quiz_question_answered`, `quiz_completed`, `flashcard_reviewed`, `chat_question`, `chat_feedback`, `reward_awarded` (one per XP award or badge). Holds the item's stable `item_id` (a hash of its text), `attempt_no` / `retry_of` across attempts, correctness, the answer given and expected, latency, and a free-form `metadata` object.
+- **`llm_call`**: one row per LLM request, written by `ProviderRouter.chat/stream/chat_with_schema`. Holds `purpose` (tutor, strategy, gatekeeper, verifier, enhancer, quiz, flashcards, bloom, topics, paper), provider and model, the full prompt (images replaced by a placeholder), the response, latency, and token counts. `cost_usd` is set only when the provider reports it. The user and course come from `bind_llm_context()`, which routers call. The tutor call also stores retrieval scores, citations, verification and the gatekeeper's `out_of_scope` verdict. `prompt_id` / `prompt_version` hold the purpose and `"unversioned"` until a prompt registry exists (#100).
+- **Quizzes** are stored when they are generated. Each answer is graded server-side through `POST /quiz/{id}/answer`, so mastery never trusts client-reported correctness.
+- `question_log` and `query_log` are still written in parallel so existing readers keep working. `query_log.out_of_scope` now comes from the gatekeeper verdict, not from refusal phrases in the answer.
+- Data is kept indefinitely. `llm_call` and `learning_event` link behavior to `user_id`, so they are the tables to target if retention or export rules apply later.
+
+### Rewards (`app/rewards.py`, `app/routers/rewards.py`)
+
+- **`reward_event`**: one row per XP award (`kind`, `points`, `source_type`, `source_id`), unique on `(user_id, source_type, source_id, kind)` so the same action can't pay twice. Capped-to-zero awards write no row.
+- **`student_reward`**: per-student, per-course rollup (`xp_total`, `streak_days`, `best_streak`, `last_active_date`, today's XP and chat XP for the caps). Record id is `student_reward:[user_id, course_code]`.
+- **`user_badge`**: earned badges, unique on `(user_id, course_code, badge_code)`.
+- `award()` reads the rollup, works out the capped grant and the new streak, then writes the `reward_event` and the rollup update in one transaction guarded by the rollup's `rev` counter. A concurrent award makes the transaction fail and retry; a duplicate source aborts it. Rewards never raise into the request that triggered them.
+- Only students earn rewards, and the system is always on (no feature flag, no leaderboard opt-out).
 
 ### Vector Search
 - Hybrid BM25 + vector similarity search with RRF fusion (all in SurrealDB)

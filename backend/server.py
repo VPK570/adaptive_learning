@@ -42,7 +42,18 @@ from app.knowledge_state import KnowledgeStateManager  # noqa: E402
 from app.query_engine import QueryEngine  # noqa: E402
 from app.rag import RAGPipeline  # noqa: E402
 from app.routers import admin as admin_routes  # noqa: E402
-from app.routers import analytics, chat, courses, flashcards, images, ingestion, paper, query, quiz  # noqa: E402
+from app.routers import (  # noqa: E402
+    analytics,
+    chat,
+    courses,
+    flashcards,
+    images,
+    ingestion,
+    paper,
+    query,
+    quiz,
+    rewards,
+)
 from app.routers import auth as auth_routes
 from app.routers import tasks as tasks_routes
 from app.routers import users as users_routes
@@ -189,6 +200,7 @@ app.include_router(chat.router)
 app.include_router(ingestion.router)
 app.include_router(flashcards.router)
 app.include_router(quiz.router)
+app.include_router(rewards.router)
 app.include_router(paper.router)
 app.include_router(images.router)
 app.include_router(auth_routes.router)

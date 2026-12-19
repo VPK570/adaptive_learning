@@ -42,6 +42,7 @@ async def classify_bloom_level(question: str) -> int | None:
             [{"role": "user", "content": CLASSIFY_PROMPT.format(text=question)}],
             temperature=0.1,
             max_tokens=10,
+            purpose="bloom",
         )
         cleaned = response.strip()
         level = int(cleaned)
@@ -67,6 +68,7 @@ async def classify_bloom_levels(questions: list[str]) -> list[int | None]:
                 [{"role": "user", "content": CLASSIFY_BATCH_PROMPT.format(text=numbered)}],
                 temperature=0.1,
                 max_tokens=100,
+                purpose="bloom",
             )
             parsed = safe_json_parse(response)
             if isinstance(parsed, list):

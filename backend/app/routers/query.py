@@ -10,6 +10,8 @@ from app.analytics import get_course_mastery
 from app.auth import get_current_user_from_request
 from app.config import settings
 from app.courses import ensure_course_access
+from app.learning_data import bind_llm_context, record_event
+from app.rewards import CHAT_XP, award
 from app.schemas import ChatFeedbackRequest, ChunkItem, QueryRequest
 from app.validation import (
     MAX_QUESTION_LENGTH,
@@ -60,6 +62,10 @@ async def chat_feedback(
     await ensure_course_access(user, course_code)
     # ponytail: bloom-level classification skipped — add heuristic classifier here if needed
     await ks.update_state(user_email, course_code, "general", 0, body.helpful)
+    await record_event(
+        user_email, course_code, "chat_feedback", source="chat",
+        metadata={"helpful": body.helpful, "question": body.question[:500]},
+    )
     return {"status": "updated"}
 
 
@@ -181,6 +187,7 @@ async def query_ws(websocket: WebSocket):
             data = await query_queue.get()
             cancel_event.clear()
             gen_task = asyncio.current_task()
+            bind_llm_context(user.get("email", ""), data.get("course_code", ""))
 
             full_response = ""
             metadata = {}
@@ -225,14 +232,16 @@ async def query_ws(websocket: WebSocket):
                 ):
                     if cancel_event.is_set():
                         break
+                    if chunk["type"] == "metadata":
+                        metadata = chunk
+                        chunk = {k: v for k, v in chunk.items() if k != "llm_call_id"}
                     await websocket.send_json(chunk)
                     if chunk["type"] == "content":
                         full_response += chunk["content"]
-                    elif chunk["type"] == "metadata":
-                        metadata = chunk
 
                 if not cancel_event.is_set():
                     message_id = None
+                    reward = None
                     if full_response:
                         try:
                             cc = data.get("course_code", "")
@@ -241,16 +250,38 @@ async def query_ws(websocket: WebSocket):
                             q = data.get("question", "")
                             topic = (data.get("topics") or [metadata.get("topic") or "general"])[0]
                             db = await get_db()
-                            await db.query(
-                                "CREATE query_log CONTENT { course_code: $cc, question: $q, response_preview: $r, cited_sources: $s, user_id: $uid, out_of_scope: false, timestamp: time::now() }",
-                                {"cc": cc, "q": q, "r": full_response[:200], "s": metadata.get("cited_sources", []), "uid": uid},
+                            log_row = {
+                                "course_code": cc, "question": q, "response_preview": full_response[:200],
+                                "cited_sources": metadata.get("cited_sources", []), "user_id": uid,
+                            }
+                            if metadata.get("out_of_scope") is not None:
+                                log_row["out_of_scope"] = metadata["out_of_scope"]
+                            await db.query("CREATE query_log CONTENT $row", {"row": log_row})
+                            event_id = await record_event(
+                                uid, cc, "chat_question", session_id=sid, topic_id=str(topic)[:200],
+                                bloom_level=data.get("bloom_level"), source="chat",
+                                metadata={
+                                    "question": q[:500],
+                                    "llm_call_id": metadata.get("llm_call_id"),
+                                    "out_of_scope": metadata.get("out_of_scope"),
+                                    "refused": metadata.get("refused"),
+                                    "verified": metadata.get("verified"),
+                                    "generation_error": metadata.get("generation_error"),
+                                },
                             )
+                            # XP only for answered, on-syllabus questions (capped per day in rewards.award).
+                            if event_id and not (
+                                metadata.get("out_of_scope") is True
+                                or metadata.get("refused")
+                                or metadata.get("generation_error")
+                            ):
+                                reward = await award(user, cc, "chat_question", CHAT_XP, "chat_event", event_id)
                             user_content = json.dumps({"text": q, "images": image_ids})
                             await add_message(cc, sid, "user", user_content, user_id=uid, topic=str(topic)[:200])
                             message_id = await add_message(cc, sid, "assistant", full_response, user_id=uid, topic=str(topic)[:200])
                         except Exception as e:
                             logger.error("Failed to persist query_log for course=%s: %s", data.get("course_code"), e)
-                    await websocket.send_json({"type": "done", "message_id": message_id})
+                    await websocket.send_json({"type": "done", "message_id": message_id, "rewards": reward})
             except asyncio.CancelledError:
                 pass
             except Exception as e:

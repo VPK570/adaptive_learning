@@ -142,25 +142,23 @@ async def log_query(
     response: str,
     cited_sources: list = None,
     user_id: str = "",
+    out_of_scope: bool | None = None,
 ):
+    """`out_of_scope` must come from the gatekeeper verdict (query metadata), never from the answer text."""
     course_code = validate_course_code(course_code)
     question = sanitize_text(question, MAX_QUESTION_LENGTH)
 
-    refusal_phrase = "This topic is not covered"
-    out_of_scope = refusal_phrase in response
-
+    row = {
+        "user_id": user_id,
+        "course_code": course_code,
+        "question": question,
+        "response_preview": response[:200],
+        "cited_sources": cited_sources or [],
+    }
+    if out_of_scope is not None:
+        row["out_of_scope"] = out_of_scope
     db = await SurrealDBManager.get_db()
-    await db.query(
-        "CREATE query_log CONTENT { user_id: $uid, course_code: $code, question: $q, response_preview: $preview, out_of_scope: $oos, cited_sources: $sources }",
-        {
-            "uid": user_id,
-            "code": course_code,
-            "q": question,
-            "preview": response[:200],
-            "oos": out_of_scope,
-            "sources": cited_sources or [],
-        },
-    )
+    await db.query("CREATE query_log CONTENT $row", {"row": row})
 
 
 async def get_unanswered_questions(course_code: str):
