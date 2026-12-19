@@ -12,6 +12,7 @@ from app.learning_data import bind_llm_context, item_key, previous_attempt, reco
 from app.llm_json import safe_json_parse
 from app.provider_router import router as client
 from app.query_enhancer import enhanced_queries
+from app.rewards import award, quiz_points
 from app.schemas import QuizAnswerRequest, QuizRequest, SaveQuizRequest
 from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
 
@@ -256,8 +257,12 @@ async def answer_question(
         await request.app.state.knowledge_state.update_state(
             user_email, course_code, topic, bloom, is_correct, source="quiz"
         )
+    # XP only for the first correct answer to a question, ever: retakes don't farm XP.
+    reward = await award(
+        user, course_code, "quiz_correct", quiz_points(bloom) if is_correct else 0, "quiz_item", item_id,
+    )
     answered = {**q, "user_answer_index": body.selected_index, "is_correct": is_correct}
-    return _result(answered, True)
+    return {**_result(answered, True), "rewards": reward}
 
 
 @router.post("/quiz/save")
@@ -273,6 +278,7 @@ async def save_quiz(
     score = sum(1 for q in questions if q.get("is_correct"))
     answered = sum(1 for q in questions if _is_answered(q))
     first_completion = False
+    reward = None
 
     if quiz.get("status") == "in_progress":
         db = await get_db()
@@ -291,6 +297,10 @@ async def save_quiz(
                     "answered": answered, "retake_of": quiz.get("retake_of"),
                 },
             )
+            reward = await award(
+                user, quiz.get("course_code", ""), "quiz_completed", 0, "quiz", f"quiz:{rid}",
+                badge_context={"perfect_quiz": len(questions) >= 3 and score == len(questions)},
+            )
         else:
             _, quiz = await _load_quiz(body.quiz_id, user_email)
     elif quiz.get("status") not in (None, "completed"):
@@ -303,6 +313,7 @@ async def save_quiz(
         "total": len(questions),
         "answered": answered,
         "first_completion": first_completion,
+        "rewards": reward,
     }
 
 

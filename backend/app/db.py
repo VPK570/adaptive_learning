@@ -279,6 +279,40 @@ class SurrealDBManager:
             DEFINE INDEX IF NOT EXISTS llm_purpose_time_idx ON TABLE llm_call FIELDS purpose, created_at;
             DEFINE INDEX IF NOT EXISTS llm_prompt_idx ON TABLE llm_call FIELDS prompt_id, prompt_version;
 
+            DEFINE TABLE IF NOT EXISTS reward_event SCHEMAFULL;
+            DEFINE FIELD IF NOT EXISTS user_id ON TABLE reward_event TYPE string;
+            DEFINE FIELD IF NOT EXISTS course_code ON TABLE reward_event TYPE string;
+            DEFINE FIELD IF NOT EXISTS kind ON TABLE reward_event TYPE string;
+            DEFINE FIELD IF NOT EXISTS points ON TABLE reward_event TYPE int;
+            DEFINE FIELD IF NOT EXISTS source_type ON TABLE reward_event TYPE string;
+            DEFINE FIELD IF NOT EXISTS source_id ON TABLE reward_event TYPE string;
+            DEFINE FIELD IF NOT EXISTS created_at ON TABLE reward_event TYPE datetime DEFAULT time::now() READONLY;
+            DEFINE INDEX IF NOT EXISTS re_source_uniq ON TABLE reward_event FIELDS user_id, source_type, source_id, kind UNIQUE;
+            DEFINE INDEX IF NOT EXISTS re_course_time_idx ON TABLE reward_event FIELDS course_code, created_at;
+            DEFINE INDEX IF NOT EXISTS re_user_course_idx ON TABLE reward_event FIELDS user_id, course_code;
+
+            DEFINE TABLE IF NOT EXISTS student_reward SCHEMAFULL;
+            DEFINE FIELD IF NOT EXISTS user_id ON TABLE student_reward TYPE string;
+            DEFINE FIELD IF NOT EXISTS course_code ON TABLE student_reward TYPE string;
+            DEFINE FIELD IF NOT EXISTS xp_total ON TABLE student_reward TYPE int DEFAULT 0;
+            DEFINE FIELD IF NOT EXISTS streak_days ON TABLE student_reward TYPE int DEFAULT 0;
+            DEFINE FIELD IF NOT EXISTS best_streak ON TABLE student_reward TYPE int DEFAULT 0;
+            DEFINE FIELD IF NOT EXISTS last_active_date ON TABLE student_reward TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS xp_day ON TABLE student_reward TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS xp_today ON TABLE student_reward TYPE int DEFAULT 0;
+            DEFINE FIELD IF NOT EXISTS chat_xp_today ON TABLE student_reward TYPE int DEFAULT 0;
+            DEFINE FIELD IF NOT EXISTS rev ON TABLE student_reward TYPE int DEFAULT 0;
+            DEFINE FIELD IF NOT EXISTS updated_at ON TABLE student_reward TYPE datetime DEFAULT time::now();
+            DEFINE INDEX IF NOT EXISTS sr_user_course_uniq ON TABLE student_reward FIELDS user_id, course_code UNIQUE;
+            DEFINE INDEX IF NOT EXISTS sr_course_xp_idx ON TABLE student_reward FIELDS course_code, xp_total;
+
+            DEFINE TABLE IF NOT EXISTS user_badge SCHEMAFULL;
+            DEFINE FIELD IF NOT EXISTS user_id ON TABLE user_badge TYPE string;
+            DEFINE FIELD IF NOT EXISTS course_code ON TABLE user_badge TYPE string;
+            DEFINE FIELD IF NOT EXISTS badge_code ON TABLE user_badge TYPE string;
+            DEFINE FIELD IF NOT EXISTS earned_at ON TABLE user_badge TYPE datetime DEFAULT time::now() READONLY;
+            DEFINE INDEX IF NOT EXISTS ub_user_badge_uniq ON TABLE user_badge FIELDS user_id, course_code, badge_code UNIQUE;
+
             DEFINE TABLE IF NOT EXISTS flashcard_set SCHEMAFULL;
             DEFINE FIELD IF NOT EXISTS user_id ON TABLE flashcard_set TYPE string;
             DEFINE FIELD IF NOT EXISTS course_code ON TABLE flashcard_set TYPE string;

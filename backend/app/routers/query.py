@@ -11,6 +11,7 @@ from app.auth import get_current_user_from_request
 from app.config import settings
 from app.courses import ensure_course_access
 from app.learning_data import bind_llm_context, record_event
+from app.rewards import CHAT_XP, award
 from app.schemas import ChatFeedbackRequest, ChunkItem, QueryRequest
 from app.validation import (
     MAX_QUESTION_LENGTH,
@@ -240,6 +241,7 @@ async def query_ws(websocket: WebSocket):
 
                 if not cancel_event.is_set():
                     message_id = None
+                    reward = None
                     if full_response:
                         try:
                             cc = data.get("course_code", "")
@@ -255,7 +257,7 @@ async def query_ws(websocket: WebSocket):
                             if metadata.get("out_of_scope") is not None:
                                 log_row["out_of_scope"] = metadata["out_of_scope"]
                             await db.query("CREATE query_log CONTENT $row", {"row": log_row})
-                            await record_event(
+                            event_id = await record_event(
                                 uid, cc, "chat_question", session_id=sid, topic_id=str(topic)[:200],
                                 bloom_level=data.get("bloom_level"), source="chat",
                                 metadata={
@@ -267,12 +269,19 @@ async def query_ws(websocket: WebSocket):
                                     "generation_error": metadata.get("generation_error"),
                                 },
                             )
+                            # XP only for answered, on-syllabus questions (capped per day in rewards.award).
+                            if event_id and not (
+                                metadata.get("out_of_scope") is True
+                                or metadata.get("refused")
+                                or metadata.get("generation_error")
+                            ):
+                                reward = await award(user, cc, "chat_question", CHAT_XP, "chat_event", event_id)
                             user_content = json.dumps({"text": q, "images": image_ids})
                             await add_message(cc, sid, "user", user_content, user_id=uid, topic=str(topic)[:200])
                             message_id = await add_message(cc, sid, "assistant", full_response, user_id=uid, topic=str(topic)[:200])
                         except Exception as e:
                             logger.error("Failed to persist query_log for course=%s: %s", data.get("course_code"), e)
-                    await websocket.send_json({"type": "done", "message_id": message_id})
+                    await websocket.send_json({"type": "done", "message_id": message_id, "rewards": reward})
             except asyncio.CancelledError:
                 pass
             except Exception as e:

@@ -11,6 +11,7 @@ from app.learning_data import bind_llm_context, item_key, previous_attempt, reco
 from app.llm_json import safe_json_parse
 from app.provider_router import router as client
 from app.query_enhancer import enhanced_queries
+from app.rewards import FLASHCARD_XP, award, today_utc
 from app.schemas import FlashcardRequest, FlashcardReviewRequest, RecordFlashcardRequest, SaveFlashcardRequest
 from app.validation import MAX_TOPIC_LENGTH, sanitize_id, sanitize_text, validate_course_code
 
@@ -134,10 +135,12 @@ def _card_bloom(card: dict) -> int:
 
 
 async def _review_card(
-    flashcard_set: dict, card_index: int, known: bool, user_email: str, session_id: str,
+    flashcard_set: dict, card_index: int, known: bool, user: dict, session_id: str,
     latency_ms: int | None = None, client_ts: str | None = None,
 ) -> dict:
-    """Log one card review and update mastery. A repeat of the same card in the same session is ignored."""
+    """Log one card review, update mastery and award XP. A repeat of the same card in the same
+    session is ignored; XP is given at most once per card per UTC day."""
+    user_email = user["email"]
     cards = flashcard_set.get("cards") or []
     card = cards[card_index] if isinstance(cards[card_index], dict) else {}
     item_id = item_key(str(card.get("question", "")))
@@ -148,7 +151,7 @@ async def _review_card(
         {"uid": user_email, "iid": item_id, "sid": session_id},
     ) or []
     if dup:
-        return {"card_index": card_index, "recorded": False}
+        return {"card_index": card_index, "recorded": False, "rewards": None}
     attempt_no, retry_of = await previous_attempt(user_email, item_id, "flashcard_reviewed")
     course_code = flashcard_set.get("course_code", "")
     topic = flashcard_set.get("topic") or "general"
@@ -161,7 +164,11 @@ async def _review_card(
         metadata={"set_id": str(flashcard_set.get("id")), "card_index": card_index, "client_ts": client_ts},
     )
     await KnowledgeStateManager().update_state(user_email, course_code, topic, bloom, known, source="flashcard")
-    return {"card_index": card_index, "recorded": True, "attempt_no": attempt_no}
+    reward = await award(
+        user, course_code, "flashcard_review", FLASHCARD_XP, "flashcard_card_day",
+        f"{item_id}:{today_utc().isoformat()}",
+    )
+    return {"card_index": card_index, "recorded": True, "attempt_no": attempt_no, "rewards": reward}
 
 
 @router.post("/flashcards/saved/{set_id}/review")
@@ -176,7 +183,7 @@ async def review_flashcard(
         raise HTTPException(400, "card_index out of range")
     session_id = sanitize_id(body.session_id) if body.session_id else f"fc-{uuid.uuid4().hex[:12]}"
     result = await _review_card(
-        current, body.card_index, body.rating == "good", user["email"], session_id,
+        current, body.card_index, body.rating == "good", user, session_id,
         latency_ms=body.latency_ms, client_ts=body.client_ts,
     )
     return {**result, "rating": body.rating, "session_id": session_id}
@@ -209,11 +216,22 @@ async def record_flashcard_study(
         "UPDATE flashcard_set SET times_studied = $ts, best_recall = $br, last_recall = $lr WHERE id = type::record($id) AND user_id = $uid",
         {"id": set_id, "uid": user["email"], "ts": times, "br": best, "lr": recall},
     )
+    reward = None
     if body.results is not None:
         session_id = sanitize_id(body.session_id) if body.session_id else f"fc-{uuid.uuid4().hex[:12]}"
         for idx, known in enumerate(body.results):
-            await _review_card(current, idx, bool(known), user["email"], session_id)
-    return {"id": set_id, "times_studied": times, "best_recall": best, "last_recall": recall, "status": "recorded"}
+            reviewed = await _review_card(current, idx, bool(known), user, session_id)
+            if reviewed.get("rewards"):
+                gained = (reward or {}).get("xp_awarded", 0) + reviewed["rewards"]["xp_awarded"]
+                badges = (reward or {}).get("new_badges", []) + reviewed["rewards"]["new_badges"]
+                reward = {**reviewed["rewards"], "xp_awarded": gained, "new_badges": badges}
+    else:
+        # Aggregate-only study: no per-card data, so no XP, but the day still counts for the streak.
+        reward = await award(user, current.get("course_code", ""), "flashcard_review", 0, "flashcard_set", set_id)
+    return {
+        "id": set_id, "times_studied": times, "best_recall": best, "last_recall": recall,
+        "status": "recorded", "rewards": reward,
+    }
 
 
 @router.delete("/flashcards/saved/{set_id}")
