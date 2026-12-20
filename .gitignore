@@ -104,3 +104,6 @@ graphify-out/
 # Self-hosted GPU models and optional bind-mounted data
 models/
 data/
+
+# Local backups (scripts/backup.sh)
+backups/
