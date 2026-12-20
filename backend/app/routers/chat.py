@@ -1,8 +1,10 @@
+import json
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from app import chat_images
 from app.auth import get_current_user_from_request
 from app.chat_history import (
     add_message,
@@ -64,7 +66,30 @@ async def get_history(
     session_id = sanitize_id(session_id)
     user_email = user.get("email", "")
     await ensure_course_access(user, course_code)
-    return await get_course_history(course_code, session_id, user_id=user_email or None)
+    history = await get_course_history(course_code, session_id, user_id=user_email or None)
+    return await _attach_image_urls(history, user_email, course_code)
+
+
+def _message_image_ids(content: str) -> list[str]:
+    try:
+        parsed = json.loads(content or "")
+    except (TypeError, ValueError):
+        return []
+    images = parsed.get("images") if isinstance(parsed, dict) else None
+    return [i for i in images if isinstance(i, str)] if isinstance(images, list) else []
+
+
+async def _attach_image_urls(history: list[dict], user_email: str, course_code: str) -> list[dict]:
+    """Give each user message freshly signed URLs for its images. Images without a chat_image
+    record (uploaded before #116) or owned by someone else get no URL and are not shown."""
+    wanted = {m["id"]: _message_image_ids(m.get("content", "")) for m in history if m.get("role") == "user"}
+    all_ids = [i for ids in wanted.values() for i in ids]
+    records = await chat_images.owned_records(user_email, course_code, all_ids) if all_ids else []
+    urls = {r["image_id"]: chat_images.signed_url(r) for r in records}
+    for m in history:
+        if m["id"] in wanted:
+            m["image_urls"] = [urls[i] for i in wanted[m["id"]] if urls.get(i)]
+    return history
 
 
 @router.post("/chat-history")

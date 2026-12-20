@@ -1,23 +1,18 @@
-import base64
 import logging
+import time
 import uuid
-from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 
-from app.config import settings
-from app.validation import MAX_IMAGE_SIZE, sanitize_id
-
-TRANSPARENT_PIXEL = base64.b64decode(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
-)
+from app import chat_images
+from app.auth import get_current_user_from_request
+from app.courses import ensure_course_access
+from app.validation import MAX_IMAGE_SIZE, sanitize_id, validate_course_code
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-UPLOAD_DIR = Path(settings.UPLOAD_DIR) / "chat"
 
 JPEG_HEADER = b"\xff\xd8\xff"
 PNG_HEADER = b"\x89PNG"
@@ -32,35 +27,63 @@ def _validate_image_magic(head: bytes) -> str:
 
 
 @router.post("/chat-images")
-async def upload_image(file: UploadFile = File(...), session_id: str = Form("default")):
+async def upload_image(
+    file: UploadFile = File(...),
+    session_id: str = Form(...),
+    course_code: str = Form(...),
+    user: dict = Depends(get_current_user_from_request),
+):
+    course_code = validate_course_code(course_code)
     safe_session = sanitize_id(session_id)
+    user_id = user.get("email", "")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    await ensure_course_access(user, course_code)
+    if not await chat_images.session_belongs_to(user_id, course_code, safe_session):
+        raise HTTPException(status_code=403, detail="This chat session belongs to someone else")
+
     head = await file.read(4)
     mime = _validate_image_magic(head)
-    session_dir = UPLOAD_DIR / safe_session
+    upload_dir = chat_images.UPLOAD_DIR
+    session_dir = upload_dir / safe_session
     session_dir.mkdir(parents=True, exist_ok=True)
     ext = ".jpg" if mime == "image/jpeg" else ".png"
     image_id = f"{safe_session}/{uuid.uuid4().hex}{ext}"
-    dest = UPLOAD_DIR / image_id
+    dest = upload_dir / image_id
     total = len(head)
     with open(dest, "wb") as f:
         f.write(head)
         while chunk := await file.read(8192):
             total += len(chunk)
             if total > MAX_IMAGE_SIZE:
+                f.close()
                 dest.unlink(missing_ok=True)
                 raise HTTPException(status_code=413, detail="File exceeds 5MB limit")
             f.write(chunk)
+    try:
+        record = await chat_images.create_record(image_id, user_id, course_code, safe_session, str(dest))
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
     logger.info("Uploaded image %s (%d bytes, %s)", image_id, total, mime)
-    return {"image_id": image_id}
+    return {"image_id": image_id, "url": chat_images.signed_url(record)}
 
 
 @router.get("/chat-images/{session_id}/{file_name}")
-async def get_image(session_id: str, file_name: str):
-    safe_session = sanitize_id(session_id)
-    requested = (UPLOAD_DIR / safe_session / file_name).resolve()
-    base = UPLOAD_DIR.resolve()
-    if not str(requested).startswith(str(base)):
-        return Response(content=TRANSPARENT_PIXEL, media_type="image/png", status_code=200)
-    if not requested.is_file():
-        return Response(content=TRANSPARENT_PIXEL, media_type="image/png", status_code=200)
-    return FileResponse(str(requested))
+async def get_image(
+    session_id: str,
+    file_name: str,
+    exp: str | None = Query(None),
+    sig: str | None = Query(None),
+):
+    """Public route (no bearer token: <img> can't send one). The signed URL is the credential."""
+    if not exp or not sig:
+        raise HTTPException(status_code=401, detail="Signed URL required")
+    record = await chat_images.get_record(f"{session_id}/{file_name}")
+    if not record or not chat_images.verify_signature(record, exp, sig):
+        raise HTTPException(status_code=403, detail="Invalid or expired image link")
+    path = chat_images.resolve_path(record)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Image not found")
+    max_age = max(0, min(int(exp) - int(time.time()), 600))
+    return FileResponse(str(path), headers={"Cache-Control": f"private, max-age={max_age}"})

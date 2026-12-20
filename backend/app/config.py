@@ -96,6 +96,7 @@ class Settings:
     JWT_SECRET: str = os.getenv("JWT_SECRET", "")
     JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256")
     JWT_EXPIRE_MINUTES: int = int(os.getenv("JWT_EXPIRE_MINUTES", "1440"))
+    CHAT_IMAGE_URL_TTL_SECONDS: int = int(os.getenv("CHAT_IMAGE_URL_TTL_SECONDS", "600"))
 
     CURRICULUM_K: int = int(os.getenv("CURRICULUM_K", "3"))
     CURRICULUM_EF: int = int(os.getenv("CURRICULUM_EF", "40"))
