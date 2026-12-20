@@ -106,11 +106,12 @@ async def update_user(user_id: str, body: AdminUpdateUserRequest):
 
     if updates:
         from app.cache import user_cache
-        user_cache.invalidate()
         res = await db.query(
             "UPDATE user MERGE $data WHERE user_id = $uid RETURN AFTER",
             {"data": updates, "uid": user_id},
         )
+        # after the write, so a request racing the update can't re-cache the old user
+        user_cache.invalidate()
         return _serialize_user(res[0])
     return _serialize_user(existing[0])
 

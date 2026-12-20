@@ -302,6 +302,13 @@ async def save_quiz(
 
     score = sum(1 for q in graded if q.get("is_correct"))
     source = "quiz_retake" if retake else "quiz"
+
+    db = await get_db()
+    if not retake:
+        # Claim the draft before touching mastery: of two concurrent saves only one gets the row back.
+        claimed = await db.query("DELETE type::record($id) RETURN BEFORE", {"id": body.quiz_id})
+        if not claimed:
+            raise HTTPException(409, "Quiz already saved")
     for q in graded:
         bloom_level = q.get("bloom_level")
         if q.get("user_answer_index", -1) < 0:
@@ -309,15 +316,12 @@ async def save_quiz(
         if isinstance(bloom_level, int) and 1 <= bloom_level <= 6:
             await ks.update_state(user_email, course_code, topic, bloom_level, bool(q.get("is_correct")), source=source)
 
-    db = await get_db()
     result = await db.query(
         "CREATE quiz CONTENT { user_id: $uid, course_code: $cc, topic: $t, bloom_levels: $bls, questions: $q, "
         "score: $s, total: $tot, draft_id: $did, adaptive: $ad, created_at: time::now(), completed_at: time::now() }",
         {"uid": user_email, "cc": course_code, "t": topic, "bls": body.bloom_levels or [], "q": graded,
          "s": score, "tot": len(graded), "did": body.quiz_id, "ad": body.adaptive},
     )
-    if body.quiz_id and body.quiz_id.startswith("quiz_draft:"):
-        await db.query("DELETE type::record($id)", {"id": body.quiz_id})
     await log_event(user_email, course_code, "quiz_completed", {
         "topic": topic, "score": score, "total": len(graded), "trusted": True, "retake": retake,
         "adaptive": bool(body.adaptive),

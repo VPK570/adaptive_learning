@@ -393,6 +393,17 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
     assert states[0]["correct_attempts"] == 2, "server-side grading must ignore client is_correct"
     assert resp.json()["score"] == 2
 
+    # the draft was claimed by the first save; a replay must not touch mastery again
+    with patch("server.get_user_cached", new=AsyncMock(return_value=user)):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            again = await ac.post("/quiz/save", json=payload, headers=headers)
+    assert again.status_code in (404, 409), again.text
+    states = await db.query(
+        "SELECT * FROM knowledge_state WHERE student_id = $sid AND course_code = $cc AND topic_id = $tid AND bloom_level = 3",
+        {"sid": "test@test.com", "cc": "RACE101", "tid": "Race Topic"},
+    )
+    assert states[0]["total_attempts"] == 3
+
 
 @pytest.mark.asyncio
 async def test_list_course_sessions_groups_messages(surreal_db):
