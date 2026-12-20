@@ -1,0 +1,20 @@
+# Scrapes the API's /metrics over the internal Docker network (#123).
+# The backend allows un-proxied requests from private addresses; requests that
+# came through Caddy/Next carry X-Forwarded-For and are refused. To scrape from
+# outside the compose network instead, set METRICS_TOKEN in backend/.env and add
+#   authorization: { credentials_file: /etc/prometheus/metrics_token }
+# to the backend job.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: backend
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["backend:8001"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

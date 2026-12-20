@@ -131,15 +131,18 @@ async def test_policy_uses_quiz_mastery(course):
 @pytest.mark.asyncio
 async def test_db_reconnects_after_socket_dies(surreal_db):
     from app.db import SurrealDBManager
-    inst = SurrealDBManager._instance
-    inst.recv_task.cancel()  # simulate SurrealDB restart killing the websocket reader
-    try:
-        await inst.recv_task
-    except BaseException:
-        pass
+    pool = SurrealDBManager._instance
+    dead = [c for c in pool._idle if getattr(c, "recv_task", None) is not None]
+    assert dead
+    for conn in dead:  # simulate SurrealDB restart killing every websocket reader
+        conn.recv_task.cancel()
+        try:
+            await conn.recv_task
+        except BaseException:
+            pass
     rows = await surreal_db.query("RETURN 1")
     assert rows == 1
-    assert SurrealDBManager._instance is not inst
+    assert not any(c in pool._idle for c in dead), "dead connections must be discarded, not reused"
 
 
 def test_rate_limit_key_is_per_user():

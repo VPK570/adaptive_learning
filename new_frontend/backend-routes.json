@@ -28,6 +28,7 @@
     "/chunks",
     "/health",
     "/healthz",
+    "/readyz",
     "/generate-paper",
     "/export-paper",
     "/questions",
