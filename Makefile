@@ -1,4 +1,4 @@
-.PHONY: setup test lint docker-up docker-down deploy clean
+.PHONY: setup test lint check-config docker-up docker-down deploy clean
 
 setup:
 	./scripts/setup.sh
@@ -10,6 +10,14 @@ test:
 lint:
 	cd backend && ../backend/venv/bin/ruff check .
 	cd new_frontend && npx eslint .
+
+# Catch deployment config drift before deploying: compose files, the Caddyfile,
+# and Caddy/Next/backend route parity (backend/tests/test_route_parity.py).
+check-config:
+	docker compose config -q
+	docker compose -f docker-compose.yml -f docker-compose.gpu.yml config -q
+	docker run --rm -v "$(CURDIR)/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+	cd backend && ../backend/venv/bin/pytest tests/test_route_parity.py -q
 
 docker-up:
 	docker compose up -d --build
