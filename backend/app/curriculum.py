@@ -78,35 +78,40 @@ class CurriculumManager:
 
             report("storing", 0, 1, "Saving syllabus…", 70, 75)
 
-            try:
-                await db.query("INSERT INTO curriculum_chunk $chunks", {"chunks": chunks_to_insert})
-            except InternalError as e:
-                # If the error is about missing fields, we alter the table to add the missing field
-                if "Found field" in str(e) and "but no such field exists" in str(e):
-                    import re
-                    match = re.search(r"Found field '([^']+)'", str(e))
-                    if match:
-                        missing_field = match.group(1)
-                        db = await get_db()
-                        await db.query(f"DEFINE FIELD {missing_field} ON TABLE curriculum_chunk TYPE option<string>;")
-                        # Retry the insert
-                        await db.query("INSERT INTO curriculum_chunk $chunks", {"chunks": chunks_to_insert})
-                    else:
-                        raise
-                else:
-                    raise
-
-            # Record ingestion in document table
+            # Chunks and the document row are written in one transaction that first
+            # drops any earlier version of this syllabus (same course + title). A
+            # retried or redelivered task therefore replaces rows instead of adding
+            # a second copy, and a re-run of an already-committed ingest cannot
+            # collide with the unique (course_code, content_hash) index.
             from datetime import datetime
-            await db.query(
-                "INSERT INTO document {course_code: $course, filename: $file, content_hash: $hash, doc_type: 'curriculum', created_at: $time}",
-                {
-                    "course": course_code,
-                    "file": document_title,
-                    "hash": content_hash,
-                    "time": datetime.now().isoformat()
-                }
-            )
+            store_sql = """
+                BEGIN TRANSACTION;
+                DELETE curriculum_chunk WHERE course_code = $course AND source_title = $file;
+                DELETE document WHERE course_code = $course AND filename = $file AND doc_type = 'curriculum';
+                INSERT INTO curriculum_chunk $chunks;
+                CREATE document CONTENT {
+                    course_code: $course, filename: $file, content_hash: $hash,
+                    doc_type: 'curriculum', created_at: $time
+                };
+                COMMIT TRANSACTION;
+            """
+            store_params = {
+                "chunks": chunks_to_insert,
+                "course": course_code,
+                "file": document_title,
+                "hash": content_hash,
+                "time": datetime.now().isoformat(),
+            }
+            try:
+                await self._store(db, store_sql, store_params)
+            except Exception:
+                # A concurrent run of the same upload committed first.
+                if await self._committed(db, course_code, content_hash):
+                    return {"status": "already_ingested", "chunks_ingested": 0}
+                raise
+            # The SDK may report a failed transaction without raising, so confirm it.
+            if not await self._committed(db, course_code, content_hash):
+                raise RuntimeError(f"Curriculum {course_code}/{document_title} was not committed")
 
             # Extract structured topics from syllabus text
             report("topics", 0, 1, "Extracting topics from the syllabus…", 75, 95)
@@ -133,6 +138,32 @@ class CurriculumManager:
 
         report("finalizing", 1, 1, "Finalizing…", 95, 100)
         return {"status": "success", "chunks_ingested": len(chunks_to_insert)}
+
+    @staticmethod
+    async def _store(db, store_sql: str, store_params: dict[str, Any]) -> None:
+        try:
+            await db.query(store_sql, store_params)
+        except InternalError as e:
+            # If the error is about missing fields, we alter the table to add the missing field
+            if "Found field" in str(e) and "but no such field exists" in str(e):
+                import re
+                match = re.search(r"Found field '([^']+)'", str(e))
+                if not match:
+                    raise
+                missing_field = match.group(1)
+                await db.query(f"DEFINE FIELD {missing_field} ON TABLE curriculum_chunk TYPE option<string>;")
+                # Retry the write (idempotent: it replaces any earlier version)
+                await db.query(store_sql, store_params)
+            else:
+                raise
+
+    @staticmethod
+    async def _committed(db, course_code: str, content_hash: str) -> bool:
+        rows = await db.query(
+            "SELECT id FROM document WHERE course_code = $course AND content_hash = $hash AND doc_type = 'curriculum'",
+            {"course": course_code, "hash": content_hash},
+        ) or []
+        return bool(rows)
 
     async def list_curriculum(self, course_code: str) -> list[str]:
         course_code = validate_course_code(course_code)
