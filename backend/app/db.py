@@ -338,6 +338,7 @@ class SurrealDBManager:
                 DELETE query_log WHERE course_code = $before.course_code;
                 DELETE assessment WHERE course_code = $before.course_code;
                 DELETE assessment_attempt WHERE course_code = $before.course_code;
+                DELETE ingest_task WHERE course_code = $before.course_code;
             }};
 
             DEFINE TABLE IF NOT EXISTS knowledge_state SCHEMAFULL;
@@ -392,6 +393,10 @@ class SurrealDBManager:
             DEFINE INDEX IF NOT EXISTS assessment_course_idx ON TABLE assessment FIELDS course_code;
             DEFINE TABLE IF NOT EXISTS assessment_attempt SCHEMALESS;
             DEFINE INDEX IF NOT EXISTS assessment_attempt_unique ON TABLE assessment_attempt FIELDS assessment_id, student_id UNIQUE;
+
+            -- Background ingestion tasks: owner for access checks, durable terminal state
+            DEFINE TABLE IF NOT EXISTS ingest_task SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS ingest_task_id_idx ON TABLE ingest_task FIELDS task_id UNIQUE;
         """
         try:
             await db.query(schema_query)

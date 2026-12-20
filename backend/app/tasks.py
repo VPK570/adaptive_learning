@@ -48,26 +48,67 @@ def restore_request_id(task, **kwargs):
         request_id_var.set(rid)
 
 
-@celery_app.task(bind=True, max_retries=3, default_retry_delay=5)
+def _remove_upload(filepath: str) -> None:
+    """Delete a file, but only one that lives in STORAGE_DIR."""
+    from pathlib import Path
+
+    if not filepath:
+        return
+    path = Path(filepath).resolve()
+    if path.is_relative_to(Path(settings.STORAGE_DIR).resolve()) and path.is_file():
+        path.unlink(missing_ok=True)
+
+
+async def _remove_if_unreferenced(file_path: str) -> None:
+    from app.db import get_db
+
+    db = await get_db()
+    rows = await db.query("SELECT id FROM document WHERE file_path = $fp LIMIT 1", {"fp": file_path}) or []
+    if not rows:
+        _remove_upload(file_path)
+
+
+def _persist_outcome(task_id: str, status: str, *, result=None, error: str | None = None) -> None:
+    """Save the terminal state so it outlives Celery's result_expires."""
+    from app.task_registry import finish_task
+
+    try:
+        _worker_loop.run_until_complete(finish_task(task_id, status, result=result, error=error))
+    except Exception:
+        logger.exception("Could not persist outcome of task %s", task_id)
+
+
+@signals.task_revoked.connect
+def cleanup_revoked_upload(request=None, **kwargs):
+    """A queued ingestion that was cancelled never runs, so drop its upload here."""
+    if request is None or request.task not in (ingest_pdf_task.name, ingest_curriculum_task.name):
+        return
+    _remove_upload((request.kwargs or {}).get("filepath", ""))
+
+
+# Ingestion tasks do not retry automatically: a failure is terminal, and the
+# upload is kept until then. With acks_late a task interrupted by a worker crash
+# is redelivered and finds its upload still in place.
+@celery_app.task(bind=True)
 def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, topic: str = "", metadata: dict | None = None) -> dict:
     import shutil
     from pathlib import Path
 
-    # Move file to permanent storage
+    from app.rag import RAGPipeline, calculate_file_hash
+
     pdfs_dir = Path(settings.STORAGE_DIR) / "pdfs" / course_code
     pdfs_dir.mkdir(parents=True, exist_ok=True)
 
-    from app.rag import RAGPipeline, calculate_file_hash
     content_hash = calculate_file_hash(filepath)
     doc_id = content_hash[:16]
     permanent_path = pdfs_dir / f"{doc_id}.pdf"
     file_url = f"/pdfs/{course_code}/{doc_id}.pdf"
     file_size = os.path.getsize(filepath)
 
-    if os.path.exists(str(permanent_path)):
-        os.remove(filepath)
-    else:
-        shutil.move(filepath, str(permanent_path))
+    # Copy rather than move: the upload stays put until the task reaches a final outcome.
+    created_permanent = not permanent_path.exists()
+    if created_permanent:
+        shutil.copyfile(filepath, str(permanent_path))
 
     def _progress(stage: str, done: int, total: int, **extra) -> None:
         self.update_state(state="PROGRESS", meta={
@@ -75,10 +116,9 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
             "percent": int(done * 100 / total) if total else 0, **extra,
         })
 
-    _progress("extracting", 0, 1)
-
-    rag = RAGPipeline()
     try:
+        _progress("extracting", 0, 1)
+        rag = RAGPipeline()
         result = _worker_loop.run_until_complete(rag.ingest_pdf(
             course_code=course_code,
             document_title=document_title,
@@ -90,26 +130,38 @@ def ingest_pdf_task(self, course_code: str, document_title: str, filepath: str, 
             progress_cb=_progress,
         ))
         result["doc_id"] = doc_id
-        return result
+    except Exception as exc:
+        if created_permanent:
+            try:
+                _worker_loop.run_until_complete(_remove_if_unreferenced(str(permanent_path)))
+            except Exception:
+                logger.exception("Could not clean up %s after failed ingestion", permanent_path)
+        _persist_outcome(self.request.id, "FAILURE", error=str(exc))
+        raise
     finally:
-        if os.path.exists(str(permanent_path)) and os.path.getsize(str(permanent_path)) == 0:
-            os.remove(str(permanent_path))
+        _remove_upload(filepath)
+    _persist_outcome(self.request.id, "SUCCESS", result=result)
+    return result
 
 
-@celery_app.task(bind=True, max_retries=3, default_retry_delay=5)
+@celery_app.task(bind=True)
 def ingest_curriculum_task(self, course_code: str, document_title: str, filepath: str, topic: str = "") -> dict:
     from app.curriculum import CurriculumManager
     cm = CurriculumManager()
     try:
-        return _worker_loop.run_until_complete(cm.ingest_curriculum(
+        result = _worker_loop.run_until_complete(cm.ingest_curriculum(
             course_code=course_code,
             document_title=document_title,
             filepath=filepath,
             topic=topic,
         ))
+    except Exception as exc:
+        _persist_outcome(self.request.id, "FAILURE", error=str(exc))
+        raise
     finally:
-        if os.path.exists(filepath):
-            os.remove(filepath)
+        _remove_upload(filepath)
+    _persist_outcome(self.request.id, "SUCCESS", result=result)
+    return result
 
 
 @celery_app.task(name="app.tasks.nightly_scheduler_task")
