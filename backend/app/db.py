@@ -294,6 +294,16 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS timestamp ON TABLE chat_message TYPE datetime DEFAULT time::now();
             DEFINE INDEX IF NOT EXISTS chat_course_session_idx ON TABLE chat_message FIELDS course_code, session_id;
 
+            DEFINE TABLE IF NOT EXISTS chat_image SCHEMAFULL;
+            DEFINE FIELD IF NOT EXISTS image_id ON TABLE chat_image TYPE string;
+            DEFINE FIELD IF NOT EXISTS user_id ON TABLE chat_image TYPE string;
+            DEFINE FIELD IF NOT EXISTS course_code ON TABLE chat_image TYPE string;
+            DEFINE FIELD IF NOT EXISTS session_id ON TABLE chat_image TYPE string;
+            DEFINE FIELD IF NOT EXISTS path ON TABLE chat_image TYPE string;
+            DEFINE FIELD IF NOT EXISTS created_at ON TABLE chat_image TYPE datetime DEFAULT time::now();
+            DEFINE INDEX IF NOT EXISTS chat_image_id_idx ON TABLE chat_image FIELDS image_id UNIQUE;
+            DEFINE INDEX IF NOT EXISTS chat_image_session_idx ON TABLE chat_image FIELDS session_id;
+
             DEFINE TABLE IF NOT EXISTS query_log SCHEMAFULL;
             DEFINE FIELD IF NOT EXISTS user_id ON TABLE query_log TYPE string;
             DEFINE FIELD IF NOT EXISTS course_code ON TABLE query_log TYPE string;
@@ -370,6 +380,7 @@ class SurrealDBManager:
                 DELETE quiz_draft WHERE course_code = $before.course_code;
                 DELETE flashcard_set WHERE course_code = $before.course_code;
                 DELETE chat_message WHERE course_code = $before.course_code;
+                DELETE chat_image WHERE course_code = $before.course_code;
                 DELETE query_log WHERE course_code = $before.course_code;
                 DELETE assessment WHERE course_code = $before.course_code;
                 DELETE assessment_attempt WHERE course_code = $before.course_code;

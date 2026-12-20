@@ -35,11 +35,13 @@ export const chatApi = {
   deleteSession: (courseCode: string, sessionId: string) =>
     api.delete('/chat-sessions/' + sessionId, { params: { course_code: courseCode } }).then(r => r.data),
 
-  uploadImage: (file: File, sessionId: string) => {
+  /** Returns the image id (for the query) and a short-lived signed URL (for display). */
+  uploadImage: (file: File, courseCode: string, sessionId: string) => {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('session_id', sessionId);
-    return api.post<{ image_id: string }>('/chat-images', formData).then(r => r.data.image_id);
+    formData.append('course_code', courseCode);
+    return api.post<{ image_id: string; url: string | null }>('/chat-images', formData).then(r => r.data);
   },
 
   getHistory: (courseCode: string, sessionId: string) =>
