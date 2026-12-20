@@ -59,19 +59,19 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   const queryClient = useQueryClient();
   const { showToast } = useToast();
 
-  const { data: course, isLoading } = useQuery({
+  const { data: course, isLoading, isError: courseError, refetch: refetchCourse } = useQuery({
     queryKey: ['course', courseCode],
     queryFn: () => coursesApi.get(courseCode),
     staleTime: 30_000,
   });
 
-  const { data: topics = [] } = useQuery({
+  const { data: topics = [], isError: topicsError, refetch: refetchTopics } = useQuery({
     queryKey: ['topics', courseCode],
     queryFn: () => coursesApi.getStructuredTopics(courseCode),
     staleTime: 30_000,
   });
 
-  const { data: stats } = useQuery({
+  const { data: stats, isError: statsError, refetch: refetchStats } = useQuery({
     queryKey: ['stats', courseCode],
     queryFn: () => coursesApi.getStats(courseCode),
     staleTime: 30_000,
@@ -365,6 +365,22 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
             {isLoading ? (
               <div className={styles.loadingContainer}>
                 <div className={styles.spinner} />
+              </div>
+            ) : null}
+            {courseError || topicsError || statsError ? (
+              <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', color: 'var(--color-error)', padding: 'var(--space-3) 0' }}>
+                <span>Some course data could not be loaded.</span>
+                <button
+                  type="button"
+                  style={{ padding: 'var(--space-1) var(--space-3)', borderRadius: 'var(--radius-md)', border: '1px solid var(--color-outline-variant)', background: 'transparent', color: 'var(--color-on-surface)', cursor: 'pointer' }}
+                  onClick={() => {
+                    if (courseError) refetchCourse();
+                    if (topicsError) refetchTopics();
+                    if (statsError) refetchStats();
+                  }}
+                >
+                  Retry
+                </button>
               </div>
             ) : null}
 
