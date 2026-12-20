@@ -216,6 +216,7 @@ app.include_router(tasks_routes.router)
 
 import os
 
+from app.courses import ensure_course_access  # noqa: E402
 from app.validation import validate_course_code, validate_filename
 
 _pdfs_dir = Path(os.environ.get("PDFS_DIR", str(Path(settings.STORAGE_DIR) / "pdfs"))).resolve()
@@ -223,11 +224,13 @@ _pdfs_dir.mkdir(parents=True, exist_ok=True)
 
 
 @app.get("/pdfs/{course_code}/{filename}")
-async def serve_pdf(course_code: str, filename: str):
+async def serve_pdf(course_code: str, filename: str, request: Request):
     safe_course = validate_course_code(course_code)
     safe_file = validate_filename(filename)
+    # Authenticated is not enough: the caller must own, teach or be enrolled in the course.
+    await ensure_course_access(request.state.user, safe_course)
     target = (_pdfs_dir / safe_course / safe_file).resolve()
-    if not str(target).startswith(str(_pdfs_dir)) or not target.is_file():
+    if not target.is_relative_to(_pdfs_dir.resolve()) or not target.is_file():
         raise HTTPException(status_code=404, detail="PDF not found")
     return FileResponse(str(target), media_type="application/pdf")
 
