@@ -356,8 +356,6 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
 
     headers = {"Authorization": f"Bearer {create_access_token({'sub': 'test@test.com', 'role': 'student'})}"}
     db = await get_db()
-    await db.query("CREATE course CONTENT { course_code: 'RACE101', course_name: 'Race', description: '', icon: 'x' }")
-    await db.query("CREATE enrollment CONTENT { student_id: 'test@test.com', course_code: 'RACE101' }")
     stored = [
         {"question": f"q{i}", "correct_index": 0, "options": ["a", "b"], "bloom_level": 3}
         for i in range(3)
