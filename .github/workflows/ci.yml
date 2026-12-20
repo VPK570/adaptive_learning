@@ -4,13 +4,17 @@ on:
   pull_request:
   push:
     branches: [main, staging, dev]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push to the same ref cancels the older run. On main this is what keeps
+# an older, slower run from pushing `latest` after a newer one.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # only PR runs are superseded; every push to main must finish so its sha- image exists for rollback
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   NEXT_TELEMETRY_DISABLED: "1"
@@ -71,3 +75,83 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+
+  # Images are built on every run so Dockerfile breakage fails the PR, but they
+  # are pushed only from main and only after backend and frontend checks pass.
+  # Each matrix job pushes only the immutable sha-<short> tag; `latest` is moved
+  # by the `promote` job below, which runs only when every image built.
+  images:
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: backend
+            context: ./backend
+            build_args: ""
+          - name: frontend
+            context: ./new_frontend
+            build_args: |
+              API_PROXY_TARGET=http://backend:8001
+    env:
+      PUBLISH: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/vpk570/adaptive_learning-${{ matrix.name }}
+          tags: |
+            type=sha,format=short
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          build-args: ${{ matrix.build_args }}
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: ${{ env.PUBLISH == 'true' && format('type=gha,mode=max,scope={0}', matrix.name) || '' }}
+
+  # Moves `latest` to this commit's sha-<short> images in one step, and only if
+  # every matrix job above succeeded, so `latest` can never be a skewed mix.
+  promote:
+    needs: [images]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag sha-<short> images as latest
+        run: |
+          short="sha-${GITHUB_SHA::7}"
+          for name in backend frontend; do
+            image="ghcr.io/vpk570/adaptive_learning-${name}"
+            docker buildx imagetools create --tag "${image}:latest" "${image}:${short}"
+          done
