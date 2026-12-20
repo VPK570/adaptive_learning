@@ -123,6 +123,19 @@ class Settings:
     def __init__(self):
         if self.ENV == "production" and (not self.JWT_SECRET or len(self.JWT_SECRET) < 32):
             raise RuntimeError("JWT_SECRET must be set to at least 32 characters in production")
+        if self.ENV == "production":
+            origins = [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+            if "*" in origins:
+                # Fail safe, not closed: an existing prod .env with '*' must not take the site down
+                # on upgrade. Caddy serves the app and API from one origin, so dropping '*' only
+                # stops cross-origin browser access; the explicit origins (if any) keep working.
+                explicit = [o for o in origins if o != "*"]
+                self.CORS_ORIGINS = ",".join(explicit)
+                logger.error(
+                    "CORS_ORIGINS contains '*' in production; ignoring it and allowing only %s. "
+                    "Set CORS_ORIGINS to explicit origins in backend/.env.",
+                    explicit or "same-origin requests",
+                )
         if self.ENV == "production" and self.SURREAL_PASS == "root":
             logger.warning("SURREAL_PASS is the default 'root' in production — change it")
         if not self.JWT_SECRET:
