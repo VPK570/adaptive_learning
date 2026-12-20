@@ -52,7 +52,7 @@ docker compose up -d surrealdb redis
 
 ## Gotchas
 
-- **CI/CD:** `.github/workflows/ci.yml` (PRs + `main`: ruff, pytest against in-memory SurrealDB, eslint, Next build) and `publish.yml` (push to `main`: GHCR images tagged `latest` + `sha-<short>`). Server deploys via `make deploy` (pull + `up -d --no-build`); rollback with `TAG=sha-<short>`. Dependabot is configured. No pre-commit hooks.
+- **CI/CD:** `.github/workflows/ci.yml` (PRs + `main`: ruff, pytest against in-memory SurrealDB, eslint, Next build; then an `images` job that builds both images on PRs and, on `main` only after the checks pass, pushes them to GHCR tagged `sha-<short>`; a `promote` job then moves `latest` only if both images built). Server deploys via `make deploy` (pull + `up -d --no-build`); rollback with `TAG=sha-<short>`. Dependabot is configured. No pre-commit hooks.
 - **No formatter config** — no `.prettierrc`, no `.editorconfig`.
 - **`SPEC.md` deleted** — see `docs/API.md` for API ref, `docs/ARCHITECTURE.md` for system design.
 - **`.env.example`** — matches actual `backend/.env` config. Never commit real `.env`.
