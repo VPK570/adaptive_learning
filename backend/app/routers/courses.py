@@ -142,6 +142,19 @@ async def get_structured_topics(
     return await get_topics(course_code)
 
 
+@router.get("/courses/{course_code}/curriculum")
+async def get_course_curriculum(
+    course_code: str,
+    user: dict = Depends(get_current_user_from_request),
+):
+    """Approved curriculum (modules -> topics, course outcomes and their mapping),
+    readable by the course's faculty and enrolled students. Drafts never appear here."""
+    from app.topics import get_curriculum_structure
+    course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
+    return await get_curriculum_structure(course_code)
+
+
 @router.get("/courses/{course_code}/student-map")
 async def student_course_map(course_code: str, user: dict = Depends(get_current_user_from_request)):
     from app.analytics import get_student_course_map as get_map

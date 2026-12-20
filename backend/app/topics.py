@@ -2,108 +2,109 @@ import asyncio
 import logging
 from typing import Any
 
-from app.config import settings
 from app.db import get_db
-from app.provider_router import router as client
 from app.validation import validate_course_code
 
 logger = logging.getLogger(__name__)
 
-TOPIC_EXTRACTION_PROMPT = """You are analyzing a course syllabus divided into modules. Each module contains multiple topics.
-
-A topic is a specific concept, technique, or sub-theme listed under a module heading. Topics are typically separated by dashes (-), colons (:), or appear as standalone phrases before a colon. Do NOT use module headings ("Module:1", "Module:2" etc.) as topics — use the sub-items under them.
-
-For each topic, extract:
-- topic_name: The specific concept (not the module name)
-- subtopics: Related sub-concepts or techniques under this topic
-- prerequisites: Names of topics from earlier modules that this builds on (leave empty if unsure)
-- bloom_level: The cognitive level: Remember, Understand, Apply, Analyze, Evaluate, Create. "Understand" is a safe default
-- learning_objectives: What students should be able to do after learning this topic
-
-Return the topics array inside a JSON object with key 'topics'. No explanation.
-
-Syllabus:
-"""
-
-TOPIC_EXTRACTION_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "topics": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "topic_name": {"type": "string"},
-                    "subtopics": {"type": "array", "items": {"type": "string"}},
-                    "prerequisites": {"type": "array", "items": {"type": "string"}},
-                    "bloom_level": {"type": "string"},
-                    "learning_objectives": {"type": "array", "items": {"type": "string"}},
-                },
-                "required": ["topic_name"],
-            },
-        }
-    },
-    "required": ["topics"],
-}
+# Syllabus extraction lives in app.curriculum_extract (#105): rule-based modules ->
+# topics, CO mapping and faculty review. This module reads/writes the approved tree.
 
 
-async def extract_topics_from_syllabus(syllabus_text: str) -> list[dict[str, Any]]:
-    if not syllabus_text.strip():
-        return []
-    try:
-        result = await client.chat_with_schema(
-            messages=[
-                {"role": "system", "content": "Extract structured topic outlines from syllabi."},
-                {"role": "user", "content": TOPIC_EXTRACTION_PROMPT + syllabus_text},
-            ],
-            response_schema=TOPIC_EXTRACTION_SCHEMA,
-            max_tokens=4096,
-            model=settings.TOPIC_EXTRACTION_MODEL,
+def _topic_rows(course_code: str, topics: list[dict[str, Any]]) -> tuple[list[dict], list[dict]]:
+    """course_topic and topic_prerequisite rows. Prerequisites that do not name
+    another topic in ``topics`` are dropped (and logged)."""
+    names = {t.get("topic_name") for t in topics if isinstance(t, dict) and t.get("topic_name")}
+    topic_rows, prereq_rows = [], []
+    for idx, topic in enumerate(t for t in topics if isinstance(t, dict) and t.get("topic_name")):
+        name = topic["topic_name"]
+        prereqs = []
+        for p in topic.get("prerequisites") or []:
+            if isinstance(p, str) and p in names and p != name and p not in prereqs:
+                prereqs.append(p)
+            else:
+                logger.info("Dropping dangling prerequisite %r -> %r (%s)", p, name, course_code)
+        topic_rows.append({
+            "course_code": course_code,
+            "topic_name": name,
+            "subtopics": [str(x) for x in topic.get("subtopics") or []],
+            "prerequisites": prereqs,
+            "learning_objectives": [str(x) for x in topic.get("learning_objectives") or []],
+            "order_index": idx,
+            "module_no": topic.get("module_no"),
+            "source_quote": topic.get("source_quote"),
+        })
+        prereq_rows.extend(
+            {"course_code": course_code, "topic_from": p, "topic_to": name, "prereq_type": "sequential"}
+            for p in prereqs
         )
-        topics = result.get("topics", result.get(".topics", []))
-        if not isinstance(topics, list):
-            logger.warning("LLM returned non-list topics: %s", str(topics)[:200])
-            return []
-        logger.info("Extracted %d topics from syllabus", len(topics))
-        return topics
-    except Exception as e:
-        logger.warning("Topic extraction failed: %s", e)
-        return []
+    return topic_rows, prereq_rows
 
 
 async def store_course_topics(course_code: str, topics: list[dict[str, Any]]) -> None:
+    """Replace a course's flat topic list (no modules/outcomes). Kept for callers
+    that predate modules; approved curricula go through ``store_curriculum``."""
     db = await get_db()
-    await db.query("DELETE course_topic WHERE course_code = $code", {"code": course_code})
-    await db.query("DELETE topic_prerequisite WHERE course_code = $code", {"code": course_code})
+    topic_rows, prereq_rows = _topic_rows(course_code, topics)
+    await db.query(
+        """BEGIN TRANSACTION;
+        DELETE course_topic WHERE course_code = $code;
+        DELETE topic_prerequisite WHERE course_code = $code;
+        INSERT INTO course_topic $topics;
+        INSERT INTO topic_prerequisite $prereqs;
+        COMMIT TRANSACTION;""",
+        {"code": course_code, "topics": topic_rows, "prereqs": prereq_rows},
+    )
 
-    for idx, topic in enumerate(topics):
-        if not isinstance(topic, dict):
-            continue
-        topic_name = topic.get("topic_name", "Unit {}".format(idx + 1))
-        await db.query(
-            "INSERT INTO course_topic {course_code: $code, topic_name: $name, subtopics: $subtopics, prerequisites: $prereqs, bloom_level: $bloom, learning_objectives: $objectives, order_index: $idx}",
-            {
-                "code": course_code,
-                "name": topic_name,
-                "subtopics": topic.get("subtopics", []),
-                "prereqs": topic.get("prerequisites", []),
-                "bloom": topic.get("bloom_level", "Remember"),
-                "objectives": topic.get("learning_objectives", []),
-                "idx": idx,
-            },
-        )
 
-    for topic in topics:
-        if not isinstance(topic, dict):
-            continue
-        topic_name = topic.get("topic_name", "")
-        for prereq in topic.get("prerequisites", []):
-            if not isinstance(prereq, str):
-                continue
-            await db.query(
-                "INSERT INTO topic_prerequisite {course_code: $code, topic_from: $from, topic_to: $to, prereq_type: 'sequential'}",
-                {"code": course_code, "from": prereq, "to": topic_name},
-            )
+async def store_curriculum(course_code: str, payload: dict[str, Any]) -> None:
+    """Atomically replace the live modules, topics, prerequisites and outcomes with
+    a validated draft payload (see ``curriculum_extract.validate_payload``)."""
+    from app.curriculum_extract import flat_topics
+
+    db = await get_db()
+    modules = [
+        {"course_code": course_code, "module_no": m["module_no"], "title": m["title"],
+         "hours": m.get("hours"), "assessable": bool(m.get("assessable", True))}
+        for m in payload.get("modules") or []
+    ]
+    topic_rows, prereq_rows = _topic_rows(course_code, flat_topics(payload))
+    outcomes = [
+        {"course_code": course_code, "co_no": o["co_no"], "text": o["text"],
+         "module_nos": list(o.get("module_nos") or []), "topic_names": list(o.get("topic_names") or [])}
+        for o in payload.get("outcomes") or []
+    ]
+    await db.query(
+        """BEGIN TRANSACTION;
+        DELETE course_topic WHERE course_code = $code;
+        DELETE topic_prerequisite WHERE course_code = $code;
+        DELETE course_module WHERE course_code = $code;
+        DELETE course_outcome WHERE course_code = $code;
+        INSERT INTO course_module $modules;
+        INSERT INTO course_topic $topics;
+        INSERT INTO topic_prerequisite $prereqs;
+        INSERT INTO course_outcome $outcomes;
+        COMMIT TRANSACTION;""",
+        {"code": course_code, "modules": modules, "topics": topic_rows,
+         "prereqs": prereq_rows, "outcomes": outcomes},
+    )
+    stored = await db.query("SELECT count() AS n FROM course_topic WHERE course_code = $code GROUP ALL",
+                            {"code": course_code}) or []
+    if (stored[0]["n"] if stored else 0) != len(topic_rows):
+        raise RuntimeError(f"Curriculum for {course_code} was not committed")
+
+
+async def clear_curriculum(course_code: str) -> None:
+    db = await get_db()
+    await db.query(
+        """BEGIN TRANSACTION;
+        DELETE course_topic WHERE course_code = $code;
+        DELETE topic_prerequisite WHERE course_code = $code;
+        DELETE course_module WHERE course_code = $code;
+        DELETE course_outcome WHERE course_code = $code;
+        COMMIT TRANSACTION;""",
+        {"code": course_code},
+    )
 
 
 async def get_course_topics(course_code: str) -> list[dict[str, Any]]:
@@ -120,12 +121,52 @@ async def get_course_topics(course_code: str) -> list[dict[str, Any]]:
             "topic_name": r.get("topic_name", ""),
             "subtopics": r.get("subtopics", []),
             "prerequisites": r.get("prerequisites", []),
-            "bloom_level": r.get("bloom_level", "Remember"),
             "learning_objectives": r.get("learning_objectives", []),
             "order_index": r.get("order_index", 0),
+            "module_no": r.get("module_no"),
+            "source_quote": r.get("source_quote") or "",
         }
         for r in res
     ]
+
+
+async def get_curriculum_structure(course_code: str) -> dict[str, Any]:
+    """The approved, live curriculum: modules (with hours) -> topics, and course
+    outcomes with the modules/topics each maps to. Never reads drafts."""
+    course_code = validate_course_code(course_code)
+    db = await get_db()
+    module_rows = await db.query(
+        "SELECT module_no, title, hours, assessable FROM course_module WHERE course_code = $code ORDER BY module_no",
+        {"code": course_code},
+    ) or []
+    outcome_rows = await db.query(
+        "SELECT co_no, text, module_nos, topic_names FROM course_outcome WHERE course_code = $code ORDER BY co_no",
+        {"code": course_code},
+    ) or []
+    topics = await get_course_topics(course_code)
+    modules = [
+        {"module_no": m["module_no"], "title": m["title"], "hours": m.get("hours"),
+         "assessable": m.get("assessable", True), "topics": []}
+        for m in module_rows
+    ]
+    by_no = {m["module_no"]: m for m in modules}
+    ungrouped = []
+    for t in topics:
+        target = by_no.get(t.get("module_no"))
+        (target["topics"] if target else ungrouped).append(t)
+    if ungrouped:
+        # Topics stored before modules existed (#105) or by store_course_topics.
+        modules.append({"module_no": None, "title": "Topics", "hours": None, "assessable": True, "topics": ungrouped})
+    return {
+        "course_code": course_code,
+        "has_curriculum": bool(topics or module_rows),
+        "modules": modules,
+        "outcomes": [
+            {"co_no": o["co_no"], "text": o["text"], "module_nos": o.get("module_nos") or [],
+             "topic_names": o.get("topic_names") or []}
+            for o in outcome_rows
+        ],
+    }
 
 
 async def embed_course_topics(course_code: str) -> None:
@@ -388,7 +429,7 @@ async def get_topic_coverage(course_code: str) -> dict[str, Any]:
             "status": status,
             "chunk_count": chunk_count,
             "subtopics": t["subtopics"],
-            "bloom_level": t["bloom_level"],
+            "module_no": t.get("module_no"),
         })
 
     return {

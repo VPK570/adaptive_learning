@@ -28,10 +28,6 @@ const ADAPTIVE_REASONS: Record<string, string> = {
   maintain_lowest: 'to keep your weakest topic fresh',
 };
 
-const BLOOM_MAP: Record<string, number> = {
-  Remember: 1, Understand: 2, Apply: 3, Analyze: 4, Evaluate: 5, Create: 6,
-};
-
 export default function QuizPage() {
   const { showToast } = useToast();
   const queryClient = useQueryClient();
@@ -95,11 +91,6 @@ export default function QuizPage() {
 
   const handleTopicChange = (value: string) => {
     setSelectedTopic(value);
-    const match = topics.find(t => t.topic_name === value);
-    if (match) {
-      const bl = BLOOM_MAP[match.bloom_level];
-      if (bl) setSelectedBloomLevels([bl]);
-    }
   };
 
   useEffect(() => {
@@ -307,7 +298,7 @@ export default function QuizPage() {
                   />
                   <datalist id="quiz-topics">
                     {topics.map(t => (
-                      <option key={t.topic_name} value={t.topic_name} />
+                      <option key={t.topic_name} value={t.topic_name} label={t.module_no != null ? `Module ${t.module_no}: ${t.topic_name}` : undefined} />
                     ))}
                   </datalist>
                 </div>
