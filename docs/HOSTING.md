@@ -57,6 +57,10 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
 - Config (`backend/app/config.py`): `IMAGE_MAX_BATCH_SIZE=1`, `IMAGE_MAX_PER_PDF=50`,
   text embed timeout 60 s, image 180 s, `RAG_TOP_K=5`.
 - Progress: Celery `PROGRESS` meta → `GET /tasks/{task_id}` (`stage/done/total/percent`).
+- Retries: a failed ingest retries up to 2 times (backoff ~30 s, then ~120 s, ±20 % jitter), but only for
+  transient errors: provider 429/5xx/timeouts, network errors, SurrealDB connection drops (`is_transient` in
+  `app/tasks.py`). While waiting the task is `RETRY` (stage `retrying`, with a message) and keeps its upload;
+  bad PDFs and other errors fail at once. Cancelling during the wait still removes the upload.
 - `IMAGE_MAX_PER_PDF` silently drops images beyond the first 50 per PDF.
 
 ## Performance snapshot (A4000, 2026-12-12)
