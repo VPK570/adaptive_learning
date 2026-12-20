@@ -122,26 +122,40 @@ async def query_ws(websocket: WebSocket):
             pass
         return
 
-    cancel_event = asyncio.Event()
+    # One pending query slot (latest wins) and at most one generation task at a time. Each
+    # generation has its own cancel event, so cancelling one can never touch the consumer loop
+    # or a later generation.
     query_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
     last_query_data = None
-    gen_task = None
+    active: dict = {"task": None, "cancel": None}
+
+    def cancel_active():
+        if active["cancel"] is not None:
+            active["cancel"].set()
+        task = active["task"]
+        if task is not None and not task.done():
+            task.cancel()
+
+    def enqueue_latest(data):
+        cancel_active()
+        try:
+            query_queue.get_nowait()  # a newer query supersedes one that has not started yet
+        except asyncio.QueueEmpty:
+            pass
+        query_queue.put_nowait(data)
 
     async def receiver():
-        nonlocal last_query_data, gen_task
+        nonlocal last_query_data
         try:
             async for raw in websocket.iter_json():
                 t = raw.get("type")
                 if t == "ping":
                     await websocket.send_json({"type": "pong"})
                 elif t == "cancel":
-                    cancel_event.set()
+                    cancel_active()
                 elif t == "regenerate":
                     if last_query_data is not None:
-                        cancel_event.set()
-                        if gen_task is not None and not gen_task.done():
-                            gen_task.cancel()
-                        await query_queue.put(last_query_data)
+                        enqueue_latest(last_query_data)
                 elif t == "query":
                     try:
                         req = QueryRequest.model_validate(raw.get("data", {}))
@@ -163,93 +177,128 @@ async def query_ws(websocket: WebSocket):
                         await websocket.send_json({"type": "error", "content": str(e.detail)})
                         continue
                     last_query_data = data
-                    cancel_event.set()
-                    if gen_task is not None and not gen_task.done():
-                        gen_task.cancel()
-                    await query_queue.put(data)
+                    enqueue_latest(data)
         except WebSocketDisconnect:
-            cancel_event.set()
-            if gen_task is not None and not gen_task.done():
-                gen_task.cancel()
+            pass
+        finally:
+            cancel_active()
 
-    async def runner():
-        nonlocal gen_task
+    async def generate(data: dict, cancel_event: asyncio.Event):
         from app.chat_history import add_message, get_course_history
         from app.db import get_db
         engine = websocket.app.state.engine
         uid = user.get("email", "")
-        while True:
-            data = await query_queue.get()
-            cancel_event.clear()
-            gen_task = asyncio.current_task()
+        full_response = ""
+        metadata = {}
+        try:
+            history = await get_course_history(
+                data.get("course_code", ""),
+                data.get("session_id", "default"),
+                user_id=uid or None,
+                limit=settings.MAX_HISTORY_TURNS * 2,
+            )
+            image_ids = data.get("image_ids") or []
+            image_data = await asyncio.to_thread(_load_chat_images, image_ids)
 
-            full_response = ""
-            metadata = {}
+            async for chunk in engine.query_stream(
+                query=data.get("question", ""),
+                course_code=data.get("course_code", ""),
+                language=data.get("language", "English"),
+                bloom_level=data.get("bloom_level"),
+                history=history,
+                top_k=data.get("top_k", 5),
+                images=image_data,
+                source_titles=data.get("source_titles", []),
+                topics=data.get("topics", []),
+                student_id=uid,
+            ):
+                if cancel_event.is_set():
+                    break
+                if chunk["type"] == "metadata":
+                    metadata = chunk
+                    final_text = chunk.pop("final_text", None)
+                    if final_text is not None:
+                        full_response = final_text
+                    await websocket.send_json(_public_metadata(chunk))
+                    continue
+                await websocket.send_json(chunk)
+                if chunk["type"] == "content":
+                    full_response += chunk["content"]
+                elif chunk["type"] == "replace":
+                    full_response = chunk["content"]
 
-            try:
-                history = await get_course_history(
-                    data.get("course_code", ""),
-                    data.get("session_id", "default"),
-                    user_id=uid or None,
-                    limit=settings.MAX_HISTORY_TURNS * 2,
-                )
-                image_ids = data.get("image_ids") or []
-                image_data = await asyncio.to_thread(_load_chat_images, image_ids)
-
-                async for chunk in engine.query_stream(
-                    query=data.get("question", ""),
-                    course_code=data.get("course_code", ""),
-                    language=data.get("language", "English"),
-                    bloom_level=data.get("bloom_level"),
-                    history=history,
-                    top_k=data.get("top_k", 5),
-                    images=image_data,
-                    source_titles=data.get("source_titles", []),
-                    topics=data.get("topics", []),
-                    student_id=uid,
-                ):
-                    if cancel_event.is_set():
-                        break
-                    if chunk["type"] == "metadata":
-                        metadata = chunk
-                        final_text = chunk.pop("final_text", None)
-                        if final_text is not None:
-                            full_response = final_text
-                        await websocket.send_json(_public_metadata(chunk))
-                        continue
-                    await websocket.send_json(chunk)
-                    if chunk["type"] == "content":
-                        full_response += chunk["content"]
-                    elif chunk["type"] == "replace":
-                        full_response = chunk["content"]
-
-                if not cancel_event.is_set():
-                    message_id = None
-                    if full_response:
-                        try:
-                            message_id = await _persist_turn(data, uid, full_response, metadata, image_ids,
-                                                             add_message, get_db)
-                        except Exception as e:
-                            logger.error("Failed to persist query_log for course=%s: %s", data.get("course_code"), e)
-                    await websocket.send_json({"type": "done", "message_id": message_id})
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                logger.exception("WS query failed")
+            if cancel_event.is_set():
+                return  # a stale generation must not persist or report done
+            message_id = None
+            if full_response:
                 try:
-                    await websocket.send_json({"type": "error", "content": "Something went wrong answering that. Please try again."})
+                    # Shielded: a cancel arriving now stops the reply, not the write, so the turn
+                    # is never left half-saved (query_log without its chat messages).
+                    message_id = await _shielded(
+                        _persist_turn(data, uid, full_response, metadata, image_ids, add_message, get_db))
+                except Exception as e:
+                    logger.error("Failed to persist query_log for course=%s: %s", data.get("course_code"), e)
+            if not cancel_event.is_set():
+                await websocket.send_json({"type": "done", "message_id": message_id})
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("WS query failed")
+            if not cancel_event.is_set():
+                try:
+                    await websocket.send_json(
+                        {"type": "error", "content": "Something went wrong answering that. Please try again."})
                 except Exception:
                     pass
 
+    async def runner():
+        while True:
+            data = await query_queue.get()
+            cancel_event = asyncio.Event()
+            task = asyncio.create_task(generate(data, cancel_event))
+            active["task"], active["cancel"] = task, cancel_event
+            # asyncio.wait never raises when the generation is cancelled, so the loop survives it.
+            await asyncio.wait([task])
+            if active["task"] is task:
+                active["task"], active["cancel"] = None, None
+
+    recv_task = asyncio.create_task(receiver())
+    run_task = asyncio.create_task(runner())
     try:
-        await asyncio.gather(receiver(), runner())
+        # The connection lives as long as the receiver; the runner only ends by cancellation.
+        await recv_task
     except WebSocketDisconnect:
         pass
     finally:
-        cancel_event.set()
-        if gen_task is not None and not gen_task.done():
-            gen_task.cancel()
+        cancel_active()
+        run_task.cancel()
+        recv_task.cancel()
+        await asyncio.gather(run_task, recv_task, return_exceptions=True)
+        task = active["task"]
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
 
+
+# Strong refs to shielded writes that outlive a cancelled generation (asyncio keeps only weak refs).
+_background_writes: set[asyncio.Task] = set()
+
+
+def _log_orphaned_write(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("Background turn persistence failed: %s", task.exception())
+
+
+async def _shielded(coro):
+    """Run ``coro`` to completion even if the awaiting task is cancelled. The caller still sees
+    the CancelledError; the write finishes in the background."""
+    task = asyncio.ensure_future(coro)
+    _background_writes.add(task)
+    task.add_done_callback(_background_writes.discard)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        task.add_done_callback(_log_orphaned_write)  # nobody is left to see its result
+        raise
 
 
 def _load_chat_images(image_ids: list[str]) -> list[dict] | None:
