@@ -18,7 +18,7 @@
 - **Auth:** Middleware in `server.py` validates JWT on every non-public request, sets `request.state.user`. Role checks via `require_role()` from `app/auth.py`. Public routes: `/auth`, `/health`, `/healthz`, `/docs`, `/openapi.json`, `/redoc`, `GET /chat-images/*`.
 - **Default users** (created on startup): `student@test.com`, `faculty@test.com`, `admin@test.com` — all password `password123`.
 - **DI:** routers read services from `request.app.state` (RAGPipeline, QueryEngine, CurriculumManager, KnowledgeStateManager). No IoC container.
-- **Chat pipeline:** Planner (scope gate + intent + topic + Bloom, one small LLM call) → learner snapshot (BKT + forgetting) → deterministic tutor policy → Hybrid Retrieval (batched embeddings, BM25+vector HNSW, RRF) → Generation → output guardrails (leakage redaction + grounding check) → Citation. See `docs/ARCHITECTURE.md`.
+- **Chat pipeline:** Scope layers (L1 sanitize, L2 embedding subject gate, planner gate, L3 gatekeeper only when unsure; see `docs/ARCHITECTURE.md` "Scope guardrails") + Planner (intent + topic + Bloom, one small LLM call) → learner snapshot (BKT + forgetting) → deterministic tutor policy → Hybrid Retrieval (batched embeddings, BM25+vector HNSW, RRF) → Generation → output guardrails (leakage redaction + grounding check) → Citation. See `docs/ARCHITECTURE.md`.
 - **API runs as ONE uvicorn worker** (in-process caches, KT locks, LLM concurrency cap).
 - **Celery worker** at `app/tasks.py` for background ingestion. Requires Redis. Composed as `worker` service.
 

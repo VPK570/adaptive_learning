@@ -3,7 +3,7 @@
 import React, { useState, useCallback, use } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
-import { Upload, FileText, Trash2 } from 'lucide-react';
+import { FileText, Trash2, ShieldAlert } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import Dropzone from '@/app/components/Dropzone';
 import Badge from '@/app/components/Badge';
@@ -12,6 +12,7 @@ import { useToast } from '@/app/components/ToastContext';
 import { ingestionApi } from '@/lib/api/ingestion';
 import { coursesApi } from '@/lib/api/courses';
 import { BookOpen, Layers } from 'lucide-react';
+import GuardrailLogPanel from './GuardrailLogPanel';
 import styles from './UploadMaterials.module.css';
 
 interface UploadFile {
@@ -67,7 +68,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   const [batchDone, setBatchDone] = useState(0);
   const [deletingFilename, setDeletingFilename] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'materials' | 'curriculum'>('materials');
+  const [activeTab, setActiveTab] = useState<'materials' | 'curriculum' | 'guardrails'>('materials');
   const [selectedTopic, setSelectedTopic] = useState('');
   const [topicAnalysis, setTopicAnalysis] = useState<TopicAnalysis | null>(null);
   const [analysisDocId, setAnalysisDocId] = useState<number | null>(null);
@@ -208,6 +209,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   const tabs = [
     { key: 'materials', label: 'Materials' },
     { key: 'curriculum', label: 'Curriculum' },
+    { key: 'guardrails', label: 'Guardrail log' },
   ];
 
   const statusVariant: Record<string, 'solid' | 'pulse'> = {
@@ -232,20 +234,25 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       topBarVariant="tabs"
       tabs={tabs}
       activeTab={activeTab}
-      onTabChange={(tab: string) => setActiveTab(tab as 'materials' | 'curriculum')}
+      onTabChange={(tab: string) => setActiveTab(tab as 'materials' | 'curriculum' | 'guardrails')}
     >
       <div className={styles.container}>
         <header className={styles.header}>
           <h1 className={styles.pageTitle}>
-            {activeTab === 'materials' ? 'Upload Materials' : 'Upload Curriculum'}
+            {activeTab === 'materials' ? 'Upload Materials' : activeTab === 'curriculum' ? 'Upload Curriculum' : 'Guardrail Log'}
           </h1>
           <p className={styles.pageSubtitle}>
             {activeTab === 'materials'
               ? `Upload PDF reading materials for ${courseCode}. Files are automatically processed and indexed for the AI knowledge base.`
-              : `Upload the curriculum/syllabus PDF for ${courseCode}. Topics will be extracted and used for scope detection and analytics.`}
+              : activeTab === 'curriculum'
+                ? `Upload the curriculum/syllabus PDF for ${courseCode}. Topics will be extracted and used for scope detection and analytics.`
+                : `Questions the AI tutor refused or answered beyond the course materials in ${courseCode}.`}
           </p>
         </header>
 
+        {activeTab === 'guardrails' ? (
+          <GuardrailLogPanel courseCode={courseCode} />
+        ) : (
         <div className={styles.layout}>
           <div className={styles.leftPanel}>
             {topics.length > 0 ? (
@@ -350,6 +357,16 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                         </div>
                         <div className={styles.docInfo}>
                           <span className={styles.docName}>{doc.name}</span>
+                          {doc.flagged && (
+                            <div className={styles.flagWarning}>
+                              <ShieldAlert size={16} />
+                              <span>
+                                Contains instruction-like text
+                                {doc.flag_reasons?.[0]?.page ? ` (e.g. page ${doc.flag_reasons[0].page})` : ''}.
+                                It is still used, but the tutor treats it as data only. Review the file.
+                              </span>
+                            </div>
+                          )}
                         </div>
                         <button
                           className={styles.deleteBtn}
@@ -426,6 +443,12 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                         </div>
                         <div className={styles.docInfo}>
                           <span className={styles.docName}>{doc.name}</span>
+                          {doc.flagged && (
+                            <div className={styles.flagWarning}>
+                              <ShieldAlert size={16} />
+                              <span>Contains instruction-like text. Still used as data only; review the file.</span>
+                            </div>
+                          )}
                         </div>
                         <button
                           className={styles.deleteBtn}
@@ -480,6 +503,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
             )}
           </div>
         </div>
+        )}
       </div>
 
       <Modal

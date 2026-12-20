@@ -148,3 +148,17 @@ async def student_course_map(course_code: str, user: dict = Depends(get_current_
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
     return await get_map(user.get("email", ""), course_code)
+
+
+@router.get("/courses/{course_code}/guardrail-log")
+async def get_guardrail_log(
+    course_code: str,
+    limit: int = Query(200, ge=1, le=1000),
+    user: dict = Depends(require_role("faculty", "admin")),
+):
+    """Read-only log of refused and out-of-scope questions for a course (owner faculty / admin)."""
+    from app.guardrail_log import guardrail_log
+
+    course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
+    return await guardrail_log(course_code, limit)

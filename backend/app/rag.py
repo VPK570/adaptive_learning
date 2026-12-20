@@ -209,7 +209,8 @@ class RAGPipeline:
         topic: str = "",
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        cleaned = clean_text(text)
+        from app.ingest_scan import clean_extracted_text
+        cleaned = clean_text(clean_extracted_text(text))
         raw_chunks = chunk_text(cleaned, self.chunk_size, self.overlap)
 
         if not raw_chunks:
@@ -357,6 +358,7 @@ class RAGPipeline:
             }
 
         from app.chunker import chunk_by_topic_regions
+        from app.ingest_scan import clean_extracted_text
         from app.pdf_extractor import detect_sections, extract_all_pages
         from app.topics import (
             classify_sections_embedding,
@@ -366,6 +368,9 @@ class RAGPipeline:
         )
 
         pages_content = await extract_all_pages(filepath)
+        # Guardrail L6: strip zero-width / control characters before anything else sees the text.
+        for page in pages_content:
+            page.text = clean_extracted_text(page.text)
 
         # Collect image items separately (unchanged path)
         all_image_items = []
@@ -582,6 +587,12 @@ class RAGPipeline:
             "uncategorized_chunks": len(uncategorized_chunks),
         }
 
+        # Guardrail L6: flag instruction-like text (warn faculty, still ingest).
+        from app.ingest_scan import scan_chunks
+        scan = scan_chunks([{"text": c["text"], "page": c["page"]} for c in chunks_to_insert])
+        if scan.flagged:
+            logger.warning("INGEST_FLAGGED course=%s doc=%s reasons=%s", course_code, document_title, scan.reasons[:3])
+
         from datetime import datetime
         doc_id = await _commit_version(db, course_code, stage_code, document_title, {
             "course_code": course_code, "filename": document_title,
@@ -589,6 +600,7 @@ class RAGPipeline:
             "created_at": datetime.now().isoformat(),
             "file_path": filepath, "file_url": file_url,
             "file_size": file_size, "topic_analysis": topic_analysis,
+            "flagged": scan.flagged, "flag_reasons": scan.reasons,
         })
 
         return {
@@ -597,6 +609,7 @@ class RAGPipeline:
             "total_chunks": text_chunks_ingested + image_result["chunks_ingested"],
             "course_code": course_code, "document_title": document_title,
             "topic_analysis": topic_analysis, "doc_id": doc_id,
+            "flagged": scan.flagged, "flag_reasons": scan.reasons,
         }
 
     async def retrieve(
@@ -707,6 +720,12 @@ class RAGPipeline:
             run(curr_sql, curr_params),
             run(image_sql, image_params),
         )
+        # Defence in depth (guardrail L4): every query above is already filtered by course, but
+        # a chunk from another course must never reach the prompt even if a query is edited.
+        vector_hits, bm25_hits, curr_hits, image_hits = (
+            [h for h in hits if isinstance(h, dict) and h.get("course_code") == course_code]
+            for hits in (vector_hits, bm25_hits, curr_hits, image_hits)
+        )
 
         vector_hits = [h for h in vector_hits if h.get("similarity", 0) >= settings.RAG_MIN_SIMILARITY]
         for hit in vector_hits:
@@ -755,20 +774,25 @@ class RAGPipeline:
         content_type: str | None = None,
         source_titles: list[str] | None = None,
         topics: list[str] | None = None,
+        precomputed: dict[str, list[float]] | None = None,
     ) -> list[dict[str, Any]]:
-        """Retrieve for several queries concurrently, deduping by chunk id."""
+        """Retrieve for several queries concurrently, deduping by chunk id.
+
+        ``precomputed`` maps query text -> embedding already computed upstream (the subject
+        gate embeds the student's question), so it is not embedded twice."""
         if not queries:
             return []
+        known = precomputed or {}
+        missing = [q for q in queries if q not in known]
         # One batched embedding request instead of one per query: on the self-hosted
         # embed server this is the difference between N queued requests and one.
-        if len(queries) > 1:
+        fresh: dict[str, list[float] | None] = {}
+        if len(missing) > 1:
             try:
-                vectors = await client.embed_text_batch(list(queries))
+                fresh = dict(zip(missing, await client.embed_text_batch(list(missing))))
             except Exception as e:
                 logger.warning("Batch query embedding failed (%s); embedding individually", e)
-                vectors = [None] * len(queries)
-        else:
-            vectors = [None]
+        vectors = [known.get(q) or fresh.get(q) for q in queries]
         batches = await asyncio.gather(*(
             self.retrieve(
                 query=q,
@@ -821,7 +845,8 @@ class RAGPipeline:
                 curr_doc_names.add(r["source_title"])
 
         doc_rows = await db.query(
-            "SELECT filename, file_url, file_size, doc_type, topic_analysis FROM document WHERE course_code = $code",
+            "SELECT filename, file_url, file_size, doc_type, topic_analysis, flagged, flag_reasons "
+            "FROM document WHERE course_code = $code",
             {"code": course_code},
         ) or []
         documents = [{
@@ -830,6 +855,8 @@ class RAGPipeline:
             "file_size": r.get("file_size"),
             "doc_type": r.get("doc_type"),
             "topic_analysis": r.get("topic_analysis"),
+            "flagged": bool(r.get("flagged")),
+            "flag_reasons": r.get("flag_reasons") or [],
         } for r in doc_rows if r.get("filename")]
         if not documents:
             documents = [{"name": name} for name in sorted(all_doc_names)]
@@ -841,7 +868,10 @@ class RAGPipeline:
             "image_chunks": image_chunks,
             "topics": [{"topic": r["topic"], "chunks": r["count"]} for r in (topics_res if isinstance(topics_res, list) else []) if r.get("topic")],
             "documents": documents,
-            "curriculum_docs": [{"name": name} for name in curr_doc_names],
+            "curriculum_docs": [
+                {"name": name, "flagged": any(d["name"] == name and d["flagged"] for d in documents)}
+                for name in sorted(curr_doc_names)
+            ],
         }
 
     async def get_batch_stats(self, course_codes: list[str]) -> dict[str, dict[str, Any]]:

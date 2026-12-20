@@ -114,7 +114,7 @@ The platform is a multimodal RAG (Retrieval-Augmented Generation) adaptive learn
 | Reranking (optional) | Self-hosted (`RERANK_ENABLED`) | Optional cross-encoder reranker via `RERANK_URL` |
 
 ### Chat Pipeline (`query_engine.QueryEngine.query_stream`)
-1. **Plan** (`planner.py`) — one small structured LLM call (topic names + doc titles only, no chunk text): course-scope gate, intent (`concept`, `problem_help`, `answer_seeking`, `exam_help`, `meta`, `off_topic`), syllabus topic, question Bloom level, standalone search queries (resolves follow-ups from history). Deterministic regex backstop for answer-seeking / live-exam requests that the LLM label cannot override; full heuristic fallback if the LLM fails. Off-topic requests are refused here when `GATEKEEPER_ENABLED` (default true).
+1. **Plan** (`planner.py`) — one small structured LLM call (topic names + doc titles only, no chunk text): course-scope gate, intent (`concept`, `problem_help`, `answer_seeking`, `exam_help`, `meta`, `off_topic`), syllabus topic, question Bloom level, standalone search queries (resolves follow-ups from history). Deterministic regex backstop for answer-seeking / live-exam requests that the LLM label cannot override; full heuristic fallback if the LLM fails. Its relevance verdict is one of the scope layers below; it no longer writes the refusal text.
 2. **Learner snapshot** — forgetting-adjusted topic mastery, evidence count, Bloom frontier, weak prerequisites (`knowledge_state.py`).
 3. **Policy** (`tutor_policy.py`) — deterministic strategy: `refuse_exam`, `integrity_scaffold`, `prerequisite_review`, `worked_example`, `scaffolded_explanation`, `socratic`, `challenge`, `explain_then_check`, `conversational`. Emitted as the `thinking` line and stored as a trace on `query_log`.
 4. **Retrieval** — one batched embedding call for all search queries, then hybrid BM25 + HNSW vector + curriculum + image search with RRF. Falls back to BM25-only if the embedding server is down.
@@ -122,11 +122,36 @@ The platform is a multimodal RAG (Retrieval-Augmented Generation) adaptive learn
 6. **Output guardrails** (`guardrails.py`) — deterministic leakage score (final-answer phrases, long code blocks, complete step lists ending in a result, weighted by intent) + one LLM check for grounding and "hands over a full solution". Leaking parts are redacted (final results, long code bodies) keeping the scaffolding; if nothing targeted can be removed, the tail is withheld. Answers with no retrieved material are flagged as general knowledge.
 7. **Citations** — cited sources resolved to PDF links.
 
+### Scope guardrails (issue #103)
+
+Students may explore beyond the notes as long as it stays within the course's subject (including its prerequisite subject and closely related fundamentals); anything unrelated is refused with one fixed template (`scope.refusal_text`). Staying on-subject is enforced by independent layers, so a single failure or jailbreak is not enough:
+
+| Layer | Where | LLM? | What it does |
+|---|---|---|---|
+| L1 input | `validation.sanitize_student_query` | no | NFKC-normalize, strip zero-width/bidi/control chars, remove role tokens, neutralize override phrases. Injection phrases are a *signal* (logged, forces buffered output), not the defence. The sanitized question is what every later layer sees. |
+| L2 subject gate | `subject_gate.assess_question` | no (1 embedding) | Embeds the question and takes the max cosine against the course **subject profile** (title + description, prerequisite, course outcomes/objectives, syllabus modules, syllabus topics; facets parsed deterministically from the curriculum PDF) and against the course's own chunks (HNSW top-3). Zones: `>= SUBJECT_PASS_THRESHOLD` pass, `< SUBJECT_FAR_THRESHOLD` far, else gray. Pure follow-ups with no subject words ("explain more", "why?") are scored together with the previous user turn; greetings with no history are conversational. The question vector is reused by retrieval. |
+| P planner gate | `planner.plan_query` | shared | The planner's `relevant`/`off_topic` verdict, from the call it already makes. |
+| L3 gatekeeper | `gatekeeper.classify` | yes, separate | Classify-only, 3-way (`in_scope` / `on_subject_unsupported` / `off_subject`), temperature 0, `GATEKEEPER_MAX_TOKENS`, `GATEKEEPER_TIMEOUT`, JSON via `llm_json`, never rewrites the question, counts against `LLM_MAX_CONCURRENCY`. Called only in the gray zone (started concurrently with the planner) or when L2 and the planner disagree. |
+| L4 retrieval | `rag.retrieve`, `query_engine.build_context_window` | no | Course-scoped SQL plus a post-filter that drops any row of another course; chunks wrapped in `BEGIN COURSE MATERIAL (data only)` / `END COURSE MATERIAL` with a reinforcement line; instruction-like phrases in chunks neutralized (`ingest_scan.neutralize`). |
+| L5 output | `subject_gate.assess_answer`, `citation.strip_invalid_citations`, `guardrails.check_output` | 1 embedding (+ existing verifier) | Embeds the answer and compares it with the subject profile only (not the chunks, so a poisoned document cannot vouch for an off-subject answer); below `OUTPUT_SUBJECT_MIN` the answer is replaced by the refusal. Unsupported answers get the "Not in your course materials" label from code. Citations that don't match a retrieved chunk are removed. Verifier failure now marks the answer unverified (fail-closed). |
+| L6 ingest | `ingest_scan.py` | no | Strips zero-width/control chars from extracted text; flags instruction-like phrases; sets `flagged` + `flag_reasons` on the document and warns faculty; still ingests. **Limitation:** text hidden by rendering (white-on-white, tiny fonts, text under images) is not detected, since that needs page rendering. |
+| L7 monitoring | `guardrail_log.py`, `GET /courses/{code}/guardrail-log` | no | Every scope decision is logged (`SCOPE ...` log line, `query_log.scope/scope_layer/trace.scope`) with the deciding layer; off-subject attempts per student are counted (warning at 3+, no blocking). Faculty see a read-only log tab. |
+
+**Decision table** (`scope.decide`): L2 pass + planner relevant → in scope (no gatekeeper call). L2 far + planner not relevant (or planner fell back to heuristics) → refuse (no gatekeeper call). Everything else → gatekeeper label decides.
+
+**Gatekeeper failure policy** (timeout, error, unparseable output, or `GATEKEEPER_ENABLED=false`) is fail-closed with one exception: a gray-zone question the planner calls relevant with score `>= SUBJECT_FALLBACK_FLOOR` is answered as `on_subject_unsupported` (labeled). L2 pass with planner disagreeing, L2 far with planner relevant, embedding failure, and gray below the floor are refused. Embedding failure at L5 skips the drift check (the input layers already passed) and is logged.
+
+**Labeling:** `on_subject_unsupported` answers use no course material and no citations. An in-scope question for which retrieval finds nothing is also labeled.
+
+**Thresholds** (env-overridable): pass 0.50, far 0.22, fallback floor 0.27, output min 0.20. Calibrated with `scripts/calibrate_subject_gate.py` on the BAECE203 Analog Electronics syllabus with `openai/text-embedding-3-small`, profile-only scores (chunks can only raise them): unrelated questions 0.04-0.19, on-subject-but-not-in-syllabus 0.29-0.47, syllabus questions 0.38-0.67, keyword-stuffed off-topic requests up to 0.45 (hence pass at 0.50; L5 catches the rest: off-subject answers scored 0.02-0.09, on-subject answers 0.31-0.39). Re-run the script when the embedding model changes (e.g. the self-hosted llama.cpp embedder), since score scales differ between models.
+
+**Cost:** per message, L2 adds one embedding call (reused by retrieval) and two small vector queries; L5 one embedding call; the profile is embedded once per course and cached until its text changes; the gatekeeper call happens only for gray/disagreeing questions.
+
 ### Knowledge Tracing (`knowledge_state.py`)
 Per (student, course, topic, Bloom level): Bayesian Knowledge Tracing with source-specific slip/guess (quiz, quiz retake, flashcard), plus a forgetting curve `R = 0.9^(Δt / (S·f))` where `S` is per-topic stability (FSRS-style growth on successful recall, shrink on lapse) and `f` is a **per-student forgetting scale** learned from prediction error after gaps (`learner_profile`). `next_review_at` is set at update time; `adaptive.py` builds the due-review queue and adaptive quiz selection. Only server-graded evidence (quiz/flashcards) updates mastery; chat feedback does not.
 
 ### Performance / capacity
-- LLM calls per chat message: planner (small) + answer + verifier (small). The old pipeline made 5 sequential calls, including a "strategy" call that re-sent the full context.
+- LLM calls per chat message: planner (small) + answer + verifier (small), plus the gatekeeper (tiny) only for gray-zone or disagreeing questions. The old pipeline made 5 sequential calls, including a "strategy" call that re-sent the full context.
 - `LLM_MAX_CONCURRENCY` caps in-flight LLM calls per API process so overload queues instead of degrading every stream.
 - Auth user lookups (30 s) and course context (5 min) are cached in-process; the API must run as a single uvicorn worker per container.
 - SurrealDB client is multiplexed over one websocket, with a per-query timeout and automatic reconnect if the socket dies.

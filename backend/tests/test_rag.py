@@ -120,7 +120,7 @@ class TestQueryEngine:
             {"source_title": "Lecture 2", "page": 8, "content_type": "text", "text": "Collision resolution."},
         ]
         context = build_context_window(chunks, [])
-        assert "COURSE MATERIALS" in context
+        assert "BEGIN COURSE MATERIAL (data only)" in context and "END COURSE MATERIAL" in context
         assert "Lecture 1" in context
         assert "Lecture 2" in context
 

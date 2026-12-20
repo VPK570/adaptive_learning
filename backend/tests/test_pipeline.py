@@ -48,14 +48,18 @@ PLAN = {"relevant": True, "refusal": None, "intent": "concept", "topic": "genera
 @pytest.mark.asyncio
 async def test_off_topic_is_refused_without_generation(course, monkeypatch):
     monkeypatch.setattr(settings, "GATEKEEPER_ENABLED", True)
-    plan = {**PLAN, "relevant": False, "intent": "off_topic", "refusal": "Let's stick to Digital Logic."}
+    from app.scope import refusal_text
+    plan = {**PLAN, "relevant": False, "intent": "off_topic"}
     stream = AsyncMock()
+    # Constant stub embeddings put every question in L2's pass zone, so the planner's
+    # disagreement sends it to the gatekeeper, which refuses.
     with patch("app.provider_router.router.chat_with_schema", new=_schema_router(plan)), \
+         patch("app.provider_router.router.chat", new=AsyncMock(return_value='{"label": "off_subject"}')), \
          patch("app.provider_router.router.stream", new=stream):
         out = await _collect(QueryEngine(), "who won the cricket match")
     stream.assert_not_called()
-    assert out[0] == {"type": "content", "content": "Let's stick to Digital Logic."}
-    assert out[-1]["out_of_scope"] is True
+    assert out[0] == {"type": "content", "content": refusal_text("Digital Logic", [])}
+    assert out[-1]["out_of_scope"] is True and out[-1]["scope_layer"] == "L3_gatekeeper"
 
 
 @pytest.mark.asyncio
