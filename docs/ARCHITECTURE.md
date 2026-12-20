@@ -95,13 +95,13 @@ The platform is a multimodal RAG (Retrieval-Augmented Generation) adaptive learn
 - **Type**: Document database with HNSW vector index support
 - **Mode**: Persistent SurrealKV mode in Docker (`surrealkv:///data/surrealdb.db`)
 - **Tables**: `course`, `document`, `text_chunk`, `image_chunk`, `curriculum_chunk`, `curriculum_draft`, `curriculum_extract_cache`, `course_module`, `course_topic`, `course_outcome`, `topic_prerequisite`, `user`, `chat_message`, `query_log`, `question_log`, `quiz`, `flashcard_set`, `knowledge_state`
-- **Schema**: Recreated on startup via `_init_schema()` — no migration system
+- **Schema**: Versioned migrations in `backend/app/migrations/` (`NNNN_slug.py`), applied by `python -m app.migrate` (one-shot compose `migrate` job) under a DB lock and recorded with checksums in `schema_migration`. Services only verify the version on startup and fail closed if it is behind or newer (`AUTO_MIGRATE=true` applies pending migrations for local dev/tests)
 - **Access**: Direct SurrealQL queries (no ORM/abstraction layer)
 
 ### Vector Search
 - Hybrid BM25 + vector similarity search with RRF fusion (all in SurrealDB)
 - HNSW indexes on `text_chunk.embedding`, `image_chunk.embedding`, `curriculum_chunk.embedding`
-- Dimension probed dynamically at startup via provider_router embedding call
+- Dimension recorded in `schema_meta:embedding`; services compare it (and the indexes' actual dimension) with `EMBEDDING_DIM` or a startup probe and refuse to start on a mismatch. Changing dimension = `python -m app.migrate reindex --dim N --confirm` (see `docs/HOSTING.md`)
 
 ## AI Pipeline
 
