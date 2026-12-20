@@ -1,4 +1,4 @@
-.PHONY: setup test lint check-config docker-up docker-down deploy clean
+.PHONY: setup test lint check-config docker-up docker-down deploy migrate migrate-status clean
 
 setup:
 	./scripts/setup.sh
@@ -28,6 +28,13 @@ docker-down:
 deploy:
 	docker compose pull
 	docker compose up -d --no-build
+
+# Schema migrations (the compose `migrate` service also runs on every `up`)
+migrate:
+	docker compose run --rm migrate python -m app.migrate
+
+migrate-status:
+	docker compose run --rm migrate python -m app.migrate --status
 
 clean:
 	docker compose down -v --rmi local

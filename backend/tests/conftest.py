@@ -19,6 +19,8 @@ os.environ["SURREAL_DB"] = "test_db"
 # in-memory rate-limit storage (no Redis), regardless of local .env
 os.environ["EMBEDDING_DIM"] = "1536"
 os.environ["RATE_LIMIT_STORAGE_URI"] = "memory://"
+# Apply pending migrations on first connect instead of needing `python -m app.migrate`
+os.environ["AUTO_MIGRATE"] = "true"
 
 import pytest
 import pytest_asyncio
@@ -61,8 +63,11 @@ async def surreal_db():
             await db.query(f"REMOVE TABLE {tbl}")
         except Exception:
             pass
-    from app.db import SurrealDBManager as dbm
-    await dbm._init_schema(db)
+    # The REMOVE TABLEs above dropped part of the schema: forget the applied migrations
+    # and re-run them (the baseline is idempotent) to rebuild it.
+    from app.migrate import migrate
+    await db.query("DELETE schema_migration")
+    await migrate(db)
     yield db
     await db.close()
     SurrealDBManager._instance = None

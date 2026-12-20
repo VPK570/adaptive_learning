@@ -66,6 +66,23 @@ services:
       - ./backend/storage:/app/storage
       - ./backend/uploads:/app/uploads
 
+  # One-shot schema migration job (python -m app.migrate). backend/worker/beat start only
+  # after it exits 0, and they never change the schema themselves (AUTO_MIGRATE=false).
+  migrate:
+    image: ghcr.io/vpk570/adaptive_learning-backend:${TAG:-latest}
+    env_file: ./backend/.env
+    environment:
+      - SURREAL_URL=ws://surrealdb:8000/rpc
+      - AUTO_MIGRATE=false
+    command: python -m app.migrate
+    restart: "no"
+    logging: *default-logging
+    healthcheck:
+      disable: true
+    depends_on:
+      surrealdb:
+        condition: service_healthy
+
   backend:
     image: ghcr.io/vpk570/adaptive_learning-backend:${TAG:-latest}
     build:
@@ -86,6 +103,7 @@ services:
       - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
       - STORAGE_DIR=/app/storage
       - UPLOAD_DIR=/app/uploads
+      - AUTO_MIGRATE=false
     restart: unless-stopped
     mem_limit: 4g
     logging: *default-logging
@@ -101,6 +119,8 @@ services:
       redis:
         condition: service_healthy
       storage-init:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
     volumes:
       - ./backend/storage:/app/storage
@@ -124,6 +144,7 @@ services:
       - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
       - STORAGE_DIR=/app/storage
       - UPLOAD_DIR=/app/uploads
+      - AUTO_MIGRATE=false
     restart: unless-stopped
     mem_limit: 4g
     logging: *default-logging
@@ -136,6 +157,8 @@ services:
       surrealdb:
         condition: service_healthy
       storage-init:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
     volumes:
       - ./backend/storage:/app/storage
@@ -154,6 +177,7 @@ services:
       - CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD:-changeme}@redis:6379/0
       - STORAGE_DIR=/app/storage
       - UPLOAD_DIR=/app/uploads
+      - AUTO_MIGRATE=false
     restart: unless-stopped
     mem_limit: 512m
     logging: *default-logging
@@ -164,6 +188,8 @@ services:
       redis:
         condition: service_healthy
       storage-init:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
 
   frontend:
