@@ -19,7 +19,13 @@
 
 	# Must match new_frontend/backend-routes.json (checked by backend/tests/test_route_parity.py).
 	@api {
-		path /auth /auth/* /query /query/* /chat /chat/* /chat-history /chat-history/* /chat-sessions /chat-sessions/* /chat-images /chat-images/* /courses /courses/* /curriculum /curriculum/* /flashcards /flashcards/* /quiz /quiz/* /review /review/* /analytics /analytics/* /students /students/* /users /users/* /scheduler /scheduler/* /tasks /tasks/* /materials /materials/* /pdfs /pdfs/* /admin/metrics /admin/metrics/* /admin/stats /admin/stats/* /admin/users /admin/users/* /ingest /chunks /health /healthz /generate-paper /export-paper /questions /stats /docs /redoc /openapi.json
+		path /auth /auth/* /query /query/* /chat /chat/* /chat-history /chat-history/* /chat-sessions /chat-sessions/* /chat-images /chat-images/* /courses /courses/* /curriculum /curriculum/* /flashcards /flashcards/* /quiz /quiz/* /review /review/* /analytics /analytics/* /students /students/* /users /users/* /scheduler /scheduler/* /tasks /tasks/* /materials /materials/* /pdfs /pdfs/* /admin/metrics /admin/metrics/* /admin/stats /admin/stats/* /admin/users /admin/users/* /ingest /chunks /health /healthz /readyz /generate-paper /export-paper /questions /stats /docs /redoc /openapi.json
+	}
+
+	# Prometheus scrapes the backend directly on the Docker network; never via the public site.
+	@metrics path /metrics /metrics/*
+	handle @metrics {
+		respond 404
 	}
 
 	handle @api {

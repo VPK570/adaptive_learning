@@ -8,7 +8,8 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 ROUTES = json.loads((REPO / "new_frontend" / "backend-routes.json").read_text())
 # FastAPI's Swagger helper sits under /docs and is not worth its own entry.
-IGNORED_BACKEND_PATHS = {"/docs/oauth2-redirect"}
+# /metrics is scraped on the Docker network only; Caddy answers it with 404 (see Caddyfile).
+IGNORED_BACKEND_PATHS = {"/docs/oauth2-redirect", "/metrics"}
 
 
 def _routed_to_backend(path: str) -> bool:
@@ -63,3 +64,9 @@ def _frontend_pages() -> list[str]:
 @pytest.mark.parametrize("page", _frontend_pages())
 def test_frontend_pages_are_not_sent_to_backend(page):
     assert not _routed_to_backend(page)
+
+
+def test_caddy_never_proxies_metrics():
+    text = (REPO / "Caddyfile").read_text()
+    assert "@metrics path /metrics /metrics/*" in text
+    assert text.index("handle @metrics") < text.index("handle @api {")

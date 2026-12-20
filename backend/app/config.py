@@ -32,6 +32,18 @@ class Settings:
     SURREAL_DB: str = os.getenv("SURREAL_DB", "learning_platform")
     SURREAL_USER: str = os.getenv("SURREAL_USER", "root")
     SURREAL_PASS: str = os.getenv("SURREAL_PASS", "root")
+    # Bounded set of SurrealDB websocket connections shared by the (single) API worker.
+    SURREAL_POOL_SIZE: int = max(1, int(os.getenv("SURREAL_POOL_SIZE", "8")))
+    SURREAL_POOL_ACQUIRE_TIMEOUT: float = float(os.getenv("SURREAL_POOL_ACQUIRE_TIMEOUT", "30"))
+
+    # Observability (#123)
+    LOG_FORMAT: str = os.getenv("LOG_FORMAT", "text").lower()  # "text" or "json"
+    METRICS_TOKEN: str = os.getenv("METRICS_TOKEN", "")
+    METRICS_ALLOW_PRIVATE_NETWORKS: bool = os.getenv("METRICS_ALLOW_PRIVATE_NETWORKS", "true").lower() == "true"
+    READINESS_TIMEOUT: float = float(os.getenv("READINESS_TIMEOUT", "2"))
+    PROVIDER_HEALTH_TTL: float = float(os.getenv("PROVIDER_HEALTH_TTL", "60"))
+    BACKUP_STATUS_FILE: str = os.getenv("BACKUP_STATUS_FILE", "")
+    BEAT_HEARTBEAT_FILE: str = os.getenv("BEAT_HEARTBEAT_FILE", "/tmp/celerybeat-heartbeat")
 
     LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "gemini").lower()
     EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "openrouter").lower()

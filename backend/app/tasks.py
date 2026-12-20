@@ -2,18 +2,24 @@ import asyncio
 import logging
 import os
 import random
+import time
 
 import httpx
 from celery import Celery, signals
+from celery.beat import PersistentScheduler
 from celery.exceptions import Retry
 from celery.schedules import crontab
 
 from app.config import settings
-from app.logging_middleware import request_id_var
+from app.logging_middleware import configure_logging, request_id_var
+from app.observability import BEAT_HEARTBEAT_KEY, CELERY_TASKS_KEY, WORKER_HEARTBEAT_KEY
 
 logger = logging.getLogger(__name__)
 
 celery_app = Celery("adaptive_learner")
+
+HEARTBEAT_INTERVAL_S = 30
+_HEARTBEAT_TASK = "app.tasks.heartbeat_task"
 
 _worker_loop = asyncio.new_event_loop()
 asyncio.set_event_loop(_worker_loop)
@@ -36,7 +42,15 @@ celery_app.config_from_object({
             "task": "app.tasks.reap_staging_task",
             "schedule": crontab(minute=17),
         },
+        # End-to-end liveness: beat schedules it, a worker must consume it (#123).
+        "worker-heartbeat": {
+            "task": "app.tasks.heartbeat_task",
+            "schedule": HEARTBEAT_INTERVAL_S,
+            "options": {"expires": HEARTBEAT_INTERVAL_S - 5},
+        },
     },
+    "beat_scheduler": "app.tasks:HeartbeatScheduler",
+    "beat_max_loop_interval": HEARTBEAT_INTERVAL_S,
 })
 
 
@@ -47,12 +61,100 @@ def propagate_request_id(headers, **kwargs):
         headers["request_id"] = rid
 
 
+@signals.setup_logging.connect
+def setup_celery_logging(**kwargs):
+    # Same format as the API (LOG_FORMAT text/json) with request_id on every line.
+    configure_logging(settings.LOG_FORMAT)
+
+
 @signals.task_prerun.connect
 def restore_request_id(task, **kwargs):
     headers = getattr(task.request, "headers", {}) or {}
-    rid = headers.get("request_id", "")
-    if rid:
-        request_id_var.set(rid)
+    rid = getattr(task.request, "request_id", None) or headers.get("request_id", "")
+    request_id_var.set(rid or "")
+
+
+@signals.task_postrun.connect
+def clear_request_id(**kwargs):
+    request_id_var.set("")
+
+
+# --- Observability: task outcomes and heartbeats go to Redis, the API exports them ---
+_stats_redis = None
+
+
+def _stats_client():
+    global _stats_redis
+    if _stats_redis is None:
+        import redis
+
+        _stats_redis = redis.from_url(celery_app.conf.broker_url, socket_timeout=2, socket_connect_timeout=2)
+    return _stats_redis
+
+
+def _record_task_outcome(sender, state: str) -> None:
+    name = getattr(sender, "name", "") or ""
+    if not name or name == _HEARTBEAT_TASK:
+        return
+    try:
+        _stats_client().hincrby(CELERY_TASKS_KEY, f"{name.rsplit('.', 1)[-1]}|{state}", 1)
+    except Exception as exc:  # metrics must never break a task
+        logger.debug("Could not record task outcome: %s", exc)
+
+
+@signals.task_success.connect
+def _on_task_success(sender=None, **kwargs):
+    _record_task_outcome(sender, "success")
+
+
+@signals.task_failure.connect
+def _on_task_failure(sender=None, **kwargs):
+    _record_task_outcome(sender, "failure")
+
+
+@signals.task_retry.connect
+def _on_task_retry(sender=None, **kwargs):
+    _record_task_outcome(sender, "retry")
+
+
+@celery_app.task(bind=True, name=_HEARTBEAT_TASK, ignore_result=True)
+def heartbeat_task(self) -> None:
+    now = time.time()
+    client = _stats_client()
+    client.hset(WORKER_HEARTBEAT_KEY, self.request.hostname or "unknown", now)
+    # Drop workers that have been gone for a day (container hostnames change on recreate).
+    for worker, ts in client.hgetall(WORKER_HEARTBEAT_KEY).items():
+        if now - float(ts) > 86400:
+            client.hdel(WORKER_HEARTBEAT_KEY, worker)
+
+
+_last_beat_heartbeat = 0.0
+
+
+def write_beat_heartbeat(path: str | None = None, min_interval: float = 10.0) -> None:
+    """Touch the beat heartbeat file (compose healthcheck) and Redis key (metrics)."""
+    global _last_beat_heartbeat
+    now = time.time()
+    if now - _last_beat_heartbeat < min_interval:
+        return
+    _last_beat_heartbeat = now
+    try:
+        with open(path or settings.BEAT_HEARTBEAT_FILE, "w") as fh:
+            fh.write(str(now))
+    except OSError as exc:
+        logger.warning("Could not write beat heartbeat file: %s", exc)
+    try:
+        _stats_client().set(BEAT_HEARTBEAT_KEY, now)
+    except Exception as exc:
+        logger.debug("Could not write beat heartbeat to Redis: %s", exc)
+
+
+class HeartbeatScheduler(PersistentScheduler):
+    """Default beat scheduler that also records a heartbeat on every tick."""
+
+    def tick(self, *args, **kwargs):
+        write_beat_heartbeat()
+        return super().tick(*args, **kwargs)
 
 
 def _remove_upload(filepath: str) -> None:
