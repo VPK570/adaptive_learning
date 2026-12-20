@@ -6,12 +6,17 @@ import TopBar from './TopBar';
 import styles from './AppShell.module.css';
 import { useAuthStore } from '@/lib/store/authStore';
 
+function initialsOf(name: string): string {
+  const parts = name.split(/[\s@._-]+/).filter(Boolean);
+  return ((parts[0]?.[0] ?? 'U') + (parts[1]?.[0] ?? '')).toUpperCase();
+}
+
 export default function AppShell({ 
   children, 
   navRole = 'student', 
   activeNavKey = 'dashboard', 
   topBarVariant = 'search',
-  user = { name: 'Demo User', initials: 'DU' },
+  user = undefined,
   tabs = undefined,
   activeTab = undefined,
   onTabChange = undefined,
@@ -31,7 +36,12 @@ export default function AppShell({
 }) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const storeUser = useAuthStore((s) => s.user);
-  const activeUser = user?.name ? user : storeUser ?? { name: 'User', initials: 'U' };
+  // An explicit user prop wins; otherwise show the signed-in user, never a placeholder identity.
+  const activeUser = user?.name
+    ? user
+    : storeUser
+      ? { name: storeUser.name || storeUser.email, initials: initialsOf(storeUser.name || storeUser.email), role: storeUser.role }
+      : { name: 'User', initials: 'U' };
 
   return (
     <div className={styles.appContainer}>
