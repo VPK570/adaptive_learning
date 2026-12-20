@@ -157,6 +157,10 @@ async def test_save_scores_from_stored_answers_once(surreal_db):
     assert late.status_code == 409
     assert len(await _events(surreal_db, "quiz_completed")) == 1
     assert [q["id"] for q in saved.json()] == [qid]
+    qs = saved.json()[0]["questions"]
+    assert "correct_index" in qs[0] and "correct_index" in qs[1]
+    # never answered: the key stays hidden, or a save-then-retake would hand out the answers
+    assert "correct_index" not in qs[2] and "explanation" not in qs[2]
 
 
 @pytest.mark.asyncio

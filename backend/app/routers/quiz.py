@@ -129,6 +129,14 @@ def _public_question(q: dict) -> dict:
     return {"question": q["question"], "options": q["options"], "bloom_level": q.get("bloom_level")}
 
 
+def _saved_question(q: dict) -> dict:
+    """A question in a finished quiz. The key is shown only for questions the student answered:
+    otherwise saving an unanswered quiz would reveal answers to farm XP on the retake."""
+    if _is_answered(q):
+        return q
+    return {**_public_question(q), "user_answer_index": -1, "is_correct": False}
+
+
 def _quiz_record_id(quiz_id: str) -> str:
     table, _, raw = quiz_id.partition(":")
     if not raw:
@@ -349,7 +357,7 @@ async def list_saved_quizzes(course: str = Query(...), user: dict = Depends(get_
             "topic": r.get("topic"),
             "score": r.get("score"),
             "total": r.get("total"),
-            "questions": r.get("questions"),
+            "questions": [_saved_question(q) for q in (r.get("questions") or []) if isinstance(q, dict)],
             "bloom_levels": r.get("bloom_levels"),
             "created_at": str(r.get("created_at")) if r.get("created_at") else None,
         }
