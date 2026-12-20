@@ -144,6 +144,7 @@ class TestIngestTaskCleanup:
         loop = asyncio.new_event_loop()
         monkeypatch.setattr(tasks, "_worker_loop", loop)
         monkeypatch.setattr(tasks.settings, "STORAGE_DIR", str(tmp_path))
+        monkeypatch.setattr(tasks.settings, "PDFS_DIR", str(tmp_path / "pdfs"))
         upload = tmp_path / "ingest_x.pdf"
         upload.write_bytes(b"%PDF-1.4 hello")
         persisted = []
@@ -175,6 +176,7 @@ class TestIngestTaskCleanup:
     def test_revoked_queued_task_drops_upload(self, monkeypatch, tmp_path):
         from app import tasks
         monkeypatch.setattr(tasks.settings, "STORAGE_DIR", str(tmp_path))
+        monkeypatch.setattr(tasks.settings, "PDFS_DIR", str(tmp_path / "pdfs"))
         upload = tmp_path / "ingest_y.pdf"
         upload.write_bytes(b"x")
         req = SimpleNamespace(task=tasks.ingest_pdf_task.name, kwargs={"filepath": str(upload)})
@@ -184,6 +186,7 @@ class TestIngestTaskCleanup:
     def test_cleanup_never_leaves_storage_dir(self, monkeypatch, tmp_path):
         from app import tasks
         monkeypatch.setattr(tasks.settings, "STORAGE_DIR", str(tmp_path / "storage"))
+        monkeypatch.setattr(tasks.settings, "PDFS_DIR", str(tmp_path / "storage" / "pdfs"))
         outside = tmp_path / "keep.pdf"
         outside.write_bytes(b"x")
         tasks._remove_upload(str(outside))

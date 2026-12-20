@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile
 
 from app.auth import require_role
 from app.config import settings
-from app.courses import ensure_course_access, invalidate_course_context
+from app.courses import ensure_course_access, invalidate_course_context, remove_file_within
 from app.db import get_db
 from app.pdf_extractor import PDFValidationError, validate_pdf_bytes
 from app.task_registry import record_task
@@ -109,13 +109,22 @@ async def upload_curriculum(
         raise
 
 
+async def _remove_unreferenced_pdf(db, file_path: str | None) -> None:
+    """PDFs are stored by content hash, so two documents can share one file: only delete it
+    once no document row points at it, and never outside PDFS_DIR."""
+    if not file_path:
+        return
+    others = await db.query("SELECT id FROM document WHERE file_path = $fp LIMIT 1", {"fp": file_path})
+    if not others:
+        remove_file_within(file_path, settings.PDFS_DIR)
+
+
 @router.delete("/materials/{course_code}")
 async def delete_material(
     course_code: str,
     filename: str = Query(...),
     user=Depends(require_role("faculty", "admin")),
 ):
-    import os
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
     # Get file_path from document record for physical file cleanup
@@ -134,12 +143,7 @@ async def delete_material(
                    {"code": course_code, "title": filename})
 
     invalidate_course_context(course_code)
-    # Delete physical file if exists
-    if file_path and os.path.exists(file_path):
-        try:
-            os.remove(file_path)
-        except OSError:
-            pass  # Log or ignore file deletion errors
+    await _remove_unreferenced_pdf(db, file_path)
     return {"status": "success"}
 
 
@@ -149,7 +153,6 @@ async def delete_curriculum(
     filename: str = Query(...),
     user=Depends(require_role("faculty", "admin")),
 ):
-    import os
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
     db = await get_db()
@@ -170,10 +173,5 @@ async def delete_curriculum(
     await db.query("DELETE topic_prerequisite WHERE course_code = $code", {"code": course_code})
 
     invalidate_course_context(course_code)
-    # Delete physical file if exists
-    if file_path and os.path.exists(file_path):
-        try:
-            os.remove(file_path)
-        except OSError:
-            pass  # Log or ignore file deletion errors
+    await _remove_unreferenced_pdf(db, file_path)
     return {"status": "success"}

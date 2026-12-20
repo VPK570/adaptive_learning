@@ -1,9 +1,24 @@
+import logging
+import shutil
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
+from app.config import settings
 from app.db import get_db
 from app.validation import MAX_COURSE_NAME_LENGTH, MAX_DESCRIPTION_LENGTH, sanitize_text, validate_course_code
+
+logger = logging.getLogger(__name__)
+
+# Every table holding rows scoped by course_code. Keep in step with course_cascade_delete in db.py;
+# deleting explicitly here means cleanup does not depend on the event firing. Tables that are not
+# defined in the current schema (e.g. one added by a later migration) are skipped at delete time.
+COURSE_SCOPED_TABLES = (
+    "text_chunk", "image_chunk", "curriculum_chunk", "course_topic", "knowledge_state", "question_log",
+    "topic_prerequisite", "enrollment", "document", "quiz", "quiz_draft", "flashcard_set", "chat_message",
+    "query_log", "assessment", "assessment_attempt", "learning_event", "ingest_task", "chat_image",
+)
 
 
 async def get_all_courses_data() -> List[Dict[str, Any]]:
@@ -220,15 +235,105 @@ async def update_course(
 
     return res[0]
 
+def resolve_within(path: str | Path | None, root: str | Path) -> Path | None:
+    """Return the resolved path only if it lies strictly inside root, else None."""
+    if not path:
+        return None
+    try:
+        root_r = Path(root).resolve()
+        p = Path(path).resolve()
+    except (OSError, RuntimeError):
+        return None
+    return p if p != root_r and p.is_relative_to(root_r) else None
+
+
+def remove_file_within(path: str | Path | None, root: str | Path) -> None:
+    """Delete a file, refusing anything outside root. Failures are logged, not raised."""
+    p = resolve_within(path, root)
+    if p is None:
+        if path:
+            logger.warning("Refusing to delete %s: outside %s", path, root)
+        return
+    try:
+        p.unlink(missing_ok=True)
+    except OSError as e:
+        logger.warning("Could not delete %s: %s", p, e)
+
+
+class CourseDeleteError(RuntimeError):
+    """The course delete transaction failed; nothing was deleted."""
+
+
+def _raw_results(response: Any) -> List[Dict[str, Any]]:
+    """Per-statement results from AsyncSurreal.query_raw, raising if any statement failed.
+    (db.query only surfaces the last statement's error, which hides a failed DELETE.)"""
+    if not isinstance(response, dict):
+        raise CourseDeleteError(f"Unexpected response from database: {response!r}")
+    if response.get("error"):
+        raise CourseDeleteError(str(response["error"]))
+    results = response.get("result")
+    if not isinstance(results, list):
+        raise CourseDeleteError(f"Unexpected response from database: {response!r}")
+    errors = [r.get("result") for r in results if not isinstance(r, dict) or r.get("status") != "OK"]
+    if errors:
+        # The first error is the cause; the rest are "not executed due to a failed transaction".
+        real = [e for e in errors if "failed transaction" not in str(e) and "Cannot COMMIT" not in str(e)]
+        raise CourseDeleteError(str((real or errors)[0]))
+    return results
+
+
+async def _defined_tables(db) -> set[str]:
+    info = await db.query("INFO FOR DB")
+    tables = info.get("tables") if isinstance(info, dict) else None
+    return set(tables or {})
+
+
 async def delete_course(course_code: str):
     course_code = validate_course_code(course_code)
     db = await get_db()
     invalidate_course_context(course_code)
+    params = {"code": course_code}
 
-    # The course_cascade_delete event (db.py) removes every dependent row.
-    await db.query("DELETE course WHERE course_code = $code", {"code": course_code})
-    # Also delete related chunks in other tables
-    await db.query("DELETE text_chunk WHERE course_code = $code", {"code": course_code})
-    await db.query("DELETE image_chunk WHERE course_code = $code", {"code": course_code})
-    await db.query("DELETE curriculum_chunk WHERE course_code = $code", {"code": course_code})
-    await db.query("DELETE enrollment WHERE course_code = $code", {"code": course_code})
+    defined = await _defined_tables(db)
+    tables = [t for t in COURSE_SCOPED_TABLES if t in defined]
+
+    # One transaction: the file references are read from the same snapshot that is deleted,
+    # and any failing statement rolls back every delete.
+    statements = [
+        "BEGIN TRANSACTION;",
+        "SELECT file_path FROM document WHERE course_code = $code;",
+        "SELECT session_id FROM chat_message WHERE course_code = $code GROUP BY session_id;",
+        *(f"DELETE {t} WHERE course_code = $code;" for t in tables),
+        "DELETE course WHERE course_code = $code;",
+        "COMMIT TRANSACTION;",
+    ]
+    results = _raw_results(await db.query_raw("\n".join(statements), params))
+    docs = results[1].get("result") or []
+    sessions = results[2].get("result") or []
+    session_ids = {r.get("session_id") for r in sessions if r.get("session_id")}
+
+    # Files go only after the transaction committed, never outside the configured roots, and a
+    # failure here is logged rather than raised: the course is already gone.
+    pdfs_root = Path(settings.PDFS_DIR)
+    for d in docs:
+        remove_file_within(d.get("file_path"), pdfs_root)
+    course_pdf_dir = resolve_within(pdfs_root / course_code, pdfs_root)
+    if course_pdf_dir is not None and course_pdf_dir.is_dir():
+        shutil.rmtree(course_pdf_dir, ignore_errors=True)
+
+    chat_root = Path(settings.UPLOAD_DIR) / "chat"
+    for sid in session_ids:
+        # Session ids are client-chosen and may be reused across courses: keep the folder while
+        # any other course still has messages in that session.
+        try:
+            still_used = await db.query(
+                "SELECT count() AS n FROM chat_message WHERE session_id = $sid GROUP ALL", {"sid": sid}
+            ) or []
+        except Exception as e:
+            logger.warning("Skipping chat image cleanup for session %s: %s", sid, e)
+            continue
+        if still_used and still_used[0].get("n"):
+            continue
+        session_dir = resolve_within(chat_root / str(sid), chat_root)
+        if session_dir is not None and session_dir.is_dir():
+            shutil.rmtree(session_dir, ignore_errors=True)
