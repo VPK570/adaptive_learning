@@ -2,6 +2,7 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import pytest_asyncio
 
 from app.config import settings
 from app.query_engine import GENERIC_FAILURE, QueryEngine
@@ -32,7 +33,7 @@ async def _collect(engine: QueryEngine, query: str, **kw):
     return out
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def course(surreal_db):
     await surreal_db.query("CREATE course CONTENT { course_code: 'PIPE101', course_name: 'Digital Logic', description: 'gates', icon: 'x' }")
     from app.cache import course_context_cache
