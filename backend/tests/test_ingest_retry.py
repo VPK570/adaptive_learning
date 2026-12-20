@@ -201,6 +201,19 @@ class TestIngestRetry:
         assert env.upload.exists()
         assert env.persisted == []
 
+    def test_curriculum_extraction_failure_is_permanent_task_failure(self, env):
+        """#105: a syllabus that cannot be structured fails the task (no silent success, no retry)."""
+        from app.curriculum_extract import CurriculumExtractionError
+        with patch("app.curriculum.CurriculumManager") as cm_cls:
+            cm_cls.return_value.ingest_curriculum = AsyncMock(
+                side_effect=CurriculumExtractionError("LLM fallback found no grounded topics"))
+            outcome = tasks.ingest_curriculum_task.apply(kwargs={
+                "course_code": "CS101", "document_title": "Syl", "filepath": str(env.upload)})
+        assert outcome.failed()
+        assert env.retry_calls == []
+        assert env.persisted == ["FAILURE"]
+        assert not env.upload.exists()
+
     def test_curriculum_retries_exhausted_cleans_up(self, env):
         with patch("app.curriculum.CurriculumManager") as cm_cls:
             cm_cls.return_value.ingest_curriculum = AsyncMock(side_effect=_status_error(503))

@@ -137,3 +137,9 @@ class SaveQuizRequest(BaseModel):
     # id of the quiz_draft (first attempt) or saved quiz (retake) the answers belong to
     quiz_id: str | None = Field(None, max_length=100)
     adaptive: bool = False
+
+
+class CurriculumDraftAction(BaseModel):
+    """Act on a curriculum draft (#105). ``payload`` carries faculty edits."""
+    draft_id: str = Field(..., min_length=1, max_length=64)
+    payload: dict | None = None

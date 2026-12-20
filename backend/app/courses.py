@@ -18,6 +18,7 @@ COURSE_SCOPED_TABLES = (
     "text_chunk", "image_chunk", "curriculum_chunk", "course_topic", "knowledge_state", "question_log",
     "topic_prerequisite", "enrollment", "document", "quiz", "quiz_draft", "flashcard_set", "chat_message",
     "query_log", "assessment", "assessment_attempt", "learning_event", "ingest_task", "chat_image",
+    "course_module", "course_outcome", "curriculum_draft",
 )
 
 
