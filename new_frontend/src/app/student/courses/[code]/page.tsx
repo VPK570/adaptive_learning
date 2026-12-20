@@ -94,6 +94,11 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
             ))}
           </div>
         )}
+        {msg.redacted && (
+          <div className={styles.unverifiedBanner}>
+            Parts of this answer were held back so you can work them out yourself. Ask for a hint if you get stuck.
+          </div>
+        )}
         {msg.verified === false && (
           <div className={styles.unverifiedBanner}>
             ⚠️ This answer may not be based on your course materials. {msg.verificationReason}
@@ -292,6 +297,9 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
             m.id === assistantId ? { ...m, text: (m.text || '') + content } : m
           ));
         },
+        onReplace: (content) => {
+          setMessages(prev => prev.map(m => m.id === assistantId ? { ...m, text: content } : m));
+        },
         onMetadata: (meta) => {
           setMessages(prev => prev.map(m =>
             m.id === assistantId
@@ -300,6 +308,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
                   sources: ((meta.cited_sources || meta.sources || []) as Array<Record<string, unknown>>).map(s => ({ file: (s.source_title || s.file) as string, page: s.page as number, file_url: s.file_url as string })),
                   verified: meta.verified as boolean,
                   verificationReason: meta.verification_reason as string,
+                  redacted: meta.redacted as boolean,
                 }
               : m
           ));

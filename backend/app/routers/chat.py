@@ -78,6 +78,9 @@ async def save_chat_message(
     course_code = validate_course_code(course_code)
     session_id = sanitize_id(session_id)
     role = sanitize_text(role, 20)
+    if role != "user":
+        # assistant turns are written only by the server after generation + guardrails
+        raise HTTPException(400, "Only user messages can be saved")
     content = sanitize_text(content, MAX_QUESTION_LENGTH * 2)
     user_email = user.get("email", "")
     await ensure_course_access(user, course_code)

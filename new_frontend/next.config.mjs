@@ -21,6 +21,7 @@ const nextConfig = {
     { source: '/flashcards/:path*', destination: `${BACKEND}/flashcards/:path*` },
     { source: '/quiz', destination: `${BACKEND}/quiz` },
     { source: '/quiz/:path*', destination: `${BACKEND}/quiz/:path*` },
+    { source: '/review/:path*', destination: `${BACKEND}/review/:path*` },
     { source: '/analytics/:path*', destination: `${BACKEND}/analytics/:path*` },
     { source: '/students/:path*', destination: `${BACKEND}/students/:path*` },
     { source: '/admin/:path*', destination: `${BACKEND}/admin/:path*` },

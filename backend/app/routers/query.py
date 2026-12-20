@@ -6,10 +6,10 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 
-from app.analytics import get_course_mastery
 from app.auth import get_current_user_from_request
 from app.config import settings
 from app.courses import ensure_course_access
+from app.events import log_event
 from app.schemas import ChatFeedbackRequest, ChunkItem, QueryRequest
 from app.validation import (
     MAX_QUESTION_LENGTH,
@@ -54,12 +54,12 @@ async def chat_feedback(
     request: Request,
     user: dict = Depends(get_current_user_from_request),
 ):
-    ks = request.app.state.knowledge_state
-    user_email = user.get("email", "")
+    """Helpfulness rating of an answer. This is satisfaction data, not evidence of what the
+    student knows, so it is logged for the study and deliberately does NOT touch mastery."""
     course_code = validate_course_code(body.course_code)
     await ensure_course_access(user, course_code)
-    # ponytail: bloom-level classification skipped — add heuristic classifier here if needed
-    await ks.update_state(user_email, course_code, "general", 0, body.helpful)
+    await log_event(user.get("email", ""), course_code, "answer_feedback",
+                    {"helpful": body.helpful, "question": sanitize_text(body.question, MAX_QUESTION_LENGTH)})
     return {"status": "updated"}
 
 
@@ -177,6 +177,7 @@ async def query_ws(websocket: WebSocket):
         from app.chat_history import add_message, get_course_history
         from app.db import get_db
         engine = websocket.app.state.engine
+        uid = user.get("email", "")
         while True:
             data = await query_queue.get()
             cancel_event.clear()
@@ -185,78 +186,58 @@ async def query_ws(websocket: WebSocket):
             full_response = ""
             metadata = {}
 
-            mastery = await get_course_mastery(user.get("email", ""), data.get("course_code", ""))
-
             try:
                 history = await get_course_history(
                     data.get("course_code", ""),
                     data.get("session_id", "default"),
-                    user_id=user.get("email", "") or None,
+                    user_id=uid or None,
+                    limit=settings.MAX_HISTORY_TURNS * 2,
                 )
-                image_data = None
                 image_ids = data.get("image_ids") or []
-                if image_ids:
-                    loaded = []
-                    for img_id in image_ids:
-                        img_path = (UPLOAD_DIR / img_id).resolve()
-                        if not str(img_path).startswith(str(UPLOAD_DIR.resolve())):
-                            continue
-                        if not img_path.is_file():
-                            continue
-                        raw_bytes = img_path.read_bytes()
-                        ext = img_path.suffix.lower()
-                        mime = "image/jpeg" if ext == ".jpg" else "image/png"
-                        loaded.append({"b64": base64.b64encode(raw_bytes).decode(), "mime": mime})
-                    if loaded:
-                        image_data = loaded
+                image_data = await asyncio.to_thread(_load_chat_images, image_ids)
 
                 async for chunk in engine.query_stream(
                     query=data.get("question", ""),
                     course_code=data.get("course_code", ""),
-                    course_name=data.get("course_code", ""),
                     language=data.get("language", "English"),
-                    mastery=mastery,
                     bloom_level=data.get("bloom_level"),
                     history=history,
                     top_k=data.get("top_k", 5),
                     images=image_data,
                     source_titles=data.get("source_titles", []),
                     topics=data.get("topics", []),
+                    student_id=uid,
                 ):
                     if cancel_event.is_set():
                         break
+                    if chunk["type"] == "metadata":
+                        metadata = chunk
+                        final_text = chunk.pop("final_text", None)
+                        if final_text is not None:
+                            full_response = final_text
+                        await websocket.send_json(_public_metadata(chunk))
+                        continue
                     await websocket.send_json(chunk)
                     if chunk["type"] == "content":
                         full_response += chunk["content"]
-                    elif chunk["type"] == "metadata":
-                        metadata = chunk
+                    elif chunk["type"] == "replace":
+                        full_response = chunk["content"]
 
                 if not cancel_event.is_set():
                     message_id = None
                     if full_response:
                         try:
-                            cc = data.get("course_code", "")
-                            sid = data.get("session_id", "default")
-                            uid = user.get("email", "")
-                            q = data.get("question", "")
-                            topic = (data.get("topics") or [metadata.get("topic") or "general"])[0]
-                            db = await get_db()
-                            await db.query(
-                                "CREATE query_log CONTENT { course_code: $cc, question: $q, response_preview: $r, cited_sources: $s, user_id: $uid, out_of_scope: false, timestamp: time::now() }",
-                                {"cc": cc, "q": q, "r": full_response[:200], "s": metadata.get("cited_sources", []), "uid": uid},
-                            )
-                            user_content = json.dumps({"text": q, "images": image_ids})
-                            await add_message(cc, sid, "user", user_content, user_id=uid, topic=str(topic)[:200])
-                            message_id = await add_message(cc, sid, "assistant", full_response, user_id=uid, topic=str(topic)[:200])
+                            message_id = await _persist_turn(data, uid, full_response, metadata, image_ids,
+                                                             add_message, get_db)
                         except Exception as e:
                             logger.error("Failed to persist query_log for course=%s: %s", data.get("course_code"), e)
                     await websocket.send_json({"type": "done", "message_id": message_id})
             except asyncio.CancelledError:
                 pass
-            except Exception as e:
+            except Exception:
                 logger.exception("WS query failed")
                 try:
-                    await websocket.send_json({"type": "error", "content": str(e)})
+                    await websocket.send_json({"type": "error", "content": "Something went wrong answering that. Please try again."})
                 except Exception:
                     pass
 
@@ -269,3 +250,58 @@ async def query_ws(websocket: WebSocket):
         if gen_task is not None and not gen_task.done():
             gen_task.cancel()
 
+
+
+def _load_chat_images(image_ids: list[str]) -> list[dict] | None:
+    loaded = []
+    root = UPLOAD_DIR.resolve()
+    for img_id in image_ids:
+        img_path = (UPLOAD_DIR / img_id).resolve()
+        if not str(img_path).startswith(str(root)) or not img_path.is_file():
+            continue
+        ext = img_path.suffix.lower()
+        mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+        loaded.append({"b64": base64.b64encode(img_path.read_bytes()).decode(), "mime": mime})
+    return loaded or None
+
+
+_PUBLIC_META_KEYS = (
+    "type", "verified", "verification_reason", "out_of_scope", "cited_sources", "topic", "intent",
+    "strategy", "question_bloom", "chunks_retrieved", "text_chunks", "image_chunks",
+)
+
+
+def _public_metadata(meta: dict) -> dict:
+    """What the student's browser gets. The full trace and guard detail go to query_log."""
+    out = {k: meta[k] for k in _PUBLIC_META_KEYS if k in meta}
+    guard = meta.get("guard") or {}
+    out["redacted"] = bool(guard.get("redacted"))
+    return out
+
+
+async def _persist_turn(data: dict, uid: str, full_response: str, metadata: dict, image_ids: list,
+                        add_message, get_db) -> str | None:
+    cc = data.get("course_code", "")
+    sid = data.get("session_id", "default")
+    q = data.get("question", "")
+    topic = str(metadata.get("topic") or "general")[:200]
+    db = await get_db()
+    await db.query(
+        "CREATE query_log CONTENT { course_code: $cc, question: $q, response_preview: $r, cited_sources: $s, "
+        "user_id: $uid, session_id: $sid, out_of_scope: $oos, topic: $topic, intent: $intent, "
+        "question_bloom: $qb, strategy: $strategy, mastery: $mastery, trace: $trace, guard: $guard, "
+        "verified: $verified, latency_ms: $lat, timestamp: time::now() }",
+        {
+            "cc": cc, "q": q, "r": full_response[:200], "s": metadata.get("cited_sources", []), "uid": uid,
+            "sid": sid, "oos": bool(metadata.get("out_of_scope")), "topic": topic,
+            "intent": metadata.get("intent"), "qb": metadata.get("question_bloom"),
+            "strategy": metadata.get("strategy"), "mastery": metadata.get("mastery"),
+            "trace": metadata.get("trace"), "guard": metadata.get("guard"),
+            "verified": metadata.get("verified"), "lat": metadata.get("latency_ms"),
+        },
+    )
+    if (metadata.get("guard") or {}).get("error"):
+        return None  # don't put a failed generation into the conversation history
+    user_content = json.dumps({"text": q, "images": image_ids})
+    await add_message(cc, sid, "user", user_content, user_id=uid, topic=topic)
+    return await add_message(cc, sid, "assistant", full_response, user_id=uid, topic=topic)

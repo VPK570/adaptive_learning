@@ -355,21 +355,30 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
     await set_enrollments("test@test.com", ["RACE101"], assigned_by="admin@test.com")
 
     headers = {"Authorization": f"Bearer {create_access_token({'sub': 'test@test.com', 'role': 'student'})}"}
+    db = await get_db()
+    stored = [
+        {"question": f"q{i}", "correct_index": 0, "options": ["a", "b"], "bloom_level": 3}
+        for i in range(3)
+    ]
+    draft = await db.query(
+        "CREATE quiz_draft CONTENT { user_id: 'test@test.com', course_code: 'RACE101', topic: 'Race Topic', questions: $q } RETURN id",
+        {"q": stored},
+    )
     payload = {
         "course_code": "RACE101",
         "topic": "Race Topic",
-        "score": 2,
-        "total": 3,
+        "quiz_id": str(draft[0]["id"]),
         "bloom_levels": [3],
+        # client claims every answer is correct; the server must grade from the stored key
         "questions": [
-            {"question": f"q{i}", "correct_index": 0, "options": ["a", "b"], "user_answer_index": i % 2, "is_correct": i % 2 == 0, "bloom_level": 3}
+            {"question": f"q{i}", "user_answer_index": i % 2, "is_correct": True, "bloom_level": 3}
             for i in range(3)
         ],
     }
 
     transport = httpx.ASGITransport(app=app)
     user = {"email": "test@test.com", "role": "student", "is_active": True}
-    with patch("server.get_user_by_email", new=AsyncMock(return_value=user)):
+    with patch("server.get_user_cached", new=AsyncMock(return_value=user)):
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
             resp = await ac.post("/quiz/save", json=payload, headers=headers)
         assert resp.status_code == 200, f"expected 200, got {resp.status_code}: {resp.text}"
@@ -381,6 +390,19 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
     )
     assert states, "expected at least one knowledge_state row"
     assert states[0]["total_attempts"] == 3, f"expected total_attempts == 3, got {states[0]['total_attempts']}"
+    assert states[0]["correct_attempts"] == 2, "server-side grading must ignore client is_correct"
+    assert resp.json()["score"] == 2
+
+    # the draft was claimed by the first save; a replay must not touch mastery again
+    with patch("server.get_user_cached", new=AsyncMock(return_value=user)):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            again = await ac.post("/quiz/save", json=payload, headers=headers)
+    assert again.status_code in (404, 409), again.text
+    states = await db.query(
+        "SELECT * FROM knowledge_state WHERE student_id = $sid AND course_code = $cc AND topic_id = $tid AND bloom_level = 3",
+        {"sid": "test@test.com", "cc": "RACE101", "tid": "Race Topic"},
+    )
+    assert states[0]["total_attempts"] == 3
 
 
 @pytest.mark.asyncio
@@ -429,3 +451,102 @@ async def test_message_feedback_persists_and_stats(surreal_db):
     assert stats["helpful"] == 0
     assert stats["by_topic"][0]["topic"] == "Counters"
     await clear_course_history(course_code, session_id, user_id=user)
+
+
+
+async def _quiz_client_setup(course_code: str, email: str = "test@test.com"):
+    from app.auth import create_access_token
+    from app.db import get_db
+    from app.knowledge_state import KnowledgeStateManager
+    from server import app
+
+    app.state.knowledge_state = KnowledgeStateManager()
+    db = await get_db()
+    await db.query("CREATE course CONTENT { course_code: $cc, course_name: 'Q', description: '', icon: 'x' }",
+                   {"cc": course_code})
+    await db.query("CREATE enrollment CONTENT { student_id: $e, course_code: $cc }", {"e": email, "cc": course_code})
+    headers = {"Authorization": f"Bearer {create_access_token({'sub': email, 'role': 'student'})}"}
+    user = {"email": email, "role": "student", "is_active": True}
+    return app, headers, user
+
+
+@pytest.mark.asyncio
+async def test_generated_quiz_has_no_answer_key(surreal_db):
+    import httpx
+
+    app, headers, user = await _quiz_client_setup("KEY101")
+    app.state.rag = AsyncMock()
+    app.state.rag.retrieve_many = AsyncMock(return_value=[{"text": "material"}])
+    generated = '[{"question": "q0", "options": ["a", "b", "c", "d"], "correct_index": 2, ' \
+                '"explanation": "because c", "bloom_level": 2}]'
+    transport = httpx.ASGITransport(app=app)
+    with patch("server.get_user_cached", new=AsyncMock(return_value=user)), \
+            patch("app.routers.quiz.client.chat", new=AsyncMock(return_value=generated)), \
+            patch("app.routers.quiz.build_course_context", new=AsyncMock(return_value={"topic_names": []})), \
+            patch("app.routers.quiz.settings.BLOOM_VALIDATION_ENABLED", False):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post("/quiz", json={"course_code": "KEY101", "topic": "Topic", "count": 1},
+                                 headers=headers)
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            for q in body["questions"]:
+                assert "correct_index" not in q and "explanation" not in q
+            assert "because c" not in resp.text
+
+            # answering reveals the key and locks the first answer
+            ans = await ac.post("/quiz/answer", json={"quiz_id": body["quiz_id"], "q_index": 0, "answer_index": 1},
+                                headers=headers)
+            assert ans.status_code == 200, ans.text
+            assert ans.json() == {"q_index": 0, "user_answer_index": 1, "is_correct": False,
+                                  "correct_index": 2, "explanation": "because c"}
+            again = await ac.post("/quiz/answer", json={"quiz_id": body["quiz_id"], "q_index": 0, "answer_index": 2},
+                                  headers=headers)
+            assert again.json()["user_answer_index"] == 1 and again.json()["is_correct"] is False
+
+            # switching to the revealed correct answer at save time does not help
+            saved = await ac.post("/quiz/save", headers=headers, json={
+                "course_code": "KEY101", "topic": "Topic", "quiz_id": body["quiz_id"], "score": 1, "total": 1,
+                "questions": [{"question": "q0", "user_answer_index": 2, "is_correct": True}],
+            })
+            assert saved.status_code == 200, saved.text
+            assert saved.json()["score"] == 0
+            assert saved.json()["questions"][0]["user_answer_index"] == 1
+
+
+@pytest.mark.asyncio
+async def test_quiz_answer_rejects_other_users_draft(surreal_db):
+    import httpx
+
+    from app.db import get_db
+
+    app, headers, user = await _quiz_client_setup("OWN101")
+    db = await get_db()
+    draft = await db.query(
+        "CREATE quiz_draft CONTENT { user_id: 'other@test.com', course_code: 'OWN101', topic: 'T', "
+        "questions: [{ question: 'q', options: ['a', 'b'], correct_index: 0, explanation: 'e' }] } RETURN id")
+    transport = httpx.ASGITransport(app=app)
+    with patch("server.get_user_cached", new=AsyncMock(return_value=user)):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post("/quiz/answer", headers=headers,
+                                 json={"quiz_id": str(draft[0]["id"]), "q_index": 0, "answer_index": 0})
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_quiz_save_without_quiz_id_rejects_forged_score(surreal_db):
+    import httpx
+
+    from app.db import get_db
+
+    app, headers, user = await _quiz_client_setup("FORGE101")
+    transport = httpx.ASGITransport(app=app)
+    with patch("server.get_user_cached", new=AsyncMock(return_value=user)):
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            resp = await ac.post("/quiz/save", headers=headers, json={
+                "course_code": "FORGE101", "topic": "T", "score": 5, "total": 5, "bloom_levels": [3],
+                "questions": [{"question": "q", "user_answer_index": 0, "is_correct": True, "bloom_level": 3}] * 5,
+            })
+    assert resp.status_code == 400
+    db = await get_db()
+    assert not await db.query("SELECT * FROM quiz WHERE course_code = 'FORGE101'")
+    assert not await db.query("SELECT * FROM knowledge_state WHERE course_code = 'FORGE101'")

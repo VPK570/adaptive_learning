@@ -43,5 +43,9 @@ EXPOSE 8001
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=60s \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8001/healthz')"
 
-# Run the application
-CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8001"]
+# Run the application.
+# Exactly ONE worker: the API keeps per-process state (user/course-context caches, per-key
+# knowledge-state locks, the LLM concurrency cap). It is async and I/O-bound (the LLM runs
+# on the GPU box), so one process serves hundreds of concurrent websockets; bcrypt runs in
+# a thread pool. To scale out, run more containers behind Caddy with sticky websockets.
+CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8001", "--proxy-headers", "--timeout-graceful-shutdown", "20"]
