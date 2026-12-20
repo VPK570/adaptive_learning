@@ -197,7 +197,7 @@ sequenceDiagram
 ```
 
 Details:
-- WS protocol: first frame must be `auth` within 10 s; supports `query`, `cancel`, `regenerate`, `ping`. One query slot; a new query or regenerate cancels the in-flight one. Close code 4001 on auth failure.
+- WS protocol: JWT offered in the handshake as subprotocols `bearer, <jwt>` and checked before accept (close 1008 on failure); supports `query`, `cancel`, `regenerate`, `ping`. One query slot; a new query or regenerate cancels the in-flight one.
 - Mastery passed to the tutor is the **course-wide average** across all `knowledge_state` buckets; Bloom level is client-supplied per query.
 - Prompt: tutor persona + mastery band + Bloom prompt + safety rules; context in `<Text>/<Curriculum>/<Image>` tags; explicit valid-citation allowlist; 8 history turns.
 - The "thinking" frame is a separate LLM strategy call, not model reasoning traces (Gemini thought deltas are also separated in `provider_router.stream`).

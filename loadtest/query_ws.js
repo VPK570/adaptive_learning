@@ -1,4 +1,4 @@
-// k6 load test for the real chat path: WebSocket /query/ws (in-band JWT auth).
+// k6 load test for the real chat path: WebSocket /query/ws (JWT checked in the handshake).
 // One VU = one student: connect -> auth -> one query -> stream to done -> think time.
 //
 // Usage (normally via run.sh):
@@ -95,11 +95,12 @@ export default function (data) {
   let tok = 0;
   let failed = false;
 
-  ws.connect(WS_URL, { tags: { name: 'query-ws' } }, (socket) => {
-    socket.on('open', () => {
-      socket.send(JSON.stringify({ type: 'auth', token: data.token }));
-    });
-
+  // The JWT is checked in the handshake (offered as subprotocols "bearer, <jwt>").
+  const params = {
+    tags: { name: 'query-ws' },
+    headers: { 'Sec-WebSocket-Protocol': `bearer, ${data.token}` },
+  };
+  ws.connect(WS_URL, params, (socket) => {
     socket.on('message', (raw) => {
       let msg;
       try {
