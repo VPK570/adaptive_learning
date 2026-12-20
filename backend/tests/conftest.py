@@ -31,7 +31,8 @@ _CLEANUP_TABLES = ("enrollment", "course", "text_chunk", "image_chunk", "chat_me
                    "quiz", "query_log", "knowledge_state", "topic_prerequisite",
                    "question_log", "document", "curriculum_chunk", "course_topic", "user", "chat_image",
                    "course_module", "course_outcome", "curriculum_draft", "curriculum_extract_cache",
-                   "learning_event", "llm_call", "reward_event", "student_reward", "user_badge", "quiz_draft")
+                   "learning_event", "llm_call", "reward_event", "student_reward", "user_badge", "quiz_draft",
+                   "project", "project_member", "notification")
 
 
 @pytest.fixture(autouse=True)
@@ -72,3 +73,41 @@ async def surreal_db():
     yield db
     await db.close()
     SurrealDBManager._instance = None
+
+
+# --------------------------------------------------------------------------- collab fixtures
+
+@pytest.fixture
+def collab_enabled(monkeypatch):
+    """Turn COLLAB_ENABLED on for one test."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "COLLAB_ENABLED", True)
+
+
+@pytest_asyncio.fixture
+async def make_user(surreal_db):
+    """Factory: `await make_user("s1@test.com", "student")` -> user dict as auth sees it."""
+    from app.auth import _create_user, get_user_by_email, hash_password
+
+    async def _make(email: str, role: str = "student", name: str | None = None) -> dict:
+        await _create_user(email, hash_password("password123"), role, name=name)
+        return await get_user_by_email(email)
+
+    return _make
+
+
+@pytest_asyncio.fixture
+async def seed_project(make_user):
+    """A student project owned by owner@test.com with one extra member, member@test.com."""
+    from app.collab import add_member, create_project
+
+    owner = await make_user("owner@test.com", "student", "Owner")
+    member = await make_user("member@test.com", "student", "Member")
+    row = await create_project(owner, "Seed Project", "seeded for tests", required_skills=["Python"])
+    await add_member(row["project_id"], member["email"])
+    return {"project": row, "owner": owner, "member": member}
+
+
+def auth_headers(user: dict) -> dict:
+    from app.auth import create_access_token
+    return {"Authorization": f"Bearer {create_access_token({'sub': user['email'], 'role': user['role']})}"}

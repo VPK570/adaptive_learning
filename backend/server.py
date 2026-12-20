@@ -46,6 +46,7 @@ from app.routers import (  # noqa: E402
     rewards,
 )
 from app.routers import auth as auth_routes
+from app.routers import collab as collab_routes
 from app.routers import tasks as tasks_routes
 from app.routers import users as users_routes
 from app.validation import MAX_FILE_SIZE  # noqa: E402
@@ -291,6 +292,8 @@ app.include_router(analytics.router)
 app.include_router(users_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(tasks_routes.router)
+app.include_router(collab_routes.status_router)
+app.include_router(collab_routes.router)
 
 from app.courses import ensure_course_access  # noqa: E402
 from app.validation import validate_course_code, validate_filename

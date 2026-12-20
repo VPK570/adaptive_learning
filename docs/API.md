@@ -564,14 +564,28 @@ Get current user profile. Requires auth.
 
 **`PUT /users/me`**
 
-Update current user profile.
+Update current user profile. Every field is optional: an omitted field is left as it is, and `""` clears a text field.
 
 Request body:
 ```json
 {
-  "name": "Updated Name"
+  "name": "Updated Name",
+  "skills": ["Python", "React"],
+  "github_username": "octocat",
+  "reg_no": "21BCE1234",
+  "bio": "Short bio, up to 500 characters"
 }
 ```
+
+`skills` are trimmed and de-duplicated case-insensitively (at most 30, each up to 40 characters). `github_username` must be a valid GitHub handle (a leading `@` is stripped). `reg_no` is upper-cased and must be alphanumeric. An invalid value returns `422`. `GET` and `PUT` both return the profile with these fields.
+
+---
+
+### Collaboration
+
+**`GET /collab/status`**
+
+Requires auth. Returns `{"enabled": bool, "max_members": int}`. The other collab endpoints (`/projects`, `/notifications`) return `404` while `COLLAB_ENABLED` is off. See `docs/COLLAB_PORT.md`.
 
 ---
 

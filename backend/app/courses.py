@@ -21,6 +21,7 @@ COURSE_SCOPED_TABLES = (
     "query_log", "assessment", "assessment_attempt", "learning_event", "ingest_task", "chat_image",
     "course_module", "course_outcome", "curriculum_draft",
     "llm_call", "reward_event", "student_reward", "user_badge",
+    "project",  # its project_member rows go with it (project_cascade_delete)
 )
 
 

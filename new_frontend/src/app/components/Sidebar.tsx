@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { LayoutDashboard, ClipboardCheck, Layers, Activity, BarChart2, LogOut, Trophy } from 'lucide-react';
+import { LayoutDashboard, ClipboardCheck, Layers, Activity, BarChart2, FolderKanban, LogOut, Trophy } from 'lucide-react';
 import { useAuthStore } from '@/lib/store/authStore';
+import { useCollabEnabled } from '@/lib/api/collab';
 import Modal from './Modal';
 import styles from './Sidebar.module.css';
 
 export default function Sidebar({ navRole, activeNavKey, isOpen, onClose }) {
   const logout = useAuthStore(s => s.logout);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const collabEnabled = useCollabEnabled();
 
   const navItems = [];
   if (navRole === 'student') {
@@ -27,6 +29,9 @@ export default function Sidebar({ navRole, activeNavKey, isOpen, onClose }) {
     navItems.push(
       { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, href: '/admin/dashboard' },
     );
+  }
+  if (collabEnabled && (navRole === 'student' || navRole === 'faculty')) {
+    navItems.push({ key: 'projects', label: 'Projects', icon: FolderKanban, href: `/${navRole}/projects` });
   }
 
   return (
