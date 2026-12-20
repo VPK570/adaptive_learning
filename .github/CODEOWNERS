@@ -1,0 +1,10 @@
+# Shared foundations: changes here need the maintainer's review.
+/backend/app/db.py          @VPK570
+/backend/app/auth.py        @VPK570
+/backend/app/config.py      @VPK570
+/backend/app/collab.py      @VPK570
+/backend/server.py          @VPK570
+/backend/tests/conftest.py  @VPK570
+/new_frontend/next.config.mjs @VPK570
+/.github/                   @VPK570
+/docker-compose*.yml        @VPK570

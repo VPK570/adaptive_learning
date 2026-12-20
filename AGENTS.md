@@ -8,7 +8,7 @@
 
 ## Architecture & Entrypoints
 
-- **Backend:** `backend/server.py` — FastAPI, mounts 13 routers (auth, query, courses, chat, ingestion, flashcards, quiz, paper, analytics, images, admin, users, tasks).
+- **Backend:** `backend/server.py` — FastAPI, mounts 14 routers (auth, query, courses, chat, ingestion, flashcards, quiz, paper, analytics, images, admin, users, tasks, collab). Collab (projects, notifications) is behind `COLLAB_ENABLED`; see `docs/COLLAB_PORT.md`.
 - **Frontend:** `new_frontend/` — Next.js 16 App Router. Login at `/`; role dashboards at `/student/*`, `/faculty/*`, `/admin/*`.
 - **DB:** SurrealDB only (no Postgres). Schema (`db.py:_init_schema`) recreated on startup — no migration system. HNSW dimension probed dynamically.
 - **LLM routing:** Chat → Gemini (multi-key) or self-hosted vLLM (`LLM_PROVIDER=self_hosted`), Embeddings → OpenRouter (default `openai/text-embedding-3-small`) or self-hosted llama.cpp (`EMBEDDING_PROVIDER=self_hosted`). KeyRing rotates keys with exponential backoff on 429.

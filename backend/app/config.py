@@ -15,6 +15,9 @@ def get_settings() -> "Settings":
 class Settings:
     ENV: str = os.getenv("ENV", "development").lower()
     ALLOW_SELF_REGISTRATION: bool = os.getenv("ALLOW_SELF_REGISTRATION", "false").lower() == "true"
+    # Collaboration features ported from VIT Collab Hub (projects, teams, notifications). Off by default.
+    COLLAB_ENABLED: bool = os.getenv("COLLAB_ENABLED", "false").lower() == "true"
+    PROJECT_MAX_MEMBERS: int = int(os.getenv("PROJECT_MAX_MEMBERS", "6"))
 
     STORAGE_DIR: str = os.getenv("STORAGE_DIR", str(_BACKEND_DIR / "storage"))
     UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", str(_BACKEND_DIR / "uploads"))

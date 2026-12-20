@@ -44,6 +44,7 @@ from app.rag import RAGPipeline  # noqa: E402
 from app.routers import admin as admin_routes  # noqa: E402
 from app.routers import analytics, chat, courses, flashcards, images, ingestion, paper, query, quiz  # noqa: E402
 from app.routers import auth as auth_routes
+from app.routers import collab as collab_routes
 from app.routers import tasks as tasks_routes
 from app.routers import users as users_routes
 from app.validation import MAX_FILE_SIZE  # noqa: E402
@@ -213,6 +214,8 @@ app.include_router(analytics.router)
 app.include_router(users_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(tasks_routes.router)
+app.include_router(collab_routes.status_router)
+app.include_router(collab_routes.router)
 
 import os
 

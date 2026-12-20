@@ -253,6 +253,11 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS created_at ON TABLE user TYPE datetime DEFAULT time::now();
             DEFINE INDEX IF NOT EXISTS user_email_idx ON TABLE user FIELDS email UNIQUE;
             DEFINE INDEX IF NOT EXISTS user_user_id_idx ON TABLE user FIELDS user_id UNIQUE;
+            -- Collaboration profile (see app/collab.py)
+            DEFINE FIELD IF NOT EXISTS skills ON TABLE user TYPE option<array<string>>;
+            DEFINE FIELD IF NOT EXISTS github_username ON TABLE user TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS reg_no ON TABLE user TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS bio ON TABLE user TYPE option<string>;
 
             DEFINE TABLE IF NOT EXISTS chat_message SCHEMAFULL;
             DEFINE FIELD IF NOT EXISTS user_id ON TABLE chat_message TYPE string;
@@ -392,6 +397,49 @@ class SurrealDBManager:
             DEFINE INDEX IF NOT EXISTS assessment_course_idx ON TABLE assessment FIELDS course_code;
             DEFINE TABLE IF NOT EXISTS assessment_attempt SCHEMALESS;
             DEFINE INDEX IF NOT EXISTS assessment_attempt_unique ON TABLE assessment_attempt FIELDS assessment_id, student_id UNIQUE;
+
+            -- Collaboration: student/faculty projects, membership, notifications (app/collab.py)
+            DEFINE TABLE IF NOT EXISTS project SCHEMAFULL;
+            DEFINE FIELD IF NOT EXISTS project_id ON TABLE project TYPE string;
+            DEFINE FIELD IF NOT EXISTS title ON TABLE project TYPE string;
+            DEFINE FIELD IF NOT EXISTS description ON TABLE project TYPE string DEFAULT '';
+            DEFINE FIELD IF NOT EXISTS kind ON TABLE project TYPE string DEFAULT 'student';
+            DEFINE FIELD IF NOT EXISTS status ON TABLE project TYPE string DEFAULT 'active';
+            DEFINE FIELD IF NOT EXISTS owner_email ON TABLE project TYPE string;
+            DEFINE FIELD IF NOT EXISTS course_code ON TABLE project TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS topic_names ON TABLE project TYPE array<string> DEFAULT [];
+            DEFINE FIELD IF NOT EXISTS required_skills ON TABLE project TYPE array<string> DEFAULT [];
+            DEFINE FIELD IF NOT EXISTS max_members ON TABLE project TYPE int;
+            DEFINE FIELD IF NOT EXISTS join_code ON TABLE project TYPE string;
+            DEFINE FIELD IF NOT EXISTS created_at ON TABLE project TYPE datetime DEFAULT time::now();
+            DEFINE FIELD IF NOT EXISTS updated_at ON TABLE project TYPE datetime DEFAULT time::now();
+            DEFINE INDEX IF NOT EXISTS project_id_idx ON TABLE project FIELDS project_id UNIQUE;
+            DEFINE INDEX IF NOT EXISTS project_join_code_idx ON TABLE project FIELDS join_code UNIQUE;
+            DEFINE INDEX IF NOT EXISTS project_owner_idx ON TABLE project FIELDS owner_email;
+            DEFINE INDEX IF NOT EXISTS project_course_idx ON TABLE project FIELDS course_code;
+
+            DEFINE TABLE IF NOT EXISTS project_member SCHEMAFULL;
+            DEFINE FIELD IF NOT EXISTS project_id ON TABLE project_member TYPE string;
+            DEFINE FIELD IF NOT EXISTS user_email ON TABLE project_member TYPE string;
+            DEFINE FIELD IF NOT EXISTS role ON TABLE project_member TYPE string;
+            -- "1"..max_members for members/owner, "mentor:<email>" for mentors; UNIQUE caps the team size
+            DEFINE FIELD IF NOT EXISTS seat ON TABLE project_member TYPE string;
+            DEFINE FIELD IF NOT EXISTS joined_at ON TABLE project_member TYPE datetime DEFAULT time::now();
+            DEFINE INDEX IF NOT EXISTS project_member_unique ON TABLE project_member FIELDS project_id, user_email UNIQUE;
+            DEFINE INDEX IF NOT EXISTS project_member_user_idx ON TABLE project_member FIELDS user_email;
+            DEFINE INDEX IF NOT EXISTS project_member_seat_idx ON TABLE project_member FIELDS project_id, seat UNIQUE;
+
+            DEFINE TABLE IF NOT EXISTS notification SCHEMAFULL;
+            DEFINE FIELD IF NOT EXISTS user_email ON TABLE notification TYPE string;
+            DEFINE FIELD IF NOT EXISTS kind ON TABLE notification TYPE string;
+            DEFINE FIELD IF NOT EXISTS title ON TABLE notification TYPE string;
+            DEFINE FIELD IF NOT EXISTS body ON TABLE notification TYPE string DEFAULT '';
+            DEFINE FIELD IF NOT EXISTS link ON TABLE notification TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS dedupe_key ON TABLE notification TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS read ON TABLE notification TYPE bool DEFAULT false;
+            DEFINE FIELD IF NOT EXISTS created_at ON TABLE notification TYPE datetime DEFAULT time::now();
+            DEFINE INDEX IF NOT EXISTS notification_user_idx ON TABLE notification FIELDS user_email, read;
+            DEFINE INDEX IF NOT EXISTS notification_dedupe_idx ON TABLE notification FIELDS user_email, dedupe_key;
         """
         try:
             await db.query(schema_query)

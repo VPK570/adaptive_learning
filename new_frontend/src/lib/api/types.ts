@@ -19,10 +19,20 @@ export interface User {
   role: string;
   name: string;
   created_at: string;
+  // Collaboration profile
+  skills?: string[];
+  github_username?: string | null;
+  reg_no?: string | null;
+  bio?: string | null;
 }
 
 export interface UpdateUserRequest {
   name?: string;
+  /** Omit a field to keep it; send "" to clear a text field. */
+  skills?: string[];
+  github_username?: string;
+  reg_no?: string;
+  bio?: string;
 }
 
 // Course
