@@ -60,8 +60,41 @@ export interface CourseStats {
   text_chunks?: number;
   image_chunks?: number;
   topics?: { topic: string; chunks: number }[];
-  documents: { name: string }[];
-  curriculum_docs?: { name: string }[];
+  documents: DocumentInfo[];
+  curriculum_docs?: { name: string; flagged?: boolean }[];
+}
+
+export interface DocumentFlagReason {
+  page: number | null;
+  pattern: string;
+  excerpt: string;
+}
+
+export interface DocumentInfo {
+  name: string;
+  file_url?: string;
+  doc_type?: string;
+  /** Instruction-like text was found at ingest; the document is still used. */
+  flagged?: boolean;
+  flag_reasons?: DocumentFlagReason[];
+}
+
+export type ScopeLabel = 'in_scope' | 'on_subject_unsupported' | 'off_subject';
+
+export interface GuardrailLogEntry {
+  student: string;
+  question: string;
+  response_preview?: string;
+  scope: ScopeLabel | null;
+  layer: string | null;
+  reason?: string | null;
+  timestamp: string | null;
+}
+
+export interface GuardrailLog {
+  course_code: string;
+  entries: GuardrailLogEntry[];
+  per_student: { student: string; off_subject: number }[];
 }
 
 // Quiz

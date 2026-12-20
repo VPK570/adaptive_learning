@@ -120,3 +120,34 @@ def validate_citations(response: str, chunks: list[dict]) -> dict:
         "citations": cited,
         "details": detailed_results
     }
+
+
+_ANY_CITATION_RE = re.compile(r"\s?\[(?:Source|Curriculum):\s*[^\]]+\]", re.IGNORECASE)
+
+
+def _citation_matches(cit: str, chunks: list[dict]) -> bool:
+    inner = re.sub(r"^\s?\[(?:Source|Curriculum):", "[Source:", cit.strip(), flags=re.IGNORECASE)
+    title, page = parse_citation(inner)
+    if not title or not page:
+        return False
+    for c in chunks:
+        v_title = str(c.get("source_title", "")).lower()
+        v_page = str(c.get("page", ""))
+        if v_title and v_page == page and (v_title in title or title in v_title):
+            return True
+    return False
+
+
+def strip_invalid_citations(text: str, chunks: list[dict]) -> tuple[str, int]:
+    """Remove citations that don't point at a retrieved chunk (fabricated sources).
+    Returns (text, number removed). With no chunks, every citation is fabricated."""
+    removed = 0
+
+    def _sub(m: re.Match) -> str:
+        nonlocal removed
+        if _citation_matches(m.group(0), chunks):
+            return m.group(0)
+        removed += 1
+        return ""
+
+    return _ANY_CITATION_RE.sub(_sub, text or ""), removed

@@ -46,9 +46,12 @@ class CurriculumManager:
         if existing:
             return {"status": "already_ingested", "chunks_ingested": 0}
 
+        from app.ingest_scan import clean_extracted_text, scan_chunks
         from app.pdf_extractor import extract_all_pages
         report("extracting", 0, 1, "Extracting syllabus pages…", 0, 10)
         pages_content = await extract_all_pages(filepath)
+        for page in pages_content:
+            page.text = clean_extracted_text(page.text)  # guardrail L6
 
         chunks_to_insert = []
         documents = []
@@ -84,6 +87,7 @@ class CurriculumManager:
             # a second copy, and a re-run of an already-committed ingest cannot
             # collide with the unique (course_code, content_hash) index.
             from datetime import datetime
+            scan = scan_chunks(chunks_to_insert)  # guardrail L6: flag instruction-like text
             store_sql = """
                 BEGIN TRANSACTION;
                 DELETE curriculum_chunk WHERE course_code = $course AND source_title = $file;
@@ -91,7 +95,8 @@ class CurriculumManager:
                 INSERT INTO curriculum_chunk $chunks;
                 CREATE document CONTENT {
                     course_code: $course, filename: $file, content_hash: $hash,
-                    doc_type: 'curriculum', created_at: $time
+                    doc_type: 'curriculum', created_at: $time,
+                    flagged: $flagged, flag_reasons: $reasons
                 };
                 COMMIT TRANSACTION;
             """
@@ -101,6 +106,8 @@ class CurriculumManager:
                 "file": document_title,
                 "hash": content_hash,
                 "time": datetime.now().isoformat(),
+                "flagged": scan.flagged,
+                "reasons": scan.reasons,
             }
             try:
                 await self._store(db, store_sql, store_params)

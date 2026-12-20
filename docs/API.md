@@ -119,15 +119,15 @@ Delete an ingested curriculum document, its chunks, and extracted course topics/
 WebSocket endpoint for real-time tutoring. Authenticate in the handshake by offering the subprotocols `bearer, <jwt>` (browser: `new WebSocket(url, ["bearer", jwt])`); the server accepts with subprotocol `bearer` and sends `{"type": "auth_ok"}`. A missing/invalid token or inactive user is rejected before accept (close code 1008). Then send `{"type": "query", "data": {...QueryRequest}}`. Server frames:
 
 - `thinking` — one line describing the chosen teaching approach (topic, mastery, strategy, target Bloom level)
-- `content` — answer text. Concept answers stream in pieces; problem-solving / answer-seeking answers arrive as **one** frame after the output guardrails have run
-- `replace` — the guardrails rewrote an already-streamed answer; replace the whole message text
-- `metadata` — `verified`, `verification_reason`, `cited_sources`, `topic`, `intent`, `strategy`, `question_bloom`, `out_of_scope`, `redacted`, chunk counts
+- `content` — answer text. Confident in-scope concept answers stream in pieces; problem-solving / answer-seeking answers, answers whose scope was settled by the gatekeeper or its fallback, and questions with an injection signal arrive as **one** frame after the output guardrails have run. Answers beyond the course materials start with a fixed "Not in your course materials" label added by the server
+- `replace` — the guardrails rewrote an already-streamed answer (redaction, fabricated citation removed, or an off-subject answer replaced by the refusal); replace the whole message text
+- `metadata` — `verified`, `verification_reason`, `cited_sources`, `topic`, `intent`, `strategy`, `question_bloom`, `out_of_scope`, `scope` (`in_scope` / `on_subject_unsupported` / `off_subject`), `redacted`, chunk counts
 - `done` — `message_id` of the stored assistant message (null if generation failed)
 - `error` — generic message; provider/internal details are never sent to the client. Per-user limit errors carry a `code` and leave the socket open: `busy` (a query or `regenerate` while one is still running; send `cancel` first) and `rate_limited` (over `WS_QUERIES_PER_MINUTE` in a rolling minute; includes `retry_after` seconds). The query is not queued.
 
 Per-user limits (in memory, `backend/.env`): `WS_MAX_CONNECTIONS_PER_USER=1`, `WS_MAX_RUNNING_QUERIES_PER_USER=1`, `WS_QUERIES_PER_MINUTE=20` (0 disables one). A new connection over the connection limit replaces the user's oldest one, which is closed with code `4000` and reason `replaced by a newer connection`; clients should not auto-reconnect on 4000.
 
-The full decision trace (plan, learner snapshot, policy) and guard results are stored on `query_log`.
+The full decision trace (plan, learner snapshot, policy, scope decision with the deciding layer) and guard results are stored on `query_log` (`scope`, `scope_layer`, `trace.scope`).
 
 **`POST /chat/feedback`**
 
@@ -384,6 +384,22 @@ Delete a course and its enrollments. Faculty may delete only their own courses. 
 **`GET /courses/{course_code}/student-map`**
 
 Get student progress map for a course. Requires auth.
+
+**`GET /courses/{course_code}/guardrail-log?limit=200`**
+
+Read-only guardrail log for the course owner (faculty) or an admin: refused (`off_subject`) and beyond-the-notes (`on_subject_unsupported`) questions, newest first, with the layer that decided, plus off-subject counts per student.
+
+```json
+{
+  "course_code": "BAECE203",
+  "entries": [{"student": "s@x.com", "question": "biryani recipe", "scope": "off_subject",
+               "layer": "L2_subject_gate", "reason": "subject similarity 0.087 < far threshold",
+               "response_preview": "I can only help with ...", "timestamp": "..."}],
+  "per_student": [{"student": "s@x.com", "off_subject": 4}]
+}
+```
+
+`GET /stats` documents also carry `flagged` and `flag_reasons` (instruction-like text found at ingest).
 
 Response:
 ```json

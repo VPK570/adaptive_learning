@@ -286,6 +286,9 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS guard ON TABLE query_log TYPE option<object> FLEXIBLE;
             DEFINE FIELD IF NOT EXISTS verified ON TABLE query_log TYPE option<bool>;
             DEFINE FIELD IF NOT EXISTS latency_ms ON TABLE query_log TYPE option<int>;
+            DEFINE FIELD IF NOT EXISTS scope ON TABLE query_log TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS scope_layer ON TABLE query_log TYPE option<string>;
+            DEFINE INDEX IF NOT EXISTS query_log_scope_idx ON TABLE query_log FIELDS course_code, scope;
             DEFINE FIELD IF NOT EXISTS timestamp ON TABLE query_log TYPE datetime DEFAULT time::now();
             DEFINE INDEX IF NOT EXISTS query_log_user_idx ON TABLE query_log FIELDS user_id, course_code;
             DEFINE INDEX IF NOT EXISTS query_log_course_idx ON TABLE query_log FIELDS course_code;
