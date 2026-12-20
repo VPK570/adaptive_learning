@@ -68,11 +68,58 @@ export interface CourseStats {
 export interface QuizQuestion {
   question: string;
   options: string[];
-  correct_index: number;
-  explanation: string;
+  /** Absent until the question is answered (POST /quiz/answer) or the quiz is saved. */
+  correct_index?: number;
+  explanation?: string;
   user_answer_index?: number;
   is_correct?: boolean;
   bloom_level?: number;
+  q_index?: number;
+}
+
+export interface GeneratedQuiz {
+  quiz_id: string;
+  topic: string;
+  adaptive: boolean;
+  reason?: string;
+  bloom_levels?: number[];
+  questions: QuizQuestion[];
+}
+
+export interface AnswerResult {
+  q_index: number;
+  user_answer_index: number;
+  is_correct: boolean;
+  correct_index: number;
+  explanation: string;
+}
+
+export interface SaveQuizResponse {
+  id: string | null;
+  status: string;
+  score: number;
+  total: number;
+  questions: QuizQuestion[];
+}
+
+export interface ReviewTopic {
+  topic: string;
+  mastery: number;
+  overdue_days: number;
+  bloom_level: number;
+}
+
+export interface PracticeRecommendation {
+  topic: string | null;
+  reason: string;
+  bloom_levels: number[];
+  mastery: number;
+  frontier_bloom: number;
+}
+
+export interface ReviewQueue {
+  due: ReviewTopic[];
+  recommended: PracticeRecommendation;
 }
 
 export interface QuizRequest {
@@ -86,9 +133,11 @@ export interface SaveQuizRequest {
   course_code: string;
   topic: string;
   questions: QuizQuestion[];
-  score: number;
-  total: number;
+  score?: number;
+  total?: number;
   bloom_levels?: number[];
+  quiz_id?: string | null;
+  adaptive?: boolean;
 }
 
 export interface SavedQuiz {
@@ -187,6 +236,7 @@ export interface ChatMessage {
   sources?: { file?: string; page?: number; source_title?: string; file_url?: string }[];
   verified?: boolean;
   verificationReason?: string;
+  redacted?: boolean;
   helpful?: boolean | null;
 }
 

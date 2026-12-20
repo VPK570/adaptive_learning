@@ -12,15 +12,75 @@ logger = logging.getLogger(__name__)
 _CONNECT_MAX_RETRIES = 5
 _CONNECT_RETRY_DELAY = 2.0
 _CONNECT_TIMEOUT = 30.0
+_QUERY_TIMEOUT = float(__import__("os").getenv("SURREAL_QUERY_TIMEOUT", "30"))
+
+
+def _is_alive(instance) -> bool:
+    """The SDK multiplexes queries over one websocket via a receive task. If the
+    socket drops, that task exits and every later query waits forever, so treat
+    a finished receive task as a dead connection."""
+    task = getattr(instance, "recv_task", None)
+    return task is None or not task.done()
+
+
+class ResilientDB:
+    """Thin proxy over AsyncSurreal: per-query timeout + one reconnect on a dead socket."""
+
+    def __init__(self, manager: "type[SurrealDBManager]"):
+        self._manager = manager
+
+    async def query(self, sql: str, params: dict | None = None):
+        for attempt in (1, 2):
+            instance = await self._manager._get_instance()
+            try:
+                return await asyncio.wait_for(instance.query(sql, params), timeout=_QUERY_TIMEOUT)
+            except (asyncio.CancelledError, ConnectionError, OSError) as e:
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise  # genuine cancellation from the caller, not a dead socket
+                if attempt == 2 or _is_alive(instance):
+                    raise
+                logger.warning("SurrealDB connection lost (%s); reconnecting", type(e).__name__)
+                await self._manager.reset(instance)
+            except asyncio.TimeoutError:
+                if _is_alive(instance):
+                    raise
+                if attempt == 2:
+                    raise
+                await self._manager.reset(instance)
+
+    async def close(self):
+        await self._manager.reset()
+
+    def __getattr__(self, name: str):
+        """Pass other SDK methods (create, select, ...) through to the live connection."""
+        async def _call(*args, **kwargs):
+            instance = await self._manager._get_instance()
+            return await asyncio.wait_for(getattr(instance, name)(*args, **kwargs), timeout=_QUERY_TIMEOUT)
+        return _call
 
 
 class SurrealDBManager:
     _instance: Optional[AsyncSurreal] = None
     _lock = asyncio.Lock()
+    _proxy: Optional["ResilientDB"] = None
 
     @classmethod
-    async def get_db(cls) -> AsyncSurreal:
+    async def get_db(cls) -> "ResilientDB":
+        await cls._get_instance()
+        if cls._proxy is None:
+            cls._proxy = ResilientDB(cls)
+        return cls._proxy
+
+    @classmethod
+    async def _get_instance(cls) -> AsyncSurreal:
+        inst = cls._instance
+        if inst is not None and _is_alive(inst):
+            return inst
         async with cls._lock:
+            if cls._instance is not None and not _is_alive(cls._instance):
+                logger.warning("SurrealDB receive task ended; dropping dead connection")
+                cls._instance = None
             if cls._instance is not None:
                 return cls._instance
 
@@ -75,8 +135,10 @@ class SurrealDBManager:
             return False
 
     @classmethod
-    async def reset(cls) -> None:
+    async def reset(cls, only_if=None) -> None:
         async with cls._lock:
+            if only_if is not None and cls._instance is not only_if:
+                return  # someone else already replaced it
             if cls._instance is not None:
                 try:
                     await cls._instance.close()
@@ -185,6 +247,9 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS role ON TABLE user TYPE string;
             DEFINE FIELD IF NOT EXISTS name ON TABLE user TYPE string;
             DEFINE FIELD IF NOT EXISTS is_active ON TABLE user TYPE bool DEFAULT true;
+            DEFINE FIELD IF NOT EXISTS consent_at ON TABLE user TYPE option<datetime>;
+            DEFINE FIELD IF NOT EXISTS consent_version ON TABLE user TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS consent_withdrawn_at ON TABLE user TYPE option<datetime>;
             DEFINE FIELD IF NOT EXISTS created_at ON TABLE user TYPE datetime DEFAULT time::now();
             DEFINE INDEX IF NOT EXISTS user_email_idx ON TABLE user FIELDS email UNIQUE;
             DEFINE INDEX IF NOT EXISTS user_user_id_idx ON TABLE user FIELDS user_id UNIQUE;
@@ -211,7 +276,18 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS cited_sources[*].page ON TABLE query_log TYPE string;
             DEFINE FIELD IF NOT EXISTS cited_sources[*].content_type ON TABLE query_log TYPE string;
             DEFINE FIELD IF NOT EXISTS cited_sources[*].has_image ON TABLE query_log TYPE bool;
+            DEFINE FIELD IF NOT EXISTS session_id ON TABLE query_log TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS topic ON TABLE query_log TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS intent ON TABLE query_log TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS question_bloom ON TABLE query_log TYPE option<int>;
+            DEFINE FIELD IF NOT EXISTS strategy ON TABLE query_log TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS mastery ON TABLE query_log TYPE option<float>;
+            DEFINE FIELD IF NOT EXISTS trace ON TABLE query_log TYPE option<object> FLEXIBLE;
+            DEFINE FIELD IF NOT EXISTS guard ON TABLE query_log TYPE option<object> FLEXIBLE;
+            DEFINE FIELD IF NOT EXISTS verified ON TABLE query_log TYPE option<bool>;
+            DEFINE FIELD IF NOT EXISTS latency_ms ON TABLE query_log TYPE option<int>;
             DEFINE FIELD IF NOT EXISTS timestamp ON TABLE query_log TYPE datetime DEFAULT time::now();
+            DEFINE INDEX IF NOT EXISTS query_log_user_idx ON TABLE query_log FIELDS user_id, course_code;
             DEFINE INDEX IF NOT EXISTS query_log_course_idx ON TABLE query_log FIELDS course_code;
 
             DEFINE TABLE IF NOT EXISTS quiz SCHEMAFULL;
@@ -224,6 +300,9 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS total ON TABLE quiz TYPE int;
             DEFINE FIELD IF NOT EXISTS created_at ON TABLE quiz TYPE datetime DEFAULT time::now();
             DEFINE FIELD IF NOT EXISTS completed_at ON TABLE quiz TYPE option<datetime>;
+            DEFINE FIELD IF NOT EXISTS draft_id ON TABLE quiz TYPE option<string>;
+            DEFINE FIELD IF NOT EXISTS adaptive ON TABLE quiz TYPE option<bool>;
+            DEFINE INDEX IF NOT EXISTS quiz_user_idx ON TABLE quiz FIELDS user_id, course_code;
             DEFINE INDEX IF NOT EXISTS quiz_course_idx ON TABLE quiz FIELDS course_code;
 
             DEFINE TABLE IF NOT EXISTS flashcard_set SCHEMAFULL;
@@ -242,7 +321,7 @@ class SurrealDBManager:
             DEFINE INDEX IF NOT EXISTS image_chunk_course_idx ON TABLE image_chunk FIELDS course_code;
             DEFINE INDEX IF NOT EXISTS curriculum_chunk_course_idx ON TABLE curriculum_chunk FIELDS course_code;
 
-            DEFINE EVENT IF NOT EXISTS course_cascade_delete ON TABLE course WHEN $event = "DELETE" THEN {{
+            DEFINE EVENT OVERWRITE course_cascade_delete ON TABLE course WHEN $event = "DELETE" THEN {{
                 DELETE text_chunk WHERE course_code = $before.course_code;
                 DELETE image_chunk WHERE course_code = $before.course_code;
                 DELETE curriculum_chunk WHERE course_code = $before.course_code;
@@ -251,6 +330,14 @@ class SurrealDBManager:
                 DELETE question_log WHERE course_code = $before.course_code;
                 DELETE topic_prerequisite WHERE course_code = $before.course_code;
                 DELETE enrollment WHERE course_code = $before.course_code;
+                DELETE document WHERE course_code = $before.course_code;
+                DELETE quiz WHERE course_code = $before.course_code;
+                DELETE quiz_draft WHERE course_code = $before.course_code;
+                DELETE flashcard_set WHERE course_code = $before.course_code;
+                DELETE chat_message WHERE course_code = $before.course_code;
+                DELETE query_log WHERE course_code = $before.course_code;
+                DELETE assessment WHERE course_code = $before.course_code;
+                DELETE assessment_attempt WHERE course_code = $before.course_code;
             }};
 
             DEFINE TABLE IF NOT EXISTS knowledge_state SCHEMAFULL;
@@ -260,6 +347,7 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS bloom_level ON TABLE knowledge_state TYPE int;
             DEFINE FIELD IF NOT EXISTS mastery_score ON TABLE knowledge_state TYPE float;
             DEFINE FIELD IF NOT EXISTS confidence ON TABLE knowledge_state TYPE float;
+            DEFINE FIELD IF NOT EXISTS p_known ON TABLE knowledge_state TYPE option<float>;
             DEFINE FIELD IF NOT EXISTS stability ON TABLE knowledge_state TYPE option<float>;
             DEFINE FIELD IF NOT EXISTS difficulty ON TABLE knowledge_state TYPE option<float>;
             DEFINE FIELD IF NOT EXISTS total_attempts ON TABLE knowledge_state TYPE int;
@@ -287,6 +375,23 @@ class SurrealDBManager:
             DEFINE FIELD IF NOT EXISTS source ON TABLE question_log TYPE string;
             DEFINE FIELD IF NOT EXISTS timestamp ON TABLE question_log TYPE datetime DEFAULT time::now();
             DEFINE INDEX IF NOT EXISTS ql_student_course_idx ON TABLE question_log FIELDS student_id, course_code;
+
+            -- Per-student forgetting-curve parameter (see knowledge_state.py)
+            DEFINE TABLE IF NOT EXISTS learner_profile SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS learner_profile_student_idx ON TABLE learner_profile FIELDS student_id UNIQUE;
+
+            -- Generated quizzes kept server-side so grading cannot be forged by the client
+            DEFINE TABLE IF NOT EXISTS quiz_draft SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS quiz_draft_user_idx ON TABLE quiz_draft FIELDS user_id;
+
+            -- Pilot study: append-only interaction log, pre/post assessments
+            DEFINE TABLE IF NOT EXISTS learning_event SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS learning_event_course_idx ON TABLE learning_event FIELDS course_code, timestamp;
+            DEFINE INDEX IF NOT EXISTS learning_event_student_idx ON TABLE learning_event FIELDS student_id;
+            DEFINE TABLE IF NOT EXISTS assessment SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS assessment_course_idx ON TABLE assessment FIELDS course_code;
+            DEFINE TABLE IF NOT EXISTS assessment_attempt SCHEMALESS;
+            DEFINE INDEX IF NOT EXISTS assessment_attempt_unique ON TABLE assessment_attempt FIELDS assessment_id, student_id UNIQUE;
         """
         try:
             await db.query(schema_query)

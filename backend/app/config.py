@@ -96,16 +96,35 @@ class Settings:
     CURRICULUM_EF: int = int(os.getenv("CURRICULUM_EF", "40"))
     CURRICULUM_THRESHOLD: float = float(os.getenv("CURRICULUM_THRESHOLD", "0.6"))
     RAG_MIN_SIMILARITY: float = float(os.getenv("RAG_MIN_SIMILARITY", "0.4"))
-    GATEKEEPER_ENABLED: bool = os.getenv("GATEKEEPER_ENABLED", "false").lower() == "true"
+    GATEKEEPER_ENABLED: bool = os.getenv("GATEKEEPER_ENABLED", "true").lower() == "true"
     BLOOM_VALIDATION_ENABLED: bool = os.getenv("BLOOM_VALIDATION_ENABLED", "false").lower() == "true"
     QUERY_ENHANCER_ENABLED: bool = os.getenv("QUERY_ENHANCER_ENABLED", "true").lower() == "true"
     QUERY_ENHANCER_NUM_QUERIES: int = int(os.getenv("QUERY_ENHANCER_NUM_QUERIES", "3"))
 
     MASTERY_THRESHOLD: float = float(os.getenv("MASTERY_THRESHOLD", "0.7"))
+    RATE_LIMIT_DEFAULT: str = os.getenv("RATE_LIMIT_DEFAULT", "120/minute")
+
+    # ── Chat pipeline / guardrails ──
+    # Max tokens for a tutor answer (bounds GPU time per request on the self-hosted model).
+    TUTOR_MAX_TOKENS: int = int(os.getenv("TUTOR_MAX_TOKENS", "900"))
+    # Context budget (characters) for retrieved material and history. The self-hosted model
+    # runs with an 8k-token window; ~4 chars/token keeps prompt + answer inside it.
+    CONTEXT_CHAR_BUDGET: int = int(os.getenv("CONTEXT_CHAR_BUDGET", "12000"))
+    HISTORY_CHAR_BUDGET: int = int(os.getenv("HISTORY_CHAR_BUDGET", "3000"))
+    # Grounding verification of every answer that used course material.
+    VERIFIER_ENABLED: bool = os.getenv("VERIFIER_ENABLED", "true").lower() == "true"
+    # Leakage score at/above which a problem-solving answer is redacted.
+    LEAKAGE_THRESHOLD: float = float(os.getenv("LEAKAGE_THRESHOLD", "0.6"))
+    # Concurrent generations allowed against the LLM backend from this process; extra
+    # requests queue here instead of piling onto vLLM and blowing up everyone's latency.
+    LLM_MAX_CONCURRENCY: int = int(os.getenv("LLM_MAX_CONCURRENCY", "24"))
+
 
     def __init__(self):
         if self.ENV == "production" and (not self.JWT_SECRET or len(self.JWT_SECRET) < 32):
             raise RuntimeError("JWT_SECRET must be set to at least 32 characters in production")
+        if self.ENV == "production" and self.SURREAL_PASS == "root":
+            logger.warning("SURREAL_PASS is the default 'root' in production — change it")
         if not self.JWT_SECRET:
             logger.warning("JWT_SECRET is not set — auth tokens cannot be verified. Set it in .env")
         if self.LLM_PROVIDER == "self_hosted" and not self.SELF_HOSTED_BASE_URL:

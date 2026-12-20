@@ -92,6 +92,9 @@ class ProviderRouter:
             timeout=120,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
         )
+        # Bound in-flight LLM requests from this process. Past the GPU's sweet spot, every
+        # extra concurrent sequence slows all the others; queueing here keeps p95 sane.
+        self._llm_slots = asyncio.Semaphore(max(1, settings.LLM_MAX_CONCURRENCY))
 
     async def aclose(self):
         await self._client.aclose()
@@ -277,12 +280,13 @@ class ProviderRouter:
             request_body["max_tokens"] = max_tokens
         allow_empty = keyring is self._self_hosted_keys
         try:
-            data = await self._api_post(
-                base_url, "/chat/completions",
-                headers_fn, keyring,
-                request_body, timeout=120, context="chat",
-                allow_empty_key=allow_empty,
-            )
+            async with self._llm_slots:
+                data = await self._api_post(
+                    base_url, "/chat/completions",
+                    headers_fn, keyring,
+                    request_body, timeout=120, context="chat",
+                    allow_empty_key=allow_empty,
+                )
         except Exception as sh_err:
             if self._llm_provider == "self_hosted" and self._self_hosted_fallback and self._gemini_keys.keys:
                 logger.warning("Self-hosted chat failed (%s) — falling back to Gemini", sh_err)
@@ -323,6 +327,11 @@ class ProviderRouter:
         if max_tokens is not None:
             request_body["max_tokens"] = max_tokens
         allow_empty = keyring is self._self_hosted_keys
+        async with self._llm_slots:
+            async for item in self._stream_inner(base_url, headers_fn, keyring, request_body, allow_empty):
+                yield item
+
+    async def _stream_inner(self, base_url, headers_fn, keyring, request_body, allow_empty):
         buffer = ""
         decoder = codecs.getincrementaldecoder("utf-8")()
         async for raw in self._api_post_stream(
@@ -393,14 +402,15 @@ class ProviderRouter:
         max_attempts = 2
         for attempt in range(max_attempts):
             try:
-                data = await self._api_post(
-                    base_url, "/chat/completions",
-                    headers_fn, keyring,
-                    body,
-                    timeout=60,
-                    context="chat_with_schema",
-                    allow_empty_key=allow_empty,
-                )
+                async with self._llm_slots:
+                    data = await self._api_post(
+                        base_url, "/chat/completions",
+                        headers_fn, keyring,
+                        body,
+                        timeout=60,
+                        context="chat_with_schema",
+                        allow_empty_key=allow_empty,
+                    )
                 break
             except ValueError as e:
                 if attempt < max_attempts - 1:
