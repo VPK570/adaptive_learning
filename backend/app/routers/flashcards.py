@@ -4,10 +4,11 @@ from app.auth import get_current_user_from_request
 from app.config import settings
 from app.courses import build_course_context, ensure_course_access
 from app.db import get_db
+from app.events import log_event
 from app.knowledge_state import BLOOM_LABELS, KnowledgeStateManager
 from app.llm_json import safe_json_parse
+from app.planner import heuristic_topic
 from app.provider_router import router as client
-from app.query_enhancer import enhanced_queries
 from app.schemas import FlashcardRequest, RecordFlashcardRequest, SaveFlashcardRequest
 from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
 
@@ -37,10 +38,8 @@ async def generate_flashcards(
     await ensure_course_access(user, course_code)
     topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
 
-    course_ctx = await build_course_context(course_code)
-    search_queries = list(dict.fromkeys(await enhanced_queries(topic, course_ctx) + [topic]))
-
-    all_chunks = await request.app.state.rag.retrieve_many(search_queries, course_code=course_code, top_k=5)
+    all_chunks = await request.app.state.rag.retrieve_many(
+        [topic, f"{topic} key concepts and definitions"], course_code=course_code, top_k=5)
 
     if not all_chunks:
         raise HTTPException(404, "No materials found to generate flashcards.")
@@ -68,9 +67,11 @@ MATERIALS:
     )
 
     result = safe_json_parse(response)
-    if result is None:
-        raise HTTPException(500, "Failed to generate valid JSON for flashcards.")
-    return result
+    if isinstance(result, dict):
+        result = result.get("flashcards") or result.get("cards")
+    if not isinstance(result, list):
+        raise HTTPException(502, "Flashcard generation failed. Please try again.")
+    return [c for c in result if isinstance(c, dict) and c.get("question") and c.get("answer")]
 
 
 @router.post("/flashcards/save")
@@ -82,8 +83,10 @@ async def save_flashcards(
     await ensure_course_access(user, course_code)
     topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
     user_email = user.get("email", "")
+    course_ctx = await build_course_context(course_code)
+    match = heuristic_topic(topic, course_ctx.get("topic_names") or [])
+    topic = match if match != "general" else topic
 
-    from app.db import get_db
     db = await get_db()
     result = await db.query(
         "CREATE flashcard_set CONTENT { user_id: $uid, course_code: $cc, topic: $t, cards: $c, created_at: time::now() }",
@@ -153,6 +156,9 @@ async def record_flashcard_study(
             await ks.update_state(
                 user["email"], current["course_code"], topic, bloom_level, is_correct, source="flashcard"
             )
+    await log_event(user["email"], current.get("course_code"), "flashcards_studied",
+                    {"topic": current.get("topic"), "recall": recall, "total": body.total,
+                     "per_card": body.results is not None})
     return {"id": set_id, "times_studied": times, "best_recall": best, "last_recall": recall, "status": "recorded"}
 
 

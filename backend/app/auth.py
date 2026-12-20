@@ -4,6 +4,7 @@ Self-hosted JWT auth (no external provider) so user data stays on
 university infrastructure, per the project's privacy requirements.
 """
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -34,6 +35,16 @@ def verify_password(plain: str, hashed: str) -> bool:
         return bcrypt.checkpw(plain.encode()[:72], hashed.encode())
     except Exception:
         return False
+
+
+async def ahash_password(plain: str) -> str:
+    """bcrypt is ~250 ms of CPU; run it off the event loop so a login burst
+    (a whole class signing in at once) doesn't stall every websocket stream."""
+    return await asyncio.to_thread(hash_password, plain)
+
+
+async def averify_password(plain: str, hashed: str) -> bool:
+    return await asyncio.to_thread(verify_password, plain, hashed)
 
 
 def create_access_token(data: dict[str, Any], expires_minutes: Optional[int] = None) -> str:
@@ -78,6 +89,20 @@ async def get_user_by_email(email: str) -> Optional[dict[str, Any]]:
         "is_active": u.get("is_active", True),
         "created_at": str(u.get("created_at")) if u.get("created_at") else None,
     }
+
+
+async def get_user_cached(email: str) -> Optional[dict[str, Any]]:
+    """Auth-path lookup with a short TTL cache (see app/cache.py)."""
+    from app.cache import user_cache
+    key = (email or "").lower().strip()
+    if not key:
+        return None
+    user = user_cache.get(key)
+    if user is None:
+        user = await get_user_by_email(key)
+        if user is not None:
+            user_cache.set(key, user)
+    return user
 
 
 async def _create_user(

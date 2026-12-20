@@ -48,6 +48,8 @@ export const chatApi = {
     callbacks: {
       onThinking: (text: string) => void;
       onContent: (text: string) => void;
+      /** Output guardrails rewrote an already-streamed answer: replace the whole text. */
+      onReplace?: (text: string) => void;
       onMetadata: (meta: Record<string, unknown>) => void;
       onDone: (messageId?: string) => void;
       onCancel: () => void;
@@ -91,6 +93,7 @@ export const chatApi = {
           send({ type: 'query', data: params });
         } else if (msg.type === 'thinking') { callbacks.onThinking(msg.content); }
         else if (msg.type === 'content') { callbacks.onContent(msg.content); }
+        else if (msg.type === 'replace') { callbacks.onReplace?.(msg.content); }
         else if (msg.type === 'metadata') { callbacks.onMetadata(msg); }
         else if (msg.type === 'done') { callbacks.onDone(msg.message_id); }
         else if (msg.type === 'error') { cleanup(); callbacks.onError(new Error(msg.content)); }

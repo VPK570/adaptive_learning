@@ -18,31 +18,21 @@ if not FSRS_AVAILABLE:
 
 
 async def run_nightly_scheduler():
+    """Nightly housekeeping.
+
+    Review scheduling is no longer done here: knowledge_state.apply_observation sets
+    next_review_at from each topic's stability and the student's forgetting scale at the
+    moment evidence arrives. (The old job rewrote every row from mastery alone, which
+    would overwrite those per-student schedules.) This job only removes abandoned
+    quiz drafts.
+    """
     db = await get_db()
-    states = await db.query("SELECT * FROM knowledge_state")
-    if not states:
-        return
-
-    now = datetime.now(timezone.utc)
-    updated = 0
-    for state in states:
-        if not state.get("id"):
-            continue
-        mastery = state.get("mastery_score", 0.0)
-
-        rating = _mastery_to_rating(mastery)
-        interval_days = _schedule_simple(rating, state.get("streak", 0))
-
-        next_review = now + timedelta(days=interval_days)
-        await db.query(
-            "UPDATE $id MERGE { stability: $s, next_review_at: $n }",
-            {"id": state["id"], "s": interval_days, "n": next_review.isoformat()},
-        )
-        updated += 1
-
-    logger.info("Scheduler ran: %d knowledge states updated", updated)
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    await db.query("DELETE quiz_draft WHERE created_at < <datetime>$cutoff", {"cutoff": cutoff})
+    logger.info("Nightly housekeeping done: stale quiz drafts removed")
 
 
+# Legacy SM-2-style helpers, kept for reference/tests; not used for scheduling.
 def _mastery_to_rating(mastery: float) -> int:
     if mastery >= 0.9:
         return 5

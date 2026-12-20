@@ -3,16 +3,25 @@ import json
 from app.db import get_db
 
 
-async def get_course_history(course_code: str, session_id: str, user_id: str | None = None) -> list[dict]:
+async def get_course_history(
+    course_code: str, session_id: str, user_id: str | None = None, limit: int | None = None
+) -> list[dict]:
+    """Chat history oldest-first. With `limit`, only the most recent `limit` messages
+    (the tutor prompt never needs more, and long sessions otherwise grow every request)."""
     db = await get_db()
     query = "SELECT * FROM chat_message WHERE course_code = $code AND session_id = $sid"
     params = {"code": course_code, "sid": session_id}
     if user_id:
         query += " AND user_id = $uid"
         params["uid"] = user_id
-    query += " ORDER BY timestamp ASC"
+    if limit:
+        query += f" ORDER BY timestamp DESC LIMIT {int(limit)}"
+    else:
+        query += " ORDER BY timestamp ASC"
     result = await db.query(query, params)
     rows = result if result else []
+    if limit:
+        rows = list(reversed(rows))
     return [
         {
             "id": str(r["id"]),

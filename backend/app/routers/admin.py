@@ -6,9 +6,9 @@ from pydantic import BaseModel, EmailStr
 from app.auth import (
     VALID_ROLES,
     _create_user,
+    ahash_password,
     get_current_user_from_request,
     get_user_by_email,
-    hash_password,
     require_role,
 )
 from app.courses import get_enrolled_course_codes, set_enrollments
@@ -74,7 +74,7 @@ async def create_user(body: AdminCreateUserRequest):
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists",
         )
-    created = await _create_user(email, hash_password(body.password), role, name=body.name)
+    created = await _create_user(email, await ahash_password(body.password), role, name=body.name)
     return _serialize_user(created)
 
 
@@ -102,13 +102,16 @@ async def update_user(user_id: str, body: AdminUpdateUserRequest):
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Password must be at least 8 characters",
             )
-        updates["hashed_password"] = hash_password(body.password)
+        updates["hashed_password"] = await ahash_password(body.password)
 
     if updates:
+        from app.cache import user_cache
         res = await db.query(
             "UPDATE user MERGE $data WHERE user_id = $uid RETURN AFTER",
             {"data": updates, "uid": user_id},
         )
+        # after the write, so a request racing the update can't re-cache the old user
+        user_cache.invalidate()
         return _serialize_user(res[0])
     return _serialize_user(existing[0])
 

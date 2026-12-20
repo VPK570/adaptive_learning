@@ -7,7 +7,7 @@ import { quizApi } from '@/lib/api/quiz';
 import { coursesApi } from '@/lib/api/courses';
 import { analyticsApi } from '@/lib/api/analytics';
 import { Library, CheckCircle, SlidersHorizontal, BarChart3, Timer, Check, Lightbulb, ArrowRight, Trophy, X } from 'lucide-react';
-import type { QuizQuestion, SavedQuiz, Course, StructuredTopic } from '@/lib/api/types';
+import type { GeneratedQuiz, QuizQuestion, SavedQuiz, Course, StructuredTopic } from '@/lib/api/types';
 import { useToast } from '@/app/components/ToastContext';
 import styles from './Quiz.module.css';
 
@@ -19,6 +19,14 @@ const BLOOM_LEVELS = [
   { level: 5, label: 'Evaluate' },
   { level: 6, label: 'Create' },
 ];
+
+const ADAPTIVE_REASONS: Record<string, string> = {
+  spaced_review_due: 'because it is due for review',
+  ready_next_topic: 'because you have mastered its prerequisites',
+  weakest_topic: 'because it is your weakest topic',
+  not_started: 'because you have not started it yet',
+  maintain_lowest: 'to keep your weakest topic fresh',
+};
 
 const BLOOM_MAP: Record<string, number> = {
   Remember: 1, Understand: 2, Apply: 3, Analyze: 4, Evaluate: 5, Create: 6,
@@ -40,6 +48,11 @@ export default function QuizPage() {
   const [error, setError] = useState('');
   const [timer, setTimer] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [quizId, setQuizId] = useState<string | null>(null);
+  const [adaptiveReason, setAdaptiveReason] = useState<string | null>(null);
+  const [adaptiveLoading, setAdaptiveLoading] = useState(false);
+  const savingRef = useRef(false);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
   const { data: courses = [] } = useQuery({
@@ -98,16 +111,25 @@ export default function QuizPage() {
     };
   }, [questions.length, showResults]);
 
+  const startQuiz = (data: GeneratedQuiz) => {
+    setQuestions(data.questions);
+    setQuizId(data.quiz_id);
+    setSelectedTopic(data.topic);
+    if (data.bloom_levels?.length) setSelectedBloomLevels(data.bloom_levels);
+    setAdaptiveReason(data.adaptive ? (data.reason || null) : null);
+    setCurrentIndex(0);
+    setSelectedOption(null);
+    setAnswered(false);
+    setShowResults(false);
+    setSaved(false);
+    setTimer(0);
+  };
+
   const handleGenerate = async () => {
     setLoading(true);
     setError('');
     try {
-      const data = await quizApi.generate({ course_code: courseCode, topic, count, bloom_levels: bloomLevels.length ? bloomLevels : undefined });      setQuestions(data);
-      setCurrentIndex(0);
-      setSelectedOption(null);
-      setAnswered(false);
-      setShowResults(false);
-      setTimer(0);
+      startQuiz(await quizApi.generate({ course_code: courseCode, topic, count, bloom_levels: bloomLevels.length ? bloomLevels : undefined }));
     } catch (e: any) {
       setError(e?.response?.data?.detail || 'Failed to generate quiz');
     } finally {
@@ -115,13 +137,61 @@ export default function QuizPage() {
     }
   };
 
-  const handleSelectOption = (index: number) => {
-    if (answered) return;
+  const handleAdaptive = async () => {
+    setAdaptiveLoading(true);
+    setError('');
+    try {
+      startQuiz(await quizApi.adaptive(courseCode, Math.min(count, 10)));
+    } catch (e: any) {
+      setError(e?.response?.data?.detail || 'Failed to generate a practice quiz');
+    } finally {
+      setAdaptiveLoading(false);
+    }
+  };
+
+  const handleSelectOption = async (index: number) => {
+    if (answered || !quizId) return;
+    const qIndex = currentIndex;
     setSelectedOption(index);
     setAnswered(true);
-    const updated = [...questions];
-    updated[currentIndex] = { ...updated[currentIndex], user_answer_index: index, is_correct: index === updated[currentIndex].correct_index };
-    setQuestions(updated);
+    try {
+      // The answer key never reaches the client before an answer: the server grades and reveals it.
+      const res = await quizApi.answer(quizId, qIndex, index);
+      setQuestions(prev => prev.map((item, i) => i === qIndex ? {
+        ...item, user_answer_index: res.user_answer_index, is_correct: res.is_correct,
+        correct_index: res.correct_index, explanation: res.explanation,
+      } : item));
+      setSelectedOption(res.user_answer_index);
+    } catch {
+      setSelectedOption(null);
+      setAnswered(false);
+      showToast('Could not check your answer. Please try again.', 'error');
+    }
+  };
+
+  const saveResults = async (finished: QuizQuestion[]) => {
+    if (savingRef.current || saved) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const res = await quizApi.save({
+        course_code: courseCode, topic, questions: finished, bloom_levels: bloomLevels,
+        quiz_id: quizId, adaptive: !!adaptiveReason,
+      });
+      // later retakes of these questions are graded against the saved copy
+      if (res.id) setQuizId(res.id);
+      // show the server's grading, not anything computed locally
+      if (res.questions?.length === finished.length) setQuestions(res.questions);
+      setSaved(true);
+      queryClient.invalidateQueries({ queryKey: ['quiz-saved', courseCode] });
+      queryClient.invalidateQueries({ queryKey: ['review-queue', courseCode] });
+      showToast('Results saved. Your progress has been updated.', 'success');
+    } catch {
+      showToast('Failed to save results', 'error');
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
 
   const handleNext = () => {
@@ -132,24 +202,15 @@ export default function QuizPage() {
     } else {
       setShowResults(true);
       if (timerRef.current) clearInterval(timerRef.current);
+      saveResults(questions);
     }
   };
 
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      const correctCount = questions.filter((q) => q.is_correct).length;
-      await quizApi.save({ course_code: courseCode, topic, questions, score: correctCount, total: questions.length, bloom_levels: bloomLevels });
-      queryClient.invalidateQueries({ queryKey: ['quiz-saved', courseCode] });
-      showToast('Results saved!', 'success');
-    } catch {
-      showToast('Failed to save results', 'error');
-    } finally {
-      setSaving(false);
-    }
-  };
+  const handleSave = () => saveResults(questions);
 
   const handlePracticeAgain = () => {
+    setQuestions(questions.map(q => ({ ...q, user_answer_index: -1, is_correct: false })));
+    setSaved(false);
     setCurrentIndex(0);
     setSelectedOption(null);
     setAnswered(false);
@@ -169,6 +230,9 @@ export default function QuizPage() {
   const handleRetake = (sq: SavedQuiz) => {
     if (!sq.questions?.length) return;
     const reset = sq.questions.map(q => ({ ...q, user_answer_index: -1, is_correct: false }));
+    setQuizId(sq.id);
+    setAdaptiveReason(null);
+    setSaved(false);
     setSelectedTopic(sq.topic);
     if (sq.bloom_levels?.length) setSelectedBloomLevels(sq.bloom_levels);
     setQuestions(reset);
@@ -301,6 +365,27 @@ export default function QuizPage() {
                 >
                   {loading ? 'Generating...' : 'Generate Session'}
                 </button>
+                <button
+                  onClick={handleAdaptive}
+                  disabled={adaptiveLoading || !courseCode}
+                  title="Picks the topic and difficulty you need most: due reviews first, then the next topic you're ready for"
+                  style={{
+                    width: '100%',
+                    marginTop: 'var(--space-3)',
+                    padding: 'var(--space-3)',
+                    background: 'transparent',
+                    color: 'var(--color-primary)',
+                    borderRadius: 'var(--radius-md)',
+                    fontWeight: 600,
+                    border: '1px solid var(--color-primary)',
+                    cursor: adaptiveLoading ? 'not-allowed' : 'pointer',
+                    opacity: adaptiveLoading ? 0.7 : 1,
+                    fontFamily: 'inherit',
+                    fontSize: 14,
+                  }}
+                >
+                  {adaptiveLoading ? 'Choosing your next practice...' : 'Practice what I need next'}
+                </button>
                 {error && <p style={{ color: 'var(--color-error)', fontSize: 13, marginTop: 'var(--space-2)' }}>{error}</p>}
               </div>
             </section>
@@ -359,6 +444,11 @@ export default function QuizPage() {
 
         {questions.length > 0 && !showResults && (
           <section className={styles.quizInterface}>
+            {adaptiveReason && (
+              <p style={{ fontSize: 13, color: 'var(--color-on-surface-variant)', marginBottom: 'var(--space-4)' }}>
+                Picked for you: <strong>{topic}</strong>, {ADAPTIVE_REASONS[adaptiveReason] || 'based on your progress'}.
+              </p>
+            )}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--space-6)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-4)' }}>
                 <div>
@@ -407,7 +497,7 @@ export default function QuizPage() {
                   })}
                 </div>
 
-                {answered && (
+                {answered && q.correct_index != null && (
                   <div className={styles.feedbackArea}>
                     <div style={{ display: 'flex', gap: 'var(--space-3)', alignItems: 'flex-start' }}>
                       <div style={{ padding: 'var(--space-2)', borderRadius: 'var(--radius-md)', background: 'rgba(78, 222, 163, 0.2)', color: 'var(--color-secondary)' }}>
@@ -521,7 +611,7 @@ export default function QuizPage() {
               </button>
               <button
                 onClick={handleSave}
-                disabled={saving}
+                disabled={saving || saved}
                 style={{
                   padding: 'var(--space-3) var(--space-8)',
                   borderRadius: 'var(--radius-md)',
@@ -535,7 +625,7 @@ export default function QuizPage() {
                   fontSize: 14,
                 }}
               >
-                {saving ? 'Saving...' : 'Save Results'}
+                {saving ? 'Saving...' : saved ? 'Saved' : 'Save Results'}
               </button>
             </div>
           </section>
