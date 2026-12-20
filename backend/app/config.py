@@ -20,6 +20,9 @@ class Settings:
     # Permanent home of ingested PDFs (one sub-folder per course), served at /pdfs/{course}/{file}.
     PDFS_DIR: str = os.getenv("PDFS_DIR", str(Path(STORAGE_DIR) / "pdfs"))
     UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", str(_BACKEND_DIR / "uploads"))
+    # Staged ingest rows older than this, with no in-flight task for the course, are reaped.
+    STAGING_REAP_AGE_S: float = float(os.getenv("STAGING_REAP_AGE_S", str(6 * 3600)))
+    STAGING_OWNER_WINDOW_S: float = float(os.getenv("STAGING_OWNER_WINDOW_S", str(24 * 3600)))
     REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
     RATE_LIMIT_STORAGE_URI: str = os.getenv("RATE_LIMIT_STORAGE_URI", "")
 
