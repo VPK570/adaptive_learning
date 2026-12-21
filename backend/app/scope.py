@@ -93,8 +93,10 @@ def refusal_text(course_name: str, topic_names: list[str] | None = None) -> str:
     )
 
 
-def unsupported_label(course_name: str) -> str:
+def unsupported_reason(course_name: str) -> str:
+    """Why an on-subject answer is not from the notes. Sent as the metadata `verification_reason`
+    (with `verified: False`), never put into the answer text: the UI banner is the one notice."""
     return (
-        f"> **Not in your course materials.** This answer uses general knowledge of {course_name}, "
-        "not your course notes, so check it against your textbook or ask your faculty.\n\n"
+        f"It uses general knowledge of {course_name}, not your course notes, so check it against "
+        "your textbook or ask your faculty."
     )

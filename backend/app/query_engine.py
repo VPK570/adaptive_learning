@@ -21,7 +21,7 @@ from app.llm_calls import annotate_llm_call, retrieval_summary
 from app.planner import QueryPlan, plan_query
 from app.provider_router import router as client
 from app.rag import RAGPipeline
-from app.scope import OFF_SUBJECT, UNSUPPORTED, ScopeDecision, need_gatekeeper, refusal_text, unsupported_label
+from app.scope import OFF_SUBJECT, UNSUPPORTED, ScopeDecision, need_gatekeeper, refusal_text, unsupported_reason
 from app.scope import decide as decide_scope
 from app.subject_gate import SubjectVerdict, assess_answer, assess_question, get_profile, previous_user_text
 from app.tutor_policy import PolicyDecision, decide, strategy_prompt
@@ -437,7 +437,6 @@ class QueryEngine:
             if not chunks:
                 unsupported = True   # in scope, but nothing in the materials: label it
         logger.info("RETRIEVE: queries=%d chunks=%d", len(plan.search_queries), len(chunks))
-        label = unsupported_label(course_name) if unsupported else ""
 
         messages = build_tutor_prompt(
             query=query, course_code=course_code, course_name=course_name, chunks=chunks,
@@ -447,12 +446,11 @@ class QueryEngine:
 
         # 4. Generation. Held back until the output guardrails have run when the policy asks
         #    for it (problem solving), when scope was not settled confidently by L2, or when the
-        #    question carried an injection signal. The label goes out first, from code.
+        #    question carried an injection signal. An unsupported answer is flagged in the
+        #    metadata (verified=False + reason), not by text in the answer.
         buffer = decision.buffer_output or scope.layer != "L2_subject_gate" or injection_signal
         full_response = ""
         failed = False
-        if label and not buffer:
-            yield {"type": "content", "content": label}
         tutor_log: dict[str, Any] = {}
         try:
             async for chunk in client.stream(messages, temperature=0.3, images=images,
@@ -505,11 +503,12 @@ class QueryEngine:
         final_text, n_fake = strip_invalid_citations(final_text, chunks)
         if n_fake:
             guard_d = {**(guard_d or {}), "fabricated_citations_removed": n_fake}
-        final_text = label + final_text
+        if unsupported:
+            verified, reason = False, unsupported_reason(course_name)
 
         if buffer:
             yield {"type": "content", "content": final_text}
-        elif final_text != label + full_response:
+        elif final_text != full_response:
             yield {"type": "replace", "content": final_text}
 
         cited = extract_cited_sources(final_text, chunks)

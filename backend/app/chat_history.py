@@ -32,17 +32,59 @@ async def get_course_history(
             "helpful": r.get("helpful"),
             "topic": r.get("topic"),
             "timestamp": str(r.get("timestamp")) if r.get("timestamp") else None,
+            # What the answer showed live (#165); None/absent on questions and older messages.
+            "sources": r.get("sources") or [],
+            "verified": r.get("verified"),
+            "verification_reason": r.get("verification_reason"),
+            "redacted": bool(r.get("redacted")),
+            "stopped": bool(r.get("stopped")),
         }
         for r in rows
     ]
 
 
-async def add_message(course_code: str, session_id: str, role: str, content: str, user_id: str = "", topic: str = "general") -> str | None:
+def _stored_source(s: dict) -> dict:
+    """One cited source in the shape the chat_message schema declares."""
+    out = {
+        "source_title": str(s.get("source_title") or ""),
+        "page": str(s["page"]) if s.get("page") is not None else "",
+        "content_type": str(s.get("content_type") or "text"),
+        "has_image": bool(s.get("has_image")),
+    }
+    if s.get("file_url"):
+        out["file_url"] = str(s["file_url"])
+    return out
+
+
+_ANSWER_META_KEYS = ("sources", "verified", "verification_reason", "redacted", "stopped")
+
+
+def answer_meta(metadata: dict | None, *, stopped: bool = False) -> dict:
+    """The parts of a streamed answer's metadata that are stored with the assistant message, so a
+    reloaded chat shows the same citations, banners and Stopped label as the live one (#165)."""
+    m = metadata or {}
+    out: dict = {}
+    sources = m.get("cited_sources")
+    if isinstance(sources, list):
+        out["sources"] = [_stored_source(s) for s in sources if isinstance(s, dict)]
+    if isinstance(m.get("verified"), bool):
+        out["verified"] = m["verified"]
+    if m.get("verification_reason"):
+        out["verification_reason"] = str(m["verification_reason"])[:500]
+    if (m.get("guard") or {}).get("redacted"):
+        out["redacted"] = True
+    if stopped:
+        out["stopped"] = True
+    return out
+
+
+async def add_message(course_code: str, session_id: str, role: str, content: str, user_id: str = "",
+                      topic: str = "general", meta: dict | None = None) -> str | None:
     db = await get_db()
-    result = await db.query(
-        "CREATE chat_message CONTENT { course_code: $code, session_id: $sid, message_role: $role, content: $content, user_id: $uid, topic: $topic } RETURN AFTER",
-        {"code": course_code, "sid": session_id, "role": role, "content": content, "uid": user_id, "topic": topic},
-    )
+    record = {"course_code": course_code, "session_id": session_id, "message_role": role, "content": content,
+              "user_id": user_id, "topic": topic}
+    record.update({k: v for k, v in (meta or {}).items() if k in _ANSWER_META_KEYS and v is not None})
+    result = await db.query("CREATE chat_message CONTENT $rec RETURN AFTER", {"rec": record})
     if isinstance(result, list) and result:
         return str(result[0].get("id"))
     return None
