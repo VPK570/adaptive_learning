@@ -340,11 +340,12 @@ def cleanup_revoked_upload(request=None, **kwargs):
 @celery_app.task(bind=True, max_retries=INGEST_MAX_RETRIES)
 def ingest_pdf_task(
     self, course_code: str, document_title: str, filepath: str, topic: str = "",
-    metadata: dict | None = None, owned_permanent: str = "",
+    metadata: dict | None = None, owned_permanent: str = "", owner_email: str = "",
 ) -> dict:
     import shutil
     from pathlib import Path
 
+    from app.llm_calls import llm_context
     from app.rag import RAGPipeline, calculate_file_hash
 
     pdfs_dir = Path(settings.PDFS_DIR) / course_code
@@ -368,16 +369,18 @@ def ingest_pdf_task(
     try:
         _progress("extracting", 0, 1, message="Extracting pages…", percent=0)
         rag = RAGPipeline()
-        result = _worker_loop.run_until_complete(rag.ingest_pdf(
-            course_code=course_code,
-            document_title=document_title,
-            filepath=str(permanent_path),
-            topic=topic,
-            metadata=metadata,
-            file_size=file_size,
-            file_url=file_url,
-            progress_cb=_progress,
-        ))
+        # LLM calls (topic classification) are logged against the course and the uploader.
+        with llm_context(owner_email, course_code):
+            result = _worker_loop.run_until_complete(rag.ingest_pdf(
+                course_code=course_code,
+                document_title=document_title,
+                filepath=str(permanent_path),
+                topic=topic,
+                metadata=metadata,
+                file_size=file_size,
+                file_url=file_url,
+                progress_cb=_progress,
+            ))
         result["doc_id"] = doc_id
     except Exception as exc:
         try:
@@ -406,19 +409,23 @@ def ingest_pdf_task(
 @celery_app.task(bind=True, max_retries=INGEST_MAX_RETRIES)
 def ingest_curriculum_task(
     self, course_code: str, document_title: str, filepath: str, topic: str = "", replace: bool = False,
+    owner_email: str = "",
 ) -> dict:
     from app.curriculum import CurriculumManager
+    from app.llm_calls import llm_context
     cm = CurriculumManager()
     keep_files = False
     try:
-        result = _worker_loop.run_until_complete(cm.ingest_curriculum(
-            course_code=course_code,
-            document_title=document_title,
-            filepath=filepath,
-            topic=topic,
-            progress_cb=_progress_reporter(self),
-            replace=replace,
-        ))
+        # LLM calls (syllabus extraction) are logged against the course and the uploader.
+        with llm_context(owner_email, course_code):
+            result = _worker_loop.run_until_complete(cm.ingest_curriculum(
+                course_code=course_code,
+                document_title=document_title,
+                filepath=filepath,
+                topic=topic,
+                progress_cb=_progress_reporter(self),
+                replace=replace,
+            ))
     except Exception as exc:
         try:
             outcome = _schedule_retry(self, exc)

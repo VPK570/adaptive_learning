@@ -118,11 +118,14 @@ async def test_daily_cap_clamps_and_bonuses_are_exempt(surreal_db):
     assert b["xp_awarded"] == 10 and b["capped"] is True
     assert c["xp_awarded"] == 0 and c["capped"] is True
     assert bonus["xp_awarded"] == 25 and bonus["xp_total"] == DAILY_CAP + 25
-    # A capped-out source isn't burned: it can still earn on a later day.
-    assert "c" not in {e["source_id"] for e in await reward_events(surreal_db)}
+    # A capped-out source is recorded at 0 XP, like a partly capped one, so it never pays later.
+    by_source = {e["source_id"]: e["points"] for e in await reward_events(surreal_db)}
+    assert by_source["b"] == 10 and by_source["c"] == 0
     with on(date(2026, 12, 20)):
         again = await award(STUDENT_USER, COURSE, "quiz_correct", 30, "quiz_question", "c")
-    assert again["xp_awarded"] == 30
+        fresh = await award(STUDENT_USER, COURSE, "quiz_correct", 30, "quiz_question", "d")
+    assert again["xp_awarded"] == 0 and again["duplicate"] is True
+    assert fresh["xp_awarded"] == 30
 
 
 @pytest.mark.asyncio
@@ -479,3 +482,46 @@ def test_anonymous_name_is_stable_and_not_from_email():
     assert display_name(other) == anonymous_name(other["user_id"]) != display_name(row)
     assert display_name({**row, "name": "  Jane   Doe "}) == "Jane Doe"
     assert display_name({**row, "name": "JANE.DOE@UNI.EDU"}).startswith("Student ")
+
+
+@pytest.mark.asyncio
+async def test_capped_zero_point_events_do_not_count_as_earning(surreal_db):
+    """Cards reviewed after the daily cap are recorded at 0 XP: they don't fill the flashcard
+    badge, don't show as recent XP and don't move the weekly leaderboard."""
+    from app.rewards import DAILY_CAP, award
+
+    await enroll()
+    await award(STUDENT_USER, COURSE, "quiz_correct", DAILY_CAP, "quiz_question", "fills-the-cap")
+    n = 50
+    set_id = await flashcard_set(surreal_db, cards=[{"question": f"Card {i}", "answer": "x"} for i in range(n)])
+    async with api_client() as ac:
+        rec = await ac.post(f"/flashcards/saved/{set_id}/record",
+                            json={"known_count": n, "total": n, "results": [True] * n})
+        me = await ac.get("/rewards/me", params={"course_code": COURSE})
+        week = await ac.get("/rewards/leaderboard", params={"course_code": COURSE, "period": "week"})
+    assert rec.status_code == 200, rec.text
+    assert rec.json()["rewards"]["xp_awarded"] == 0 and rec.json()["rewards"]["capped"] is True
+    cards = [e for e in await reward_events(surreal_db) if e["kind"] == "flashcard_review"]
+    assert len(cards) == n and all(e["points"] == 0 for e in cards)
+    assert not await surreal_db.query("SELECT * FROM user_badge WHERE badge_code = 'flashcards_50'")
+    assert all(e["points"] > 0 for e in me.json()["recent_events"])
+    assert week.json()["me"]["xp"] == DAILY_CAP
+
+
+@pytest.mark.asyncio
+async def test_award_gives_up_under_contention_without_breaking_the_request(surreal_db, caplog):
+    import logging
+
+    from app import rewards
+
+    await enroll()
+    qid = await new_draft(questions(3, bloom=2))
+    with patch.object(rewards, "_commit", new=AsyncMock(return_value=("conflict", None))), \
+         patch.object(rewards, "_backoff", new=AsyncMock()), caplog.at_level(logging.WARNING, "app.rewards"):
+        direct = await rewards.award(STUDENT_USER, COURSE, "quiz_correct", 10, "quiz_question", "busy")
+        async with api_client() as ac:
+            saved = await ac.post("/quiz/save", json=save_body(qid, [0, 1, 2]))
+    assert direct is None
+    assert saved.status_code == 200 and saved.json()["score"] == 3 and saved.json()["rewards"] is None
+    msg = next(r.getMessage() for r in caplog.records if "gave up" in r.getMessage())
+    assert f"course={COURSE}" in msg and "source=quiz_question:busy" in msg and "attempts" in msg

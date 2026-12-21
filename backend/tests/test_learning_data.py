@@ -323,3 +323,170 @@ async def test_course_cascade_event_covers_reward_tables(surreal_db):
     await surreal_db.query("DELETE course WHERE course_code = 'EVT101'")
     for table in ("llm_call", "reward_event", "student_reward"):
         assert not await surreal_db.query(f"SELECT * FROM {table} WHERE course_code = 'EVT101'"), table
+
+
+# ── llm_call context outside the tutor/quiz/flashcard routers ──
+
+FACULTY = "faculty@test.com"
+
+
+async def _llm_rows(db, purpose):
+    return await db.query("SELECT * FROM llm_call WHERE purpose = $p", {"p": purpose}) or []
+
+
+@pytest.mark.asyncio
+async def test_paper_generation_llm_calls_carry_course_and_are_cascaded(surreal_db):
+    from app.courses import delete_course
+    from app.llm_calls import current_llm_context
+    from app.provider_router import router
+    from server import app
+
+    await enroll(course="PAP101")
+    app.state.rag = AsyncMock()
+    app.state.rag.retrieve = AsyncMock(return_value=[{"text": "Ohm's law", "source_title": "Notes", "page": 1}])
+    reply = {"choices": [{"message": {"content": "{}"}}]}  # not a valid paper: both attempts are logged
+    body = {"course_code": "PAP101", "sections": [
+        {"name": "A", "question_type": "short_answer", "count": 1, "marks_per_question": 5}]}
+    with patch.object(router, "_api_post", new=AsyncMock(return_value=reply)), \
+         patch("app.provider_router.asyncio.sleep", new=AsyncMock()):
+        async with api_client(email=FACULTY, role="faculty") as ac:
+            resp = await ac.post("/generate-paper", json=body)
+    assert resp.status_code == 502, resp.text
+    rows = await _llm_rows(surreal_db, "paper")
+    assert rows and all(r["course_code"] == "PAP101" and r["user_id"] == FACULTY for r in rows)
+    assert current_llm_context() == {}  # bound inside the request only
+
+    await delete_course("PAP101")
+    assert await _llm_rows(surreal_db, "paper") == []
+
+
+class TestIngestionLlmContext:
+    """Celery ingestion tasks bind course + uploader around their run, and unbind after."""
+
+    @pytest.fixture
+    def worker(self, monkeypatch, tmp_path):
+        import asyncio
+
+        from app import tasks
+        from app.db import SurrealDBManager
+
+        loop = asyncio.new_event_loop()
+        monkeypatch.setattr(tasks, "_worker_loop", loop)
+        monkeypatch.setattr(tasks.settings, "STORAGE_DIR", str(tmp_path))
+        monkeypatch.setattr(tasks.settings, "PDFS_DIR", str(tmp_path / "pdfs"))
+        monkeypatch.setattr(tasks, "_persist_outcome", lambda *a, **k: None)
+        for task in (tasks.ingest_pdf_task, tasks.ingest_curriculum_task):
+            monkeypatch.setattr(type(task._get_current_object()), "update_state", lambda self, **kw: None)
+        SurrealDBManager._instance = None  # the DB connection belongs to the worker's loop
+
+        def run(coro):
+            return loop.run_until_complete(coro)
+
+        yield tasks, run, tmp_path
+        run(SurrealDBManager.reset())
+        loop.close()
+
+    def test_ingestion_llm_calls_carry_course_and_are_cascaded(self, worker):
+        from app.courses import delete_course
+        from app.db import get_db
+        from app.llm_calls import current_llm_context
+        from app.provider_router import router
+        from app.topics import extract_extra_topics_llm
+
+        tasks, run, tmp = worker
+        run(enroll(course="ING101"))
+        db = run(get_db())
+        run(db.query("DELETE llm_call"))
+
+        async def fake_ingest_pdf(**kw):  # the real topic-suggestion LLM helper, as ingest_pdf calls it
+            await extract_extra_topics_llm([{"page_start": 1, "page_end": 1, "text": "x"}], kw["course_code"])
+            return {"status": "ok"}
+
+        async def fake_ingest_curriculum(**kw):
+            await router.chat([{"role": "user", "content": "syllabus"}], purpose="curriculum")
+            return {"status": "ok"}
+
+        reply = {"choices": [{"message": {"content": '{"extra_topics": []}'}}]}
+        pdf = tmp / "ingest_a.pdf"
+        pdf.write_bytes(b"%PDF-1.4 llm-ctx")
+        syllabus = tmp / "curriculum_a.pdf"
+        syllabus.write_bytes(b"%PDF-1.4 syllabus")
+        with patch.object(router, "_api_post", new=AsyncMock(return_value=reply)), \
+             patch("app.rag.RAGPipeline") as rag_cls, patch("app.curriculum.CurriculumManager") as cm_cls:
+            rag_cls.return_value.ingest_pdf = fake_ingest_pdf
+            cm_cls.return_value.ingest_curriculum = fake_ingest_curriculum
+            pdf_out = tasks.ingest_pdf_task.apply(kwargs={
+                "course_code": "ING101", "document_title": "Doc", "filepath": str(pdf), "owner_email": FACULTY})
+            cur_out = tasks.ingest_curriculum_task.apply(kwargs={
+                "course_code": "ING101", "document_title": "Syl", "filepath": str(syllabus)})  # no owner: course only
+        assert pdf_out.successful(), pdf_out.traceback
+        assert cur_out.successful(), cur_out.traceback
+        assert current_llm_context() == {}  # nothing leaks into the next task on this worker thread
+
+        rows = run(db.query("SELECT purpose, course_code, user_id FROM llm_call"))
+        by_purpose = {r["purpose"]: r for r in rows}
+        assert by_purpose["topics"]["course_code"] == "ING101" and by_purpose["topics"]["user_id"] == FACULTY
+        assert by_purpose["curriculum"]["course_code"] == "ING101" and by_purpose["curriculum"].get("user_id") is None
+
+        run(delete_course("ING101"))
+        assert run(db.query("SELECT * FROM llm_call WHERE course_code = 'ING101'")) == []
+
+
+def test_llm_context_block_resets_on_error():
+    from app.llm_calls import current_llm_context, llm_context
+
+    with pytest.raises(RuntimeError):
+        with llm_context("a@b.c", "CS101"):
+            assert current_llm_context() == {"user_id": "a@b.c", "course_code": "CS101"}
+            raise RuntimeError("task failed")
+    assert current_llm_context() == {}
+
+
+# ── Flashcard review race ──
+
+
+@pytest.mark.asyncio
+async def test_concurrent_review_and_record_update_mastery_once(surreal_db):
+    """/review and /record for the same session and card, at the same time: one event, one
+    mastery update, one XP."""
+    import asyncio
+
+    await enroll()
+    set_id = await flashcard_set(surreal_db, cards=[{"question": "Q1", "answer": "A1"}])
+    async with api_client() as ac:
+        for rnd in range(rounds := 5):  # a few rounds, fresh session each, to give the race a chance
+            sid = f"race-{rnd}"
+            reqs = [ac.post(f"/flashcards/saved/{set_id}/review",
+                            json={"card_index": 0, "rating": "good", "session_id": sid}) for _ in range(4)]
+            reqs.append(ac.post(f"/flashcards/saved/{set_id}/record",
+                                json={"known_count": 1, "total": 1, "results": [True], "session_id": sid}))
+            resps = await asyncio.gather(*reqs)
+            assert all(r.status_code == 200 for r in resps), [r.text for r in resps]
+            recorded = [r.json()["recorded"] for r in resps[:4]]
+            assert sum(recorded) <= 1
+
+    evs = await events(surreal_db, "flashcard_reviewed")
+    assert len(evs) == rounds  # one per session
+    ks = await surreal_db.query("SELECT * FROM knowledge_state WHERE student_id = $s", {"s": STUDENT})
+    assert sum(r["total_attempts"] for r in ks) == rounds
+    xp = await surreal_db.query("SELECT * FROM reward_event WHERE kind = 'flashcard_review'")
+    assert sum(e["points"] for e in xp) == 1  # card 0, once today
+
+
+@pytest.mark.asyncio
+async def test_log_event_once_retries_write_conflicts():
+    """Two CREATEs of the same id at once can fail with a write conflict instead of 'already
+    exists': retry until it is one or the other."""
+    from surrealdb.errors import AlreadyExistsError
+
+    from app.events import log_event_once
+
+    conflict = RuntimeError("Transaction conflict: Write conflict, retry the transaction")
+    exists = AlreadyExistsError("AlreadyExists", "Database record already exists")
+    for effects, expected in (([conflict, None], True), ([conflict, exists], False)):
+        db = AsyncMock()
+        db.query = AsyncMock(side_effect=effects)
+        with patch("app.events.get_db", new=AsyncMock(return_value=db)), \
+             patch("app.events.asyncio.sleep", new=AsyncMock()):
+            assert await log_event_once(STUDENT, COURSE, "flashcard_reviewed", "s|i") is expected
+        assert db.query.await_count == 2

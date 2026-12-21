@@ -9,7 +9,10 @@ server only, from server-graded data, and every award goes through `award()`:
   farming: a quiz question pays once ever (keyed by its text), a flashcard once per card per UTC
   day, a tutor question once per question text per UTC day.
 - Capped: at most DAILY_CAP XP per user per course per UTC day, with smaller sub-caps for chat
-  and flashcards. Streak bonuses are on top of the cap.
+  and flashcards. Streak bonuses are on top of the cap. An award cut to 0 by a cap still writes its
+  reward_event (points 0), so the source is used up: a capped quiz question doesn't pay on a later
+  day. Anything that counts XP-earning events filters on points > 0. Activity-only awards
+  (points=0 asked for) write no reward_event, so they can repeat.
 
 Concurrency: the per-course rollup row (`student_reward`) carries a `rev` counter. An award reads
 the row, computes the new totals, then commits the reward_event and the rollup update in one
@@ -202,7 +205,8 @@ async def _commit(user_id: str, course_code: str, kind: str, source_type: str, s
     """Apply one award. Returns ("ok", row_after), ("duplicate", None) or ("conflict", None)."""
     db = await get_db()
     statements = ["BEGIN TRANSACTION;"]
-    if plan["grant"] > 0:
+    if plan["grant"] > 0 or plan["capped"]:
+        # A capped award (0 granted) is recorded too, so its source can't pay later.
         statements.append("CREATE reward_event CONTENT $ev;")
     statements += [
         "LET $after = (UPDATE type::record('student_reward', $key) SET "
@@ -283,7 +287,13 @@ async def award(
                 return _summary(row, 0, [], duplicate=True)
             break
         else:
-            logger.warning("reward award gave up after retries (user=%s, kind=%s)", user_id, kind)
+            # Bounded: the caller's request goes on without a reward summary (no XP, no streak
+            # update for this action); the student can earn it again on the next action.
+            logger.warning(
+                "reward award gave up after %d conflicting attempts, nothing recorded "
+                "(user=%s, course=%s, kind=%s, points=%s, source=%s:%s)",
+                _MAX_RETRIES, user_id, course_code, kind, points, source_type or kind, source_id or "",
+            )
             return None
 
         gained = plan["grant"]
@@ -362,7 +372,7 @@ async def _badge_met(code: str, user_id: str, course_code: str, row: dict, ctx: 
         # Card-days that earned XP, so re-reviewing one card can't fill the badge.
         n = await _count(
             "SELECT count() AS n FROM reward_event WHERE user_id = $uid AND course_code = $cc "
-            "AND kind = 'flashcard_review' GROUP ALL", p,
+            "AND kind = 'flashcard_review' AND points > 0 GROUP ALL", p,
         )
         return n >= 50
     if code == "topic_mastered":
@@ -509,7 +519,7 @@ async def recent_events(user_id: str, course_code: str, limit: int = 10) -> list
     db = await get_db()
     rows = await db.query(
         "SELECT kind, points, source_type, created_at FROM reward_event "
-        "WHERE user_id = $uid AND course_code = $cc ORDER BY created_at DESC LIMIT $n",
+        "WHERE user_id = $uid AND course_code = $cc AND points > 0 ORDER BY created_at DESC LIMIT $n",
         {"uid": user_id, "cc": course_code, "n": limit},
     ) or []
     return [

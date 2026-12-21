@@ -38,6 +38,8 @@ export default function FlashcardsPage() {
   // One id per study run: the server ignores a card logged twice in the same run.
   const sessionIdRef = useRef('');
   const sessionRewardsRef = useRef<RewardSummary | null>(null);
+  // Per-card /review calls still in flight; /record waits for them so the two never race.
+  const pendingReviewsRef = useRef<Set<Promise<void>>>(new Set());
   const cardShownAt = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const phaseRef = useRef(phase);
@@ -80,6 +82,7 @@ export default function FlashcardsPage() {
       cardShownAt.current = Date.now();
       sessionIdRef.current = newSessionId();
       sessionRewardsRef.current = null;
+      pendingReviewsRef.current = new Set();
       timerRef.current = setInterval(() => {
         setElapsed(Math.floor((Date.now() - startTime.current) / 1000));
       }, 1000);
@@ -96,7 +99,8 @@ export default function FlashcardsPage() {
     setCardResults(prev => [...prev, known]);
     if (activeSetId) {
       // Logged per card as it happens; /record at the end fills in any card whose call failed.
-      flashcardsApi.review(activeSetId, {
+      const pending = pendingReviewsRef.current;
+      const review: Promise<void> = flashcardsApi.review(activeSetId, {
         card_index: currentIdx,
         rating: known ? 'good' : 'again',
         session_id: sessionIdRef.current,
@@ -106,7 +110,9 @@ export default function FlashcardsPage() {
         if (!res.rewards) return;
         sessionRewardsRef.current = mergeRewards(sessionRewardsRef.current, { ...res.rewards, new_badges: [] });
         announceBadges(showToast, res.rewards.new_badges);
-      }).catch(() => { /* /record re-sends this card */ });
+      }).catch(() => { /* /record re-sends this card */ })
+        .finally(() => { pending.delete(review); });
+      pending.add(review);
     }
     cardShownAt.current = Date.now();
     if (currentIdx < cards.length - 1) {
@@ -215,6 +221,9 @@ export default function FlashcardsPage() {
     if (!activeSetId || !cards.length) return;
     setRecording(true);
     try {
+      // Let the last card's /review land first: its rewards are merged below, and the server
+      // then sees that card as already logged instead of racing two writes for it.
+      await Promise.allSettled(Array.from(pendingReviewsRef.current));
       // Same session id as the per-card reviews, so cards already logged are not counted twice.
       const res = await flashcardsApi.record(activeSetId, {
         known_count: knownCount, total: cards.length, results: cardResults, session_id: sessionIdRef.current,

@@ -2,14 +2,20 @@
 
 ProviderRouter writes the row for every chat / stream / chat_with_schema call: prompt, response,
 provider, model, latency, token usage (and cost when the provider reports it), error. Callers
-label the call with `purpose`; routers bind the user and course the call is made for with
-`bind_llm_context`, so the many helpers in between need no extra arguments. The tutor answer is
-annotated afterwards with its retrieval, citations and verification (`annotate_llm_call`).
+label the call with `purpose`. Every entrypoint that leads to an LLM call binds the user and course
+it is made for, so the many helpers in between need no extra arguments: the tutor websocket, quiz,
+flashcards and paper routers call `bind_llm_context`, and the Celery ingestion tasks (topic
+classification, syllabus extraction) wrap their run in `llm_context` with the course and the
+uploader. A row with no course is not covered by course analytics or the course-delete cascade.
+The tutor answer is annotated afterwards with its retrieval, citations and verification
+(`annotate_llm_call`).
 
 Writers never raise: a telemetry failure must not break the request that produced it.
 """
+import contextlib
 import contextvars
 import logging
+from collections.abc import Iterator
 from typing import Any
 
 from app.db import get_db
@@ -29,8 +35,20 @@ FIELDS = (
 _ANNOTATABLE = ("retrieval", "citations", "out_of_scope", "refused", "verified", "verification")
 
 
-def bind_llm_context(user_id: str | None = None, course_code: str | None = None) -> None:
-    _llm_ctx.set({"user_id": user_id or None, "course_code": course_code or None})
+def bind_llm_context(user_id: str | None = None, course_code: str | None = None) -> contextvars.Token:
+    """Bind for the rest of the current request (each request runs in its own context copy)."""
+    return _llm_ctx.set({"user_id": user_id or None, "course_code": course_code or None})
+
+
+@contextlib.contextmanager
+def llm_context(user_id: str | None = None, course_code: str | None = None) -> Iterator[None]:
+    """Bind for the duration of the block only. For code that shares one context across units of
+    work, such as a Celery worker running task after task on one thread."""
+    token = bind_llm_context(user_id, course_code)
+    try:
+        yield
+    finally:
+        _llm_ctx.reset(token)
 
 
 def current_llm_context() -> dict:

@@ -7,7 +7,7 @@ from app.auth import get_current_user_from_request
 from app.config import settings
 from app.courses import build_course_context, ensure_course_access
 from app.db import get_db
-from app.events import log_event
+from app.events import log_event, log_event_once
 from app.knowledge_state import BLOOM_LABELS, KnowledgeStateManager
 from app.llm_calls import bind_llm_context
 from app.llm_json import safe_json_parse
@@ -155,21 +155,17 @@ async def _review_card(flashcard_set: dict, card_index: int, known: bool, user: 
     card = cards[card_index] if isinstance(cards[card_index], dict) else {}
     iid = item_key(str(card.get("question", "")))
     course_code = flashcard_set.get("course_code", "")
-    db = await get_db()
-    dup = await db.query(
-        "SELECT id FROM learning_event WHERE student_id = $uid AND event_type = 'flashcard_reviewed' "
-        "AND payload.item_id = $iid AND payload.session_id = $sid LIMIT 1",
-        {"uid": user_email, "iid": iid, "sid": session_id},
-    ) or []
-    if dup:
-        return {"card_index": card_index, "recorded": False, "rewards": None}
     topic = flashcard_set.get("topic") or "general"
     bloom = _card_bloom(card)
-    await log_event(user_email, course_code, "flashcard_reviewed", {
+    # The event is keyed by (session, card) in its record id, so a /review and a /record racing on
+    # the same card can't both get past this point: the loser touches neither mastery nor XP.
+    first = await log_event_once(user_email, course_code, "flashcard_reviewed", f"{session_id}|{iid}", {
         "set_id": str(flashcard_set.get("id")), "card_index": card_index, "item_id": iid,
         "session_id": session_id, "topic": topic, "bloom": bloom, "rating": "good" if known else "again",
         "known": known, "client_latency_ms": latency_ms, "client_ts": client_ts,
     })
+    if not first:
+        return {"card_index": card_index, "recorded": False, "rewards": None}
     await KnowledgeStateManager().update_state(user_email, course_code, topic, bloom, known, source="flashcard")
     reward = await award(user, course_code, "flashcard_review", FLASHCARD_XP, "flashcard_card",
                          f"{iid}:{rewards.today_utc().isoformat()}")
