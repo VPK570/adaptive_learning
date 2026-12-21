@@ -30,7 +30,8 @@ from app.db import SurrealDBManager
 _CLEANUP_TABLES = ("enrollment", "course", "text_chunk", "image_chunk", "chat_message", "flashcard_set",
                    "quiz", "query_log", "knowledge_state", "topic_prerequisite",
                    "question_log", "document", "curriculum_chunk", "course_topic", "user", "chat_image",
-                   "course_module", "course_outcome", "curriculum_draft", "curriculum_extract_cache")
+                   "course_module", "course_outcome", "curriculum_draft", "curriculum_extract_cache",
+                   "learning_event", "llm_call", "reward_event", "student_reward", "user_badge", "quiz_draft")
 
 
 @pytest.fixture(autouse=True)

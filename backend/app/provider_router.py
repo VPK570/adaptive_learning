@@ -80,6 +80,10 @@ class KeyRing:
         self._cooldowns.pop(key, None)
 
 
+# Strong refs to llm_call writes scheduled from a cancelled stream (asyncio keeps only weak refs).
+_pending_logs: set[asyncio.Task] = set()
+
+
 class ProviderRouter:
     def __init__(self):
         self._llm_provider = settings.LLM_PROVIDER
@@ -283,6 +287,36 @@ class ProviderRouter:
             )
         return self._or_base, self._or_headers, self._or_keys, self._embedding_model, False
 
+    def _provider_label(self, keyring) -> str:
+        if keyring is self._self_hosted_keys:
+            return "self_hosted"
+        if keyring is self._or_keys:
+            return "openrouter"
+        return "gemini"
+
+    async def _log_call(self, *, purpose: str | None, log: dict | None, messages, provider: str,
+                        model: str | None, temperature: float | None, max_tokens: int | None,
+                        started: float, data: dict | None, text: str | None, error: str | None,
+                        background: bool = False) -> None:
+        """Write the llm_call row (#98). Its id goes into `log["llm_call_id"]` when the caller
+        passed a dict, so it can annotate the row later (retrieval, citations, verification)."""
+        from app.llm_calls import record_llm_call, usage_from
+
+        fields = {
+            "purpose": purpose, "provider": provider, "model": model, "temperature": temperature,
+            "max_tokens": max_tokens, "prompt_messages": messages, "response_text": text,
+            "latency_ms": int((time.monotonic() - started) * 1000), "error": error, **usage_from(data),
+        }
+        if background:
+            # A cancelled stream must not wait on the DB; keep a strong ref until it's written.
+            task = asyncio.ensure_future(record_llm_call(**fields))
+            _pending_logs.add(task)
+            task.add_done_callback(_pending_logs.discard)
+            return
+        call_id = await record_llm_call(**fields)
+        if log is not None:
+            log["llm_call_id"] = call_id
+
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -294,12 +328,37 @@ class ProviderRouter:
         session_id: str | None = None,
         seed: int | None = None,
         response_format: dict[str, Any] | None = None,
+        purpose: str | None = None,
+        log: dict | None = None,
     ) -> str:
+        """`purpose` labels the llm_call row this call writes (see app.llm_calls)."""
+        started = time.monotonic()
+        state: dict[str, Any] = {"messages": messages, "provider": None, "model": model, "data": None}
+        text: str | None = None
+        error: str | None = None
+        try:
+            text = await self._chat_inner(messages, model, temperature, max_tokens, images, seed,
+                                          response_format, state)
+            return text
+        except Exception as e:
+            error = str(e)[:1000] or e.__class__.__name__
+            raise
+        finally:
+            await self._log_call(
+                purpose=purpose, log=log, messages=state["messages"], provider=state["provider"],
+                model=state["model"], temperature=temperature, max_tokens=max_tokens, started=started,
+                data=state["data"], text=text, error=error,
+            )
+
+    async def _chat_inner(self, messages, model, temperature, max_tokens, images, seed, response_format,
+                          state: dict) -> str:
         base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model, has_images=bool(images))
+        state.update(provider=self._provider_label(keyring), model=resolved)
         if images:
             messages = [dict(m) for m in messages]
             if messages and messages[-1].get("role") == "user":
                 messages[-1]["content"] = self._build_content(messages[-1]["content"], images)
+            state["messages"] = messages
         request_body: dict[str, Any] = {
             "model": resolved,
             "messages": messages,
@@ -327,6 +386,7 @@ class ProviderRouter:
                 logger.warning("Self-hosted chat failed (%s) — falling back to Gemini", sh_err)
                 fb_model = self._gemini_vision_model if images else self._gemini_model
                 request_body["model"] = fb_model
+                state.update(provider="gemini", model=fb_model)
                 data = await self._api_post(
                     self._gemini_base, "/chat/completions",
                     self._gemini_headers, self._gemini_keys,
@@ -334,6 +394,7 @@ class ProviderRouter:
                 )
             else:
                 raise
+        state["data"] = data
         content = self._extract_chat_content(data)
         if not content:
             return ""
@@ -347,7 +408,11 @@ class ProviderRouter:
         max_tokens: int | None = None,
         images: list[dict] | None = None,
         session_id: str | None = None,
+        purpose: str | None = None,
+        log: dict | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
+        """Streams content deltas. The llm_call row is written when the stream ends; its id is put
+        in `log["llm_call_id"]` before the caller's `async for` finishes."""
         base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model, has_images=bool(images))
         if images:
             messages = [dict(m) for m in messages]
@@ -362,11 +427,29 @@ class ProviderRouter:
         if max_tokens is not None:
             request_body["max_tokens"] = max_tokens
         allow_empty = keyring is self._self_hosted_keys
-        async with self._llm_slots:
-            async for item in self._stream_inner(base_url, headers_fn, keyring, request_body, allow_empty):
-                yield item
+        started = time.monotonic()
+        stats: dict[str, Any] = {"parts": [], "usage": None}
+        error: str | None = None
+        cancelled = False
+        try:
+            async with self._llm_slots:
+                async for item in self._stream_inner(base_url, headers_fn, keyring, request_body, allow_empty,
+                                                     stats):
+                    yield item
+        except (GeneratorExit, asyncio.CancelledError):
+            error, cancelled = "cancelled", True
+            raise
+        except Exception as e:
+            error = str(e)[:1000] or e.__class__.__name__
+            raise
+        finally:
+            await self._log_call(
+                purpose=purpose, log=log, messages=messages, provider=self._provider_label(keyring),
+                model=resolved, temperature=temperature, max_tokens=max_tokens, started=started,
+                data=stats["usage"], text="".join(stats["parts"]), error=error, background=cancelled,
+            )
 
-    async def _stream_inner(self, base_url, headers_fn, keyring, request_body, allow_empty):
+    async def _stream_inner(self, base_url, headers_fn, keyring, request_body, allow_empty, stats: dict):
         buffer = ""
         decoder = codecs.getincrementaldecoder("utf-8")()
         async for raw in self._api_post_stream(
@@ -391,7 +474,9 @@ class ProviderRouter:
                     return
                 try:
                     data = json.loads(data_str)
-                    choice = data.get("choices", [{}])[0]
+                    if data.get("usage"):
+                        stats["usage"] = data
+                    choice = (data.get("choices") or [{}])[0]
                     delta = choice.get("delta", {})
                     extra = delta.get("extra_content", {})
                     if extra.get("google", {}).get("thought"):
@@ -401,6 +486,7 @@ class ProviderRouter:
                         if "</thought>" in content:
                             content = content.split("</thought>", 1)[-1]
                         if content:
+                            stats["parts"].append(content)
                             yield {"type": "content", "content": content}
                 except json.JSONDecodeError:
                     continue
@@ -411,8 +497,29 @@ class ProviderRouter:
         response_schema: dict[str, Any],
         model: str | None = None,
         max_tokens: int | None = None,
+        purpose: str | None = None,
+        log: dict | None = None,
     ) -> dict[str, Any]:
+        started = time.monotonic()
+        state: dict[str, Any] = {"messages": messages, "provider": None, "model": model, "data": None,
+                                 "text": None}
+        error: str | None = None
+        try:
+            return await self._chat_with_schema_inner(messages, response_schema, model, max_tokens, state)
+        except Exception as e:
+            error = str(e)[:1000] or e.__class__.__name__
+            raise
+        finally:
+            await self._log_call(
+                purpose=purpose, log=log, messages=state["messages"], provider=state["provider"],
+                model=state["model"], temperature=0.2, max_tokens=max_tokens, started=started,
+                data=state["data"], text=state["text"], error=error,
+            )
+
+    async def _chat_with_schema_inner(self, messages, response_schema, model, max_tokens,
+                                      state: dict) -> dict[str, Any]:
         base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model)
+        state.update(provider=self._provider_label(keyring), model=resolved)
         schema_json = json.dumps(response_schema, indent=2)
         schema_instruction = f"\n\nReturn ONLY valid JSON matching this schema (no markdown, no explanation):\n{schema_json}"
         if messages and messages[0].get("role") == "system":
@@ -433,6 +540,7 @@ class ProviderRouter:
         }
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
+        state["messages"] = messages
         allow_empty = keyring is self._self_hosted_keys
         max_attempts = 2
         for attempt in range(max_attempts):
@@ -455,7 +563,7 @@ class ProviderRouter:
                 if self._llm_provider == "self_hosted" and self._self_hosted_fallback and self._gemini_keys.keys:
                     logger.warning("Self-hosted chat_with_schema failed (%s) — falling back to Gemini", e)
                     body["model"] = self._gemini_model
-                    resolved = self._gemini_model
+                    state.update(provider="gemini", model=self._gemini_model)
                     data = await self._api_post(
                         self._gemini_base, "/chat/completions",
                         self._gemini_headers, self._gemini_keys,
@@ -463,7 +571,9 @@ class ProviderRouter:
                     )
                     break
                 raise
+        state["data"] = data
         content = self._extract_chat_content(data).strip()
+        state["text"] = content
         if not content:
             raise ValueError("chat_with_schema: LLM returned empty response")
         content = re.sub(r"<thought>.*?</thought>", "", content, flags=re.DOTALL).strip()

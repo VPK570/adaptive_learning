@@ -158,7 +158,8 @@ async def llm_verify(query: str, answer: str, chunks: list[dict], course_code: s
         )},
     ]
     try:
-        return await client.chat_with_schema(messages, response_schema=_VERIFY_SCHEMA, max_tokens=150)
+        return await client.chat_with_schema(messages, response_schema=_VERIFY_SCHEMA, max_tokens=150,
+                                              purpose="verifier")
     except Exception as e:
         logger.error("[guardrails] verifier call failed: %s", e)
         return None

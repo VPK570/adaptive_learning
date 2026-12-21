@@ -17,6 +17,7 @@ from app.guardrail_log import count_off_subject, log_decision
 from app.guardrails import check_output
 from app.ingest_scan import neutralize
 from app.knowledge_state import BLOOM_LABELS, BLOOM_PROMPTS, KnowledgeStateManager, topic_mastery
+from app.llm_calls import annotate_llm_call, retrieval_summary
 from app.planner import QueryPlan, plan_query
 from app.provider_router import router as client
 from app.rag import RAGPipeline
@@ -370,6 +371,8 @@ class QueryEngine:
             attempts = await count_off_subject(student_id or "", course_code) + 1
             trace["scope"] = {**trace.get("scope", {}), **layer_scope.to_dict(), "off_subject_attempts": attempts}
             log_decision(course_code, student_id, OFF_SUBJECT, layer_scope.layer, layer_scope.reason, attempts)
+            # An answer generated and then withdrawn (L5): its llm_call is marked refused.
+            await annotate_llm_call(trace.get("llm_call_id"), out_of_scope=True, refused=True)
             yield {"type": "replace" if streamed else "content", "content": refusal}
             yield {"type": "metadata", "verified": True, "verification_reason": "", "out_of_scope": True,
                    "scope": OFF_SUBJECT, "scope_layer": layer_scope.layer,
@@ -442,9 +445,10 @@ class QueryEngine:
         failed = False
         if label and not buffer:
             yield {"type": "content", "content": label}
+        tutor_log: dict[str, Any] = {}
         try:
             async for chunk in client.stream(messages, temperature=0.3, images=images,
-                                             max_tokens=settings.TUTOR_MAX_TOKENS):
+                                             max_tokens=settings.TUTOR_MAX_TOKENS, purpose="tutor", log=tutor_log):
                 if chunk["type"] != "content":
                     continue
                 full_response += chunk["content"]
@@ -455,6 +459,9 @@ class QueryEngine:
             failed = True
         if not full_response.strip():
             failed = True
+        llm_call_id = tutor_log.get("llm_call_id")
+        if llm_call_id:
+            trace["llm_call_id"] = llm_call_id
         if failed:
             msg = GENERIC_FAILURE if not full_response else "\n\n" + GENERIC_FAILURE
             yield {"type": "content", "content": msg}
@@ -499,6 +506,10 @@ class QueryEngine:
 
         cited = extract_cited_sources(final_text, chunks)
         cited = await resolve_cited_file_urls(cited, course_code)
+        await annotate_llm_call(
+            llm_call_id, retrieval=retrieval_summary(chunks), citations=cited, out_of_scope=False,
+            refused=False, verified=verified, verification=guard_d or {"grounded": verified, "reason": reason},
+        )
         if plan.topic == "general":
             chunk_topics = [c.get("topic") for c in chunks if c.get("topic") and c.get("topic") != "uncategorized"]
             if chunk_topics:
