@@ -334,6 +334,7 @@ class RAGPipeline:
         topic: str = "",
         metadata: dict[str, Any] | None = None,
         file_size: int = 0,
+        topic_id: str = "",
         file_url: str = "",
         progress_cb: Any = None,
     ) -> dict[str, Any]:
@@ -439,7 +440,7 @@ class RAGPipeline:
             return await self._ingest_staged(
                 db, course_code, stage_code, document_title, filepath, topic, metadata,
                 file_size, file_url, content_hash, all_chunks, all_image_items, _emit,
-                n_text, total_units,
+                n_text, total_units, topic_id=topic_id,
             )
         except Exception:
             await _drop_staging(db, stage_code)
@@ -459,6 +460,7 @@ class RAGPipeline:
     async def _ingest_staged(
         self, db, course_code, stage_code, document_title, filepath, topic, metadata,
         file_size, file_url, content_hash, all_chunks, all_image_items, _emit, n_text, total_units,
+        topic_id: str = "",
     ) -> dict[str, Any]:
         from app.topics import extract_extra_topics_llm, get_course_topics
 
@@ -604,6 +606,8 @@ class RAGPipeline:
             "created_at": datetime.now().isoformat(),
             "file_path": filepath, "file_url": file_url,
             "file_size": file_size, "topic_analysis": topic_analysis,
+            # The faculty's tag for this file ('' = auto-detected), shown with the analysis.
+            "topic": topic or "", "topic_id": topic_id or "",
             "flagged": scan.flagged, "flag_reasons": scan.reasons,
         })
 
@@ -849,8 +853,8 @@ class RAGPipeline:
                 curr_doc_names.add(r["source_title"])
 
         doc_rows = await db.query(
-            "SELECT filename, file_url, file_size, doc_type, topic_analysis, flagged, flag_reasons "
-            "FROM document WHERE course_code = $code",
+            "SELECT filename, file_url, file_size, doc_type, topic_analysis, topic, topic_id, created_at, "
+            "flagged, flag_reasons FROM document WHERE course_code = $code ORDER BY created_at",
             {"code": course_code},
         ) or []
         documents = [{
@@ -859,6 +863,9 @@ class RAGPipeline:
             "file_size": r.get("file_size"),
             "doc_type": r.get("doc_type"),
             "topic_analysis": r.get("topic_analysis"),
+            "topic": r.get("topic") or "",
+            "topic_id": r.get("topic_id") or "",
+            "created_at": str(r["created_at"]) if r.get("created_at") else None,
             "flagged": bool(r.get("flagged")),
             "flag_reasons": r.get("flag_reasons") or [],
         } for r in doc_rows if r.get("filename")]

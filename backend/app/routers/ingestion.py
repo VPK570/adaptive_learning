@@ -48,7 +48,8 @@ async def ingest_pdf(
 ):
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
-    if topic_id.strip():
+    topic_id = topic_id.strip()
+    if topic_id:
         # Tag from the curriculum picker: chunks store the topic name, resolved from this course only.
         topic = (await course_topic_by_id(course_code, topic_id))["topic_name"]
     topic = sanitize_text(topic, MAX_TOPIC_LENGTH)
@@ -70,7 +71,7 @@ async def ingest_pdf(
         await record_task(task_id, owner_email=user.get("email", ""), course_code=course_code, kind="pdf")
         ingest_pdf_task.apply_async(
             kwargs={"course_code": course_code, "document_title": title, "filepath": temp_path, "topic": topic,
-                    "owner_email": user.get("email", "")},
+                    "topic_id": topic_id, "owner_email": user.get("email", "")},
             task_id=task_id,
         )
         return {"task_id": task_id, "status": "PENDING"}

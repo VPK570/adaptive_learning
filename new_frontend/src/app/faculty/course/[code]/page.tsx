@@ -30,7 +30,7 @@ interface UploadFile {
   name: string;
   size: string;
   kind: UploadKind;
-  /** Topic tag sent with the upload ('' = auto-detect). Snapshot taken at drop time. */
+  /** Topic tag sent with the upload ('' = auto-detect). Snapshot taken when the upload starts. */
   topic: string;
   /** Curriculum topic id of that tag (#166); the backend resolves it to the name. */
   topicId?: string;
@@ -50,18 +50,12 @@ interface UploadFile {
   conflict?: boolean;
 }
 
-interface TopicAnalysis {
-  topics: { topic_name: string; chunk_count: number; coverage_pct: number; page_min: number; page_max: number; depth: string }[];
-  module_coverage: { module: string; topics_total: number; topics_covered: number; coverage_pct: number }[];
-  extra_topics: { name: string; page_range: number[]; description: string }[];
-  total_chunks: number;
-  uncategorized_chunks: number;
-}
-
-interface FileAnalysis {
-  key: string;
-  fileName: string;
-  analysis: TopicAnalysis;
+/** A dropped material waiting in the review list for its topic tag (#167). */
+interface PendingFile {
+  id: string;
+  file: File;
+  /** Curriculum topic id ('' = auto-detect). */
+  topicId: string;
 }
 
 const POLL_INTERVAL_MS = 2_000;
@@ -105,21 +99,6 @@ function newId() {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-function analysisStorageKey(courseCode: string) {
-  return `topic-analysis:${courseCode}`;
-}
-
-function loadAnalyses(courseCode: string): FileAnalysis[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.sessionStorage.getItem(analysisStorageKey(courseCode));
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
 /** Wall-clock time; only called from event handlers and timers. */
 const now = () => Date.now();
 
@@ -132,9 +111,10 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   const [pendingDelete, setPendingDelete] = useState<{ name: string; kind: UploadKind } | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>('materials');
   const [selectedTopic, setSelectedTopic] = useState('');
-  // RoleGate renders this page only after client hydration, so reading sessionStorage here is safe.
-  const [analyses, setAnalyses] = useState<FileAnalysis[]>(() => loadAnalyses(courseCode));
-  const [shownAnalysisKey, setShownAnalysisKey] = useState<string | null>(null);
+  // Document whose stored topic analysis is shown (null = the most recent one).
+  const [shownAnalysisName, setShownAnalysisName] = useState<string | null>(null);
+  // Several materials dropped at once wait here so each can get its own topic before upload.
+  const [pending, setPending] = useState<PendingFile[]>([]);
   // A course holds one curriculum; a second upload asks before replacing it.
   const [pendingReplace, setPendingReplace] = useState<UploadFile | null>(null);
 
@@ -252,20 +232,6 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     announceBatch();
   };
 
-  const recordAnalysis = (fileName: string, analysis: TopicAnalysis) => {
-    const key = newId();
-    setAnalyses(prev => {
-      const next = [...prev.filter(a => a.fileName !== fileName), { key, fileName, analysis }];
-      try {
-        window.sessionStorage.setItem(analysisStorageKey(courseCode), JSON.stringify(next));
-      } catch {
-        // Storage full or disabled: results still show for this page view.
-      }
-      return next;
-    });
-    setShownAnalysisKey(key);
-  };
-
   const schedulePoll = (id: string, taskId: string, delay: number) => {
     if (!mounted.current) return;
     const t = setTimeout(() => {
@@ -308,7 +274,10 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     if (result.status === 'SUCCESS') {
       const item = itemsRef.current.find(f => f.id === id);
       const res = result.result ?? {};
-      if (item && res.topic_analysis) recordAnalysis(item.name, res.topic_analysis as TopicAnalysis);
+      // The analysis is stored with the document; show the new file's once the list refetches.
+      if (item?.kind === 'material' && res.topic_analysis && typeof res.document_title === 'string') {
+        setShownAnalysisName(res.document_title);
+      }
       queryClient.invalidateQueries({ queryKey: ['stats', courseCode] });
       queryClient.invalidateQueries({ queryKey: ['topics', courseCode] });
       queryClient.invalidateQueries({ queryKey: ['course', courseCode] });
@@ -402,22 +371,45 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       accepted.splice(1);
     }
 
-    const batch = nextBatch();
+    // Several materials (or more added to an open review list): let faculty tag each file first.
+    // A single drop keeps the fast path and uploads straight away with the default topic.
+    if (kind === 'material' && topicOptions.length > 0 && (accepted.length > 1 || pending.length > 0)) {
+      setPending(prev => [...prev, ...accepted.map(file => ({ id: newId(), file, topicId: topicValue }))]);
+      return;
+    }
     const tag = kind === 'material' ? pickedTopic : undefined;
-    const entries: UploadFile[] = accepted.map(file => ({
-      id: newId(),
-      name: file.name,
-      size: formatMb(file.size),
-      kind,
-      topic: tag?.label ?? '',
-      topicId: tag?.value,
-      file,
-      batch,
-      status: 'uploading',
-      progress: 0,
-    }));
+    queueUploads(accepted.map(file => ({ file, kind, topicId: tag?.value ?? '' })));
+  };
+
+  const queueUploads = (files: { file: File; kind: UploadKind; topicId: string }[]) => {
+    if (files.length === 0) return;
+    const batch = nextBatch();
+    const entries: UploadFile[] = files.map(({ file, kind, topicId }) => {
+      const tag = topicId ? topicOptions.find(o => o.value === topicId) : undefined;
+      return {
+        id: newId(),
+        name: file.name,
+        size: formatMb(file.size),
+        kind,
+        topic: tag?.label ?? '',
+        topicId: tag?.value,
+        file,
+        batch,
+        status: 'uploading',
+        progress: 0,
+      };
+    });
     commit(prev => [...prev, ...entries]);
     entries.forEach(startUpload);
+  };
+
+  const setPendingTopic = (id: string, topicId: string) =>
+    setPending(prev => prev.map(p => (p.id === id ? { ...p, topicId } : p)));
+
+  const uploadPending = () => {
+    const files = pending.map(p => ({ file: p.file, kind: 'material' as const, topicId: p.topicId }));
+    setPending([]);
+    queueUploads(files);
   };
 
   const retryItem = (item: UploadFile) => {
@@ -476,19 +468,6 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     }
   }, [pendingDelete, courseCode, queryClient, showToast]);
 
-  const removeAnalysis = (key: string) => {
-    setAnalyses(prev => {
-      const next = prev.filter(a => a.key !== key);
-      try {
-        window.sessionStorage.setItem(analysisStorageKey(courseCode), JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-    setShownAnalysisKey(null);
-  };
-
   const tabs = [
     { key: 'materials', label: 'Materials' },
     { key: 'curriculum', label: 'Curriculum' },
@@ -507,8 +486,10 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     ? Math.min(100, Math.round(batchItems.reduce((sum, f) => sum + (isActive(f) ? f.progress || 0 : 100), 0) / batchItems.length))
     : 0;
 
-  const shownAnalysis = analyses.find(a => a.key === shownAnalysisKey) ?? analyses[analyses.length - 1];
-  const topicAnalysis = shownAnalysis?.analysis;
+  // Stored per document by the server, oldest first; default to the latest upload.
+  const analyzedDocs = (stats?.documents ?? []).filter(d => d.topic_analysis?.topics);
+  const shownAnalysis = analyzedDocs.find(d => d.name === shownAnalysisName) ?? analyzedDocs[analyzedDocs.length - 1];
+  const topicAnalysis = shownAnalysis?.topic_analysis;
 
   const courseStatus = axios.isAxiosError(courseErr) ? courseErr.response?.status : undefined;
   if (courseError && (courseStatus === 404 || courseStatus === 403)) {
@@ -532,7 +513,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   const courseLabel = course?.course_name ? `${courseCode} (${course.course_name})` : courseCode;
 
   const renderDocRow = (
-    doc: { name: string; flagged?: boolean; flag_reasons?: DocumentFlagReason[] },
+    doc: { name: string; topic?: string; flagged?: boolean; flag_reasons?: DocumentFlagReason[] },
     i: number,
     kind: UploadKind,
   ) => (
@@ -542,6 +523,9 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       </div>
       <div className={styles.docInfo}>
         <span className={styles.docName} title={doc.name}>{doc.name}</span>
+        {kind === 'material' && doc.topic && (
+          <span className={styles.docTopic} title={doc.topic}>Topic: {doc.topic}</span>
+        )}
         {doc.flagged && (
           <div className={styles.flagWarning}>
             <ShieldAlert size={16} />
@@ -605,7 +589,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                 <div className={styles.topicFilter}>
                   <Combobox
                     id="upload-topic"
-                    label="Tag the next upload with a topic"
+                    label="Topic for new uploads"
                     labelClassName={styles.topicLabel}
                     value={topicValue}
                     onChange={setSelectedTopic}
@@ -613,7 +597,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                     anyOptionLabel="Auto-detect (recommended)"
                     placeholder="Auto-detect (recommended)"
                     noMatchMessage="No topic or module matches."
-                    hint="Applies to every file in the next drop. To tag files differently, upload them one topic at a time."
+                    hint="Drop several files to review and change the topic of each one before it uploads."
                   />
                 </div>
               ) : (
@@ -631,6 +615,49 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
               multiple={activeTab === 'materials'}
               onDrop={(files: File[]) => handleFiles(files, activeTab === 'materials' ? 'material' : 'curriculum')}
             />
+
+            {activeTab === 'materials' && pending.length > 0 && (
+              <section className={styles.reviewQueue} aria-labelledby="review-title">
+                <h3 id="review-title" className={styles.sectionTitle}>Review before upload ({pending.length})</h3>
+                {pending.map(p => (
+                  <div key={p.id} className={styles.queueItem}>
+                    <FileText size={24} className={styles.queueIcon} />
+                    <div className={styles.queueBody}>
+                      <div className={styles.queueRow}>
+                        <span className={styles.queueItemName} title={p.file.name}>{p.file.name}</span>
+                        <span className={styles.queueItemSize}>{formatMb(p.file.size)}</span>
+                      </div>
+                      <Combobox
+                        id={`review-topic-${p.id}`}
+                        label={`Topic for ${p.file.name}`}
+                        labelClassName={styles.srOnly}
+                        value={p.topicId}
+                        onChange={v => setPendingTopic(p.id, v)}
+                        options={topicOptions}
+                        anyOptionLabel="Auto-detect (recommended)"
+                        placeholder="Auto-detect (recommended)"
+                        noMatchMessage="No topic or module matches."
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.iconBtn}
+                      onClick={() => setPending(prev => prev.filter(x => x.id !== p.id))}
+                      aria-label={`Remove ${p.file.name}`}
+                      title="Remove"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                ))}
+                <div className={styles.reviewActions}>
+                  <button type="button" className={styles.modalCancel} onClick={() => setPending([])}>Cancel</button>
+                  <button type="button" className={styles.primaryBtn} onClick={uploadPending}>
+                    Upload {pending.length} file{pending.length === 1 ? '' : 's'}
+                  </button>
+                </div>
+              </section>
+            )}
 
             {items.length > 0 && (
               <div className={styles.uploadQueue} aria-live="polite">
@@ -733,34 +760,25 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                       <h3 className={styles.sectionTitle} style={{ marginBottom: 0, minWidth: 0 }}>
                         Topic Analysis
                       </h3>
-                      <button
-                        type="button"
-                        className={styles.iconBtn}
-                        onClick={() => removeAnalysis(shownAnalysis.key)}
-                        aria-label={`Hide analysis for ${shownAnalysis.fileName}`}
-                        title="Hide this analysis"
-                      >
-                        <X size={16} />
-                      </button>
                     </div>
-                    {analyses.length > 1 ? (
+                    {analyzedDocs.length > 1 ? (
                       <div className={styles.topicFilter}>
                         <label htmlFor="analysis-file" className={styles.topicLabel}>File</label>
                         <select
                           id="analysis-file"
                           className={styles.topicSelect}
-                          value={shownAnalysis.key}
-                          title={shownAnalysis.fileName}
-                          onChange={e => setShownAnalysisKey(e.target.value)}
+                          value={shownAnalysis.name}
+                          title={shownAnalysis.name}
+                          onChange={e => setShownAnalysisName(e.target.value)}
                         >
-                          {analyses.map(a => (
-                            <option key={a.key} value={a.key}>{a.fileName}</option>
+                          {analyzedDocs.map(d => (
+                            <option key={d.name} value={d.name}>{d.name}</option>
                           ))}
                         </select>
                       </div>
                     ) : (
-                      <p className={styles.analysisFile} title={shownAnalysis.fileName}>
-                        For {shownAnalysis.fileName}
+                      <p className={styles.analysisFile} title={shownAnalysis.name}>
+                        For {shownAnalysis.name}
                       </p>
                     )}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
@@ -774,7 +792,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                             <div style={{ height: '100%', width: `${Math.min(t.coverage_pct, 100)}%`, background: 'var(--color-primary)', borderRadius: 4, transition: 'width 0.3s' }} />
                           </div>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-3)', font: 'var(--text-body-sm)', color: 'var(--color-on-surface-variant)' }}>
-                            <span>p.{t.page_min}-{t.page_max}</span>
+                            {t.page_min != null && <span>p.{t.page_min}-{t.page_max}</span>}
                             <span>{t.depth}</span>
                             <span>{t.chunk_count} chunks</span>
                           </div>

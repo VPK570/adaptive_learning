@@ -340,7 +340,7 @@ def cleanup_revoked_upload(request=None, **kwargs):
 @celery_app.task(bind=True, max_retries=INGEST_MAX_RETRIES)
 def ingest_pdf_task(
     self, course_code: str, document_title: str, filepath: str, topic: str = "",
-    metadata: dict | None = None, owned_permanent: str = "", owner_email: str = "",
+    metadata: dict | None = None, owned_permanent: str = "", owner_email: str = "", topic_id: str = "",
 ) -> dict:
     import shutil
     from pathlib import Path
@@ -376,6 +376,7 @@ def ingest_pdf_task(
                 document_title=document_title,
                 filepath=str(permanent_path),
                 topic=topic,
+                topic_id=topic_id,
                 metadata=metadata,
                 file_size=file_size,
                 file_url=file_url,
