@@ -128,6 +128,11 @@
 @media (max-width: 1024px) {
   .menuBtn {
     display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    margin-left: -10px;
   }
 }
 
