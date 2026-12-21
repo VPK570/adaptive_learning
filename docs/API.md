@@ -136,16 +136,16 @@ WebSocket endpoint for real-time tutoring. Authenticate in the handshake by offe
 - `content` — answer text. Confident in-scope concept answers stream in pieces; problem-solving / answer-seeking answers, answers whose scope was settled by the gatekeeper or its fallback, and questions with an injection signal arrive as **one** frame after the output guardrails have run. Answers beyond the course materials start with a fixed "Not in your course materials" label added by the server
 - `replace` — the guardrails rewrote an already-streamed answer (redaction, fabricated citation removed, or an off-subject answer replaced by the refusal); replace the whole message text
 - `metadata` — `verified`, `verification_reason`, `cited_sources`, `topic`, `intent`, `strategy`, `question_bloom`, `out_of_scope`, `scope` (`in_scope` / `on_subject_unsupported` / `off_subject`), `redacted`, chunk counts
-- `done` — `message_id` of the stored assistant message (null if generation failed)
+- `done` — `message_id` of the stored assistant message (null if generation failed) and `rewards` (an XP summary, see Rewards; null when the question earned nothing)
 - `error` — generic message; provider/internal details are never sent to the client. Per-user limit errors carry a `code` and leave the socket open: `busy` (a query or `regenerate` while one is still running; send `cancel` first) and `rate_limited` (over `WS_QUERIES_PER_MINUTE` in a rolling minute; includes `retry_after` seconds). The query is not queued.
 
 Per-user limits (in memory, `backend/.env`): `WS_MAX_CONNECTIONS_PER_USER=1`, `WS_MAX_RUNNING_QUERIES_PER_USER=1`, `WS_QUERIES_PER_MINUTE=20` (0 disables one). A new connection over the connection limit replaces the user's oldest one, which is closed with code `4000` and reason `replaced by a newer connection`; clients should not auto-reconnect on 4000.
 
-The full decision trace (plan, learner snapshot, policy, scope decision with the deciding layer) and guard results are stored on `query_log` (`scope`, `scope_layer`, `trace.scope`).
+The full decision trace (plan, learner snapshot, policy, scope decision with the deciding layer) and guard results are stored on `query_log` (`scope`, `scope_layer`, `trace.scope`). The tutor's LLM request is stored in `llm_call` (`trace.llm_call_id` links them) and the turn is logged as a `chat_question` learning event.
 
 **`POST /chat/feedback`**
 
-Record whether an answer was helpful (`question`, `course_code`, `helpful`). Logged as a `learning_event`; it does **not** change mastery (satisfaction is not evidence of knowledge).
+Record whether an answer was helpful (`question`, `course_code`, `helpful`). Logged as a `learning_event`; it does **not** change mastery (satisfaction is not evidence of knowledge) and earns no XP. `POST /chat/message/{id}/feedback` (thumbs on a stored message) is logged the same way.
 
 **`GET /pdfs/{course_code}/{filename}`**
 
@@ -195,7 +195,11 @@ Query param `course_code`. Returns `{ "due": [{topic, mastery, overdue_days, blo
 
 **`POST /quiz/save`**
 
-Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answer_index`), and `quiz_id` (the `quiz_draft:*` id for a first attempt, or a saved `quiz:*` id for a retake). The **server grades** against its stored answer key and only then updates knowledge state (BKT + forgetting; retakes count as weaker evidence). `score` / `is_correct` sent by the client are ignored. Without `quiz_id` the quiz is stored but does not update mastery. Response: `{id, status, score, total, questions}` with server-graded questions.
+Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answer_index`), and `quiz_id` (the `quiz_draft:*` id for a first attempt, or a saved `quiz:*` id for a retake). The **server grades** against its stored answer key and only then updates knowledge state (BKT + forgetting; retakes count as weaker evidence). `score` / `is_correct` sent by the client are ignored. A request without `quiz_id` is rejected (400); a second save of the same draft gets 409. Response: `{id, status, score, total, questions, rewards}` with server-graded questions; `rewards` is the XP summary (see Rewards).
+
+**`POST /quiz/answer`**
+
+Body `{quiz_id, q_index, answer_index}`. Grades one question and reveals its key and explanation. On a first attempt the first answer is locked and logged once as a `quiz_question_answered` learning event with the server-measured time since the previous answer (or since generation). Earns no XP by itself: XP comes from the graded save.
 
 **`GET /quiz/saved`**
 
@@ -261,9 +265,13 @@ List saved flashcard sets for a course. Query param: `course`.
 
 Delete a saved flashcard set owned by the current user.
 
+**`POST /flashcards/saved/{set_id}/review`**
+
+One card as the student rates it: `{card_index, rating: "again"|"good", session_id?, latency_ms?, client_ts?}`. Logged as a `flashcard_reviewed` learning event and applied to mastery; a card repeated within the same `session_id` is ignored (`recorded: false`). Response `{card_index, recorded, rating, session_id, rewards}`.
+
 **`POST /flashcards/saved/{set_id}/record`**
 
-Record a flashcard study session. `results` is optional; when provided, each card outcome updates the student's knowledge state at that card's Bloom level.
+Record a flashcard study session (updates the set's totals). `results` is optional; when provided, each card is handled like a `/review` call in `session_id` (cards already reviewed in that session are skipped). The study page sends cards one by one through `/review` and then calls `/record` without `results`.
 ```json
 {
   "known_count": 4,
@@ -279,9 +287,34 @@ Response:
   "times_studied": 3,
   "best_recall": 80,
   "last_recall": 80,
-  "status": "recorded"
+  "status": "recorded",
+  "rewards": { "xp_awarded": 4, "xp_total": 120, "level": 3, "streak_days": 2, "new_badges": [], "duplicate": false, "capped": false }
 }
 ```
+
+---
+
+### Rewards
+
+XP, streaks, badges and leaderboards (#99). Always on, students only, awarded on the server from server-graded data. Rewards never gate content and nothing is ever taken away; a missed day just restarts the streak.
+
+| Action | XP | Idempotency key |
+|---|---|---|
+| Correct quiz answer (graded at `/quiz/save`) | 5 × Bloom level | the question's text: once per question, ever (retakes and regenerated quizzes earn nothing new) |
+| Flashcard review | 1 | card text + UTC day; flashcard XP also capped at 50/day |
+| Tutor question, answered and on-subject | 2 | question text + UTC day; capped at 10/day |
+| Streak bonus at 3 / 7 / 14 / 30 days | 10 / 25 / 50 / 100 | the day; on top of the daily cap |
+| Chat feedback (thumbs) | 0 | — |
+
+Daily cap: 200 XP per student per course per UTC day. Every award is one row in `reward_event`, unique on `(user, course, source_type, source_id, kind)`, so a retried or replayed request never pays twice; the per-course total (`student_reward`) is updated in the same transaction. Each award is also logged as a `reward_awarded` learning event.
+
+Actions that earn XP return a summary: `{xp_awarded, xp_total, level, streak_days, new_badges, duplicate, capped}`.
+
+**`GET /rewards/me?course_code=`** (students) — `xp_total`, `level`, `xp_into_level`, `xp_for_next_level`, `progress`, `streak_days`, `best_streak`, `active_today`, `xp_today`, `daily_cap`, earned `badges`, `badges_total`, `recent_events`.
+
+**`GET /rewards/badges?course_code=`** (students) — the 10-badge catalog with `earned` / `earned_at`.
+
+**`GET /rewards/leaderboard?course_code=&period=week|all`** (anyone with access to the course) — top 20 by XP (`week` = since Monday 00:00 UTC). Entries are `{rank, display_name, xp, is_me}` plus `me` (the caller's own entry, even outside the top 20) and `participants`. No opt-out. `display_name` is the account's name; when the account has no real name (the stored name is the email, its local part, or contains `@`), it is `Student NNNN`, from a hash of the account's random id. Emails and anything derived from them are never returned.
 
 ---
 

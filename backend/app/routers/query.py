@@ -11,6 +11,7 @@ from app.auth import get_current_user_from_request
 from app.config import settings
 from app.courses import ensure_course_access
 from app.events import log_event
+from app.llm_calls import bind_llm_context
 from app.schemas import ChatFeedbackRequest, ChunkItem, QueryRequest
 from app.validation import (
     MAX_QUESTION_LENGTH,
@@ -256,6 +257,7 @@ async def query_ws(websocket: WebSocket):
         from app.db import get_db
         engine = websocket.app.state.engine
         uid = user.get("email", "")
+        bind_llm_context(uid, data.get("course_code", ""))
         full_response = ""
         metadata = {}
         try:
@@ -298,16 +300,18 @@ async def query_ws(websocket: WebSocket):
             if cancel_event.is_set():
                 return  # a stale generation must not persist or report done
             message_id = None
+            turn: dict = {}
             if full_response:
                 try:
                     # Shielded: a cancel arriving now stops the reply, not the write, so the turn
                     # is never left half-saved (query_log without its chat messages).
                     message_id = await _shielded(
-                        _persist_turn(data, uid, full_response, metadata, image_ids, add_message, get_db))
+                        _persist_turn(data, uid, full_response, metadata, image_ids, add_message, get_db,
+                                      user=user, out=turn))
                 except Exception as e:
                     logger.error("Failed to persist query_log for course=%s: %s", data.get("course_code"), e)
             if not cancel_event.is_set():
-                await websocket.send_json({"type": "done", "message_id": message_id})
+                await websocket.send_json({"type": "done", "message_id": message_id, "rewards": turn.get("rewards")})
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -443,8 +447,42 @@ def _public_metadata(meta: dict) -> dict:
     return out
 
 
+def _chat_xp_eligible(metadata: dict) -> bool:
+    """Tutor XP only for an answered, on-subject question: not for refusals (off-subject, exam
+    questions), not for failed generations. Feedback (thumbs up/down) never earns XP."""
+    guard = metadata.get("guard") or {}
+    return not (
+        metadata.get("out_of_scope")
+        or metadata.get("scope") == "off_subject"
+        or metadata.get("strategy") in ("refuse_off_topic", "refuse_exam")
+        or guard.get("error") or guard.get("refused")
+    )
+
+
+async def _record_chat_question(user: dict | None, uid: str, data: dict, metadata: dict, topic: str) -> dict | None:
+    """chat_question learning event (#98) and its XP (#99). XP is keyed by the question's text and
+    the UTC day, so regenerating or re-asking the same question earns nothing new."""
+    from app.rewards import CHAT_XP, award, item_key, today_utc
+
+    cc = data.get("course_code", "")
+    q = data.get("question", "")
+    qk = item_key(q)
+    eligible = _chat_xp_eligible(metadata)
+    await log_event(uid, cc, "chat_question", {
+        "session_id": data.get("session_id", "default"), "question": q[:500], "question_key": qk, "topic": topic,
+        "scope": metadata.get("scope"), "out_of_scope": bool(metadata.get("out_of_scope")),
+        "strategy": metadata.get("strategy"), "verified": metadata.get("verified"),
+        "llm_call_id": (metadata.get("trace") or {}).get("llm_call_id"), "eligible": eligible,
+    })
+    if not eligible or not user:
+        return None
+    return await award(user, cc, "chat_question", CHAT_XP, "chat_question", f"{today_utc().isoformat()}:{qk}")
+
+
 async def _persist_turn(data: dict, uid: str, full_response: str, metadata: dict, image_ids: list,
-                        add_message, get_db) -> str | None:
+                        add_message, get_db, *, user: dict | None = None, out: dict | None = None) -> str | None:
+    """Write the turn: query_log, the chat_question event (+ XP when `user` is given, reported in
+    `out["rewards"]`) and the two chat messages. Returns the assistant message id."""
     cc = data.get("course_code", "")
     sid = data.get("session_id", "default")
     q = data.get("question", "")
@@ -465,6 +503,13 @@ async def _persist_turn(data: dict, uid: str, full_response: str, metadata: dict
             "scope": metadata.get("scope"), "scope_layer": metadata.get("scope_layer"),
         },
     )
+    try:
+        rewards = await _record_chat_question(user, uid, data, metadata, topic)
+    except Exception as e:  # rewards/telemetry must never lose the turn
+        logger.warning("chat_question event/XP failed: %s", e)
+        rewards = None
+    if out is not None:
+        out["rewards"] = rewards
     if (metadata.get("guard") or {}).get("error"):
         return None  # don't put a failed generation into the conversation history
     user_content = json.dumps({"text": q, "images": image_ids})

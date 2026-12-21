@@ -292,7 +292,8 @@ async def classify_sections_llm(sections: list, course_code: str) -> list[dict] 
         )}]
         for attempt in range(2):
             try:
-                result = await router.chat_with_schema(messages, response_schema=SECTION_CLASSIFICATION_SCHEMA, max_tokens=4096)
+                result = await router.chat_with_schema(messages, response_schema=SECTION_CLASSIFICATION_SCHEMA, max_tokens=4096,
+                                                    purpose="topics")
                 classifications = result.get("classifications", result.get(".classifications", []))
                 if classifications:
                     return classifications
@@ -401,7 +402,8 @@ async def extract_extra_topics_llm(unmatched_texts: list[dict], course_code: str
     ]
     for attempt in range(2):
         try:
-            result = await router.chat_with_schema(messages, response_schema=EXTRA_TOPICS_SCHEMA, max_tokens=1024)
+            result = await router.chat_with_schema(messages, response_schema=EXTRA_TOPICS_SCHEMA, max_tokens=1024,
+                                                purpose="topics")
             extras = result.get("extra_topics", result.get(".extra_topics", []))
             return extras
         except Exception:

@@ -8,9 +8,11 @@ from app.courses import build_course_context, ensure_course_access
 from app.db import get_db
 from app.events import log_event
 from app.knowledge_state import BLOOM_LABELS
+from app.llm_calls import bind_llm_context
 from app.llm_json import safe_json_parse
 from app.planner import heuristic_topic
 from app.provider_router import router as client
+from app.rewards import award, item_key, merge_summaries, quiz_points
 from app.schemas import AdaptiveQuizRequest, AnswerQuestionRequest, QuizRequest, SaveQuizRequest
 from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
 
@@ -102,6 +104,7 @@ MATERIALS:
         model=settings.QUIZ_MODEL,
         temperature=0.3,
         max_tokens=4096,
+        purpose="quiz",
     )
     questions = _valid_questions(safe_json_parse(response))
     if not questions:
@@ -135,6 +138,7 @@ async def generate_quiz(
 ):
     course_code = validate_course_code(body.course_code)
     await ensure_course_access(user, course_code)
+    bind_llm_context(user.get("email"), course_code)
     topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
     if not topic:
         raise HTTPException(400, "Quiz topic cannot be empty.")
@@ -154,6 +158,7 @@ async def generate_adaptive_quiz(
     """Quiz on the topic and Bloom levels the learner model picks (due review, ZPD, weakest)."""
     course_code = validate_course_code(body.course_code)
     await ensure_course_access(user, course_code)
+    bind_llm_context(user.get("email"), course_code)
     course_ctx = await build_course_context(course_code)
     rec = await recommend_practice(user.get("email", ""), course_code, course_ctx.get("topic_names") or [],
                                    request.app.state.knowledge_state)
@@ -227,6 +232,7 @@ async def answer_question(
         raise HTTPException(400, "Answer index out of range")
 
     answer = body.answer_index
+    locked_now: dict | None = None
     if _source_table(body.quiz_id) == "quiz_draft":
         db = await get_db()
         for _ in range(5):
@@ -237,19 +243,36 @@ async def answer_question(
             new = list(locked)
             new[body.q_index] = body.answer_index
             # compare-and-set so concurrent answers to the same draft cannot overwrite each other
+            # Server-side answer timing (#98): time since the previous locked answer, or since the
+            # quiz was generated for the first one.
             updated = await db.query(
-                "UPDATE type::record($id) SET answers = $new WHERE user_id = $uid AND "
+                "UPDATE type::record($id) SET "
+                "answer_latency_ms = duration::millis(time::now() - (last_answer_at ?? created_at)), "
+                "last_answer_at = time::now(), answers = $new WHERE user_id = $uid AND "
                 "(answers = $old OR answers = NONE) RETURN AFTER",
                 {"id": body.quiz_id, "uid": user_email, "new": new,
                  "old": row.get("answers") if isinstance(row.get("answers"), list) else locked},
             )
             if updated:
+                locked_now = updated[0] if isinstance(updated, list) else updated
                 break
             row = await _load_source_row(body.quiz_id, user_email)
             if row is None:
                 raise HTTPException(404, "Quiz not found")
         else:
             raise HTTPException(409, "Could not record the answer, please retry")
+
+    if locked_now is not None:
+        options = q.get("options") or []
+        ci = q.get("correct_index")
+        await log_event(user_email, row.get("course_code"), "quiz_question_answered", {
+            "quiz_id": body.quiz_id, "q_index": body.q_index, "item_id": item_key(q.get("question", "")),
+            "topic": row.get("topic"), "bloom": q.get("bloom_level"), "adaptive": bool(row.get("adaptive")),
+            "selected_index": answer, "correct_index": ci, "is_correct": answer == ci,
+            "answer_given": str(options[answer])[:500],
+            "answer_expected": str(options[ci])[:500] if isinstance(ci, int) and 0 <= ci < len(options) else None,
+            "latency_ms": locked_now.get("answer_latency_ms"),
+        })
 
     return {
         "q_index": body.q_index,
@@ -322,13 +345,34 @@ async def save_quiz(
         {"uid": user_email, "cc": course_code, "t": topic, "bls": body.bloom_levels or [], "q": graded,
          "s": score, "tot": len(graded), "did": body.quiz_id, "ad": body.adaptive},
     )
+    saved_id = str(result[0]["id"]) if result else None
     await log_event(user_email, course_code, "quiz_completed", {
+        "quiz_id": saved_id, "source_id": body.quiz_id,
         "topic": topic, "score": score, "total": len(graded), "trusted": True, "retake": retake,
         "adaptive": bool(body.adaptive),
-        "items": [{"bloom": q.get("bloom_level"), "correct": bool(q.get("is_correct"))} for q in graded],
+        "items": [{"item_id": item_key(q.get("question", "")), "bloom": q.get("bloom_level"),
+                   "answer": q.get("user_answer_index"), "correct": bool(q.get("is_correct"))} for q in graded],
     })
-    return {"id": str(result[0]["id"]) if result else None, "status": "saved", "score": score,
-            "total": len(graded), "questions": graded}
+    rewards = await _award_quiz(user, course_code, graded, saved_id or body.quiz_id, retake)
+    return {"id": saved_id, "status": "saved", "score": score,
+            "total": len(graded), "questions": graded, "rewards": rewards}
+
+
+async def _award_quiz(user: dict, course_code: str, graded: list[dict], quiz_id: str, retake: bool) -> dict | None:
+    """XP for a graded quiz (#99). Each question pays 5 x Bloom the first time it is answered right,
+    ever (keyed by its text), so a retake or a replayed save earns nothing new. Completing the quiz
+    counts toward the streak and the quiz badges."""
+    summary = None
+    for q in graded:
+        if q.get("is_correct"):
+            summary = merge_summaries(summary, await award(
+                user, course_code, "quiz_correct", quiz_points(q.get("bloom_level")),
+                "quiz_question", item_key(q.get("question", "")),
+            ))
+    perfect = not retake and len(graded) >= 3 and all(q.get("is_correct") for q in graded)
+    return merge_summaries(summary, await award(
+        user, course_code, "quiz_completed", 0, "quiz", quiz_id, badge_context={"perfect_quiz": perfect},
+    ))
 
 
 @router.get("/quiz/saved")

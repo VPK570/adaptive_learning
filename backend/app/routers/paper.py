@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.auth import require_role
 from app.courses import ensure_course_access
+from app.llm_calls import bind_llm_context
 from app.paper_export import paper_to_latex, paper_to_pdf
 from app.paper_generator import generate_paper
 from app.schemas import PaperExportRequest, PaperRequest
@@ -18,6 +19,7 @@ async def create_paper(
 ):
     course_code = validate_course_code(body.course_code)
     await ensure_course_access(user, course_code)
+    bind_llm_context(user.get("email"), course_code)
     sanitized_topics = [sanitize_text(t, MAX_TOPIC_LENGTH) for t in body.topics]
     topic_distribution = {
         sanitize_text(topic, MAX_TOPIC_LENGTH): max(0, min(1000, marks))

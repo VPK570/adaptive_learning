@@ -135,6 +135,7 @@ async def _llm_json(system: str, user: str, schema: dict, max_tokens: int = 4096
         model=settings.TOPIC_EXTRACTION_MODEL,
         temperature=LLM_TEMPERATURE,
         max_tokens=max_tokens,
+        purpose="curriculum",
         seed=LLM_SEED,
         response_format={"type": "json_object"},
     )

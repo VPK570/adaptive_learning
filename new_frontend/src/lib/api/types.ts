@@ -133,6 +133,7 @@ export interface SaveQuizResponse {
   score: number;
   total: number;
   questions: QuizQuestion[];
+  rewards?: RewardSummary | null;
 }
 
 export interface ReviewTopic {
@@ -219,6 +220,7 @@ export interface RecordFlashcardRequest {
   known_count: number;
   total: number;
   results?: boolean[];
+  session_id?: string;
 }
 
 export interface RecordFlashcardResponse {
@@ -227,6 +229,23 @@ export interface RecordFlashcardResponse {
   best_recall: number;
   last_recall: number;
   status: string;
+  rewards?: RewardSummary | null;
+}
+
+export interface FlashcardReviewRequest {
+  card_index: number;
+  rating: 'again' | 'good';
+  session_id?: string;
+  latency_ms?: number;
+  client_ts?: string;
+}
+
+export interface FlashcardReviewResponse {
+  card_index: number;
+  recorded: boolean;
+  rating: 'again' | 'good';
+  session_id: string;
+  rewards?: RewardSummary | null;
 }
 
 export interface ChatFeedbackRequest {
@@ -457,4 +476,70 @@ export interface PaperQuestion {
   bloom: string[];
   options?: string[];
   answer?: string;
+}
+
+// ── Rewards (#99) ──
+
+export interface NewBadge {
+  code: string;
+  name: string;
+  description: string;
+  icon: string;
+}
+
+/** Returned with quiz saves, flashcard reviews and tutor answers. */
+export interface RewardSummary {
+  xp_awarded: number;
+  xp_total: number;
+  level: number;
+  streak_days: number;
+  new_badges: NewBadge[];
+  duplicate: boolean;
+  capped: boolean;
+}
+
+export interface BadgeInfo extends NewBadge {
+  earned: boolean;
+  earned_at: string | null;
+}
+
+export interface RewardEventItem {
+  kind: string;
+  points: number;
+  source_type: string;
+  created_at: string;
+}
+
+export interface RewardsMe {
+  course_code: string;
+  xp_total: number;
+  level: number;
+  xp_into_level: number;
+  xp_for_next_level: number;
+  progress: number;
+  streak_days: number;
+  best_streak: number;
+  active_today: boolean;
+  xp_today: number;
+  daily_cap: number;
+  badges: BadgeInfo[];
+  badges_total: number;
+  recent_events: RewardEventItem[];
+}
+
+/** No email or user id: the leaderboard only ever carries a display name. */
+export interface LeaderboardEntry {
+  rank: number;
+  display_name: string;
+  xp: number;
+  is_me: boolean;
+}
+
+export interface Leaderboard {
+  course_code: string;
+  period: 'week' | 'all';
+  week_start: string | null;
+  entries: LeaderboardEntry[];
+  me: LeaderboardEntry | null;
+  participants: number;
 }

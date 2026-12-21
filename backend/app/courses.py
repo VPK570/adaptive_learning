@@ -11,7 +11,8 @@ from app.validation import MAX_COURSE_NAME_LENGTH, MAX_DESCRIPTION_LENGTH, sanit
 
 logger = logging.getLogger(__name__)
 
-# Every table holding rows scoped by course_code. Keep in step with course_cascade_delete in db.py;
+# Every table holding rows scoped by course_code. Keep in step with course_cascade_delete (latest
+# migration that redefines it);
 # deleting explicitly here means cleanup does not depend on the event firing. Tables that are not
 # defined in the current schema (e.g. one added by a later migration) are skipped at delete time.
 COURSE_SCOPED_TABLES = (
@@ -19,6 +20,7 @@ COURSE_SCOPED_TABLES = (
     "topic_prerequisite", "enrollment", "document", "quiz", "quiz_draft", "flashcard_set", "chat_message",
     "query_log", "assessment", "assessment_attempt", "learning_event", "ingest_task", "chat_image",
     "course_module", "course_outcome", "curriculum_draft",
+    "llm_call", "reward_event", "student_reward", "user_badge",
 )
 
 

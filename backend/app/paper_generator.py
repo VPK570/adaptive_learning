@@ -176,7 +176,7 @@ async def generate_paper(
 
     last_error: ValueError | None = None
     for _ in range(2):
-        paper = await client.chat_with_schema(messages, schema)
+        paper = await client.chat_with_schema(messages, schema, purpose="paper")
         if isinstance(paper, dict):
             paper["course_code"] = course_code
             paper["total_marks"] = total_marks

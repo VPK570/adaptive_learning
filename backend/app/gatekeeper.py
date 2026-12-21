@@ -76,6 +76,7 @@ async def classify(question: str, course_ctx: dict, previous_turn: str = "") -> 
                 model=settings.QUIZ_MODEL,
                 temperature=0.0,
                 max_tokens=settings.GATEKEEPER_MAX_TOKENS,
+                purpose="gatekeeper",
             ),
             timeout=settings.GATEKEEPER_TIMEOUT,
         )

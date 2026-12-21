@@ -186,6 +186,7 @@ async def plan_query(query: str, course_ctx: dict, history: list[dict] | None = 
             response_schema=_SCHEMA,
             model=settings.QUIZ_MODEL,
             max_tokens=300,
+            purpose="planner",
         )
     except Exception as e:
         logger.warning("[planner] LLM plan failed, using heuristics: %s", e)

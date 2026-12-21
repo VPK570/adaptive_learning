@@ -65,7 +65,8 @@ async def ingest_pdf(
         task_id = uuid.uuid4().hex
         await record_task(task_id, owner_email=user.get("email", ""), course_code=course_code, kind="pdf")
         ingest_pdf_task.apply_async(
-            kwargs={"course_code": course_code, "document_title": title, "filepath": temp_path, "topic": topic},
+            kwargs={"course_code": course_code, "document_title": title, "filepath": temp_path, "topic": topic,
+                    "owner_email": user.get("email", "")},
             task_id=task_id,
         )
         return {"task_id": task_id, "status": "PENDING"}
@@ -92,7 +93,7 @@ async def _enqueue_curriculum(file: UploadFile, course_code: str, topic: str, us
         await record_task(task_id, owner_email=user.get("email", ""), course_code=course_code, kind="curriculum")
         ingest_curriculum_task.apply_async(
             kwargs={"course_code": course_code, "document_title": title, "filepath": temp_path,
-                    "topic": topic, "replace": replace},
+                    "topic": topic, "replace": replace, "owner_email": user.get("email", "")},
             task_id=task_id,
         )
         return {"task_id": task_id, "status": "PENDING"}

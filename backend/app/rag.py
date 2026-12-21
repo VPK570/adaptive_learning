@@ -173,6 +173,10 @@ async def _commit_version(db, course_code: str, stage_code: str, title: str, doc
     ) or []
     if not rows:
         raise RuntimeError(f"Document version for {course_code}/{title} was not committed")
+    # A concurrent ingest of the same bytes can win the unique (course, hash) index: our
+    # transaction then failed silently and the row found above is the winner's. Our staged
+    # chunks were never moved, so drop them (after a real commit this matches nothing).
+    await _drop_staging(db, stage_code)
     for old in old_docs:
         old_path = old.get("file_path")
         if old_path and old_path != doc.get("file_path"):
