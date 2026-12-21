@@ -367,6 +367,22 @@
   padding: 0;
 }
 
+/* KaTeX maths: follow the theme text colour; long display equations scroll instead of widening the page. */
+.msgText :global(.katex) {
+  color: inherit;
+}
+
+.msgText :global(.katex-display) {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: var(--space-1) 0;
+  margin: var(--space-3) 0;
+}
+
+.msgText :global(.katex-error) {
+  color: var(--color-error);
+}
+
 .msgText blockquote {
   border-left: 3px solid var(--color-primary);
   padding-left: var(--space-4);

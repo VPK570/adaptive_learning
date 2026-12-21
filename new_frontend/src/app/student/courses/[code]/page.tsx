@@ -1,25 +1,50 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useCallback, use } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useLayoutEffect, use } from 'react';
 import { useRouter } from 'next/navigation';
-import { FileText, Send, BookOpen, Sparkles, Copy, ThumbsUp, ThumbsDown, Zap, ChevronDown, ImageIcon, X, Square, RefreshCw, ExternalLink, MessageSquare, Plus, Trash2 } from 'lucide-react';
+import Link from 'next/link';
+import axios from 'axios';
+import { FileText, Send, BookOpen, Sparkles, Copy, ThumbsUp, ThumbsDown, Zap, ChevronDown, ImageIcon, X, Square, RefreshCw, ExternalLink, MessageSquare, Plus, Trash2, Check, AlertTriangle, ListChecks } from 'lucide-react';
 import dynamic from 'next/dynamic';
 const ReactMarkdown = dynamic(() => import('react-markdown'), { ssr: false });
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { openAuthenticatedFile } from '@/lib/api/client';
-
-const BLOOM_LABELS = ['Remember', 'Understand', 'Apply', 'Analyze', 'Evaluate', 'Create'] as const;
 import AppShell from '@/app/components/AppShell';
 import ProgressBar from '@/app/components/ProgressBar';
 import Modal from '@/app/components/Modal';
 import CurriculumView from '@/app/components/CurriculumView';
 import { coursesApi } from '@/lib/api/courses';
-import { chatApi, ChatSocketError } from '@/lib/api/chat';
-import type { Course, ChatMessage, ChatSession, StudentCourseMap } from '@/lib/api/types';
+import { chatApi } from '@/lib/api/chat';
+import type { Course, ChatMessage as ApiChatMessage, ChatSession, StudentCourseMap } from '@/lib/api/types';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/app/components/ToastContext';
-import { announceBadges } from '@/lib/rewards';
+import { announceBadges, refreshRewards } from '@/lib/rewards';
+import { getErrorMessage } from '@/lib/errors';
 import styles from './CourseDetail.module.css';
+
+const BLOOM_LABELS = ['Remember', 'Understand', 'Apply', 'Analyze', 'Evaluate', 'Create'] as const;
+const BLOOM_OPTIONS: (number | null)[] = [null, 1, 2, 3, 4, 5, 6];
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_INPUT_LINES = 6;
+/** How close (px) to the bottom counts as "following" the conversation. */
+const STICK_THRESHOLD = 80;
+
+/** Client-side state carried on top of the API message shape. */
+type Msg = ApiChatMessage & {
+  /** Uploaded image ids of a question (`images` holds the signed display URLs); reused on Regenerate. */
+  imageIds?: string[];
+  /** Persisted on the server (has a real id that feedback/regenerate can use). */
+  saved?: boolean;
+  /** The student pressed Stop; the partial answer is shown but was not saved. */
+  stopped?: boolean;
+  /** Streaming failed; shown inline with a Retry button. */
+  error?: string;
+};
+
+type LoadError = { kind: 'not-found' | 'forbidden' | 'other'; message: string };
 
 function cite(text: string) {
   return text.replace(
@@ -28,22 +53,60 @@ function cite(text: string) {
   );
 }
 
+function bloomLabel(level: number | null) {
+  return level ? `L${level}: ${BLOOM_LABELS[level - 1]}` : 'Auto';
+}
+
 const CHIP_SUGGESTIONS = ['Explain further', 'Give a concrete example', 'Quiz me on this'];
 
-function historyMessages(history: ChatMessage[]): ChatMessage[] {
-  return (Array.isArray(history) ? history : []).map((h, i) => ({
-    id: h.id ?? i + 1,
-    role: h.role,
-    text: h.role === 'user' ? (() => { try { const p = JSON.parse(h.content || ''); return p.text || ''; } catch {} return h.content || ''; })() : (h.content || h.text || ''),
-    // Only server-signed URLs; legacy images without an ownership record are not shown.
-    images: h.role === 'user' ? (h.image_urls || []) : undefined,
-    helpful: h.helpful ?? null,
-  }));
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+// strict:'ignore' keeps KaTeX quiet about e.g. unicode in maths; bad TeX renders as an inline error.
+const REHYPE_PLUGINS: React.ComponentProps<typeof ReactMarkdown>['rehypePlugins'] = [[rehypeKatex, { strict: 'ignore' }]];
+
+/** remark-math understands $…$ and $$…$$; rewrite the \(…\) and \[…\] forms models also emit.
+ *  Code spans and fenced blocks are left untouched. */
+function normalizeMath(text: string) {
+  return text
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
+    .map((part, i) => (i % 2 === 1 ? part : part
+      .replace(/\\\[([\s\S]+?)\\\]/g, (_, m: string) => `\n$$\n${m.trim()}\n$$\n`)
+      .replace(/\\\(([\s\S]+?)\\\)/g, (_, m: string) => `$${m.trim()}$`)))
+    .join('');
+}
+
+const MARKDOWN_COMPONENTS = {
+  a: (props: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+};
+
+function parseUserContent(content: string): { text: string; images: string[] } {
+  try {
+    const p = JSON.parse(content);
+    if (p && typeof p === 'object' && typeof p.text === 'string') {
+      return { text: p.text, images: Array.isArray(p.images) ? p.images : [] };
+    }
+  } catch {}
+  return { text: content, images: [] };
+}
+
+function historyMessages(history: ApiChatMessage[]): Msg[] {
+  return (Array.isArray(history) ? history : []).map((h, i) => {
+    const user = h.role === 'user' ? parseUserContent(h.content || '') : null;
+    return {
+      id: h.id ?? i + 1,
+      role: h.role,
+      text: user ? user.text : (h.content || h.text || ''),
+      // Only server-signed URLs; legacy images without an ownership record are not shown.
+      images: user ? (h.image_urls || []) : undefined,
+      imageIds: user ? user.images : undefined,
+      helpful: h.helpful ?? null,
+      saved: h.id != null,
+    };
+  });
 }
 
 const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFeedback, onOpenSource, onCopy, isStreaming, onRegenerate, onChip }: {
-  msg: ChatMessage;
-  feedbackLoading: Record<string | number, boolean>;
+  msg: Msg;
+  feedbackLoading: boolean;
   onFeedback: (msgId: string | number, helpful: boolean) => void;
   onOpenSource: (path: string, page?: number) => void;
   onCopy: (text: string) => void;
@@ -51,6 +114,8 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
   onRegenerate?: () => void;
   onChip?: (text: string) => void;
 }) {
+  const text = msg.text || '';
+  const done = msg.role === 'assistant' && !isStreaming;
   return (
     <div className={`${styles.messageBubble} ${styles[msg.role]} ${isStreaming ? styles.streaming : ''}`}>
       <div className={styles.assistantContent}>
@@ -71,17 +136,17 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
             <div className={styles.thinkingContent}>{msg.thinkingText}</div>
           </details>
         )}
-        {isStreaming && !msg.text ? (
-          <div className={styles.typingIndicator}>
+        {isStreaming && !text ? (
+          <div className={styles.typingIndicator} aria-label="Generating answer">
             <span /><span /><span />
           </div>
-        ) : (
+        ) : text ? (
           <div className={styles.msgText}>
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>
-              {cite(msg.text)}
+            <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={MARKDOWN_COMPONENTS}>
+              {cite(normalizeMath(text))}
             </ReactMarkdown>
           </div>
-        )}
+        ) : null}
         {msg.sources && msg.sources.length > 0 && (
           <div className={styles.sourcesBlock}>
             <span className={styles.sourcesLabel}>Sources:</span>
@@ -99,35 +164,52 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
           </div>
         )}
         {msg.redacted && (
-          <div className={styles.unverifiedBanner}>
-            Parts of this answer were held back so you can work them out yourself. Ask for a hint if you get stuck.
+          <div className={styles.unverifiedBanner} role="status">
+            <span>Parts of this answer were held back so you can work them out yourself. Ask for a hint if you get stuck.</span>
           </div>
         )}
         {msg.verified === false && (
-          <div className={styles.unverifiedBanner}>
-            ⚠️ This answer may not be based on your course materials. {msg.verificationReason}
+          <div className={styles.unverifiedBanner} role="status">
+            <AlertTriangle size={16} className={styles.bannerIcon} aria-hidden="true" />
+            <span>This answer may not be based on your course materials. {msg.verificationReason}</span>
           </div>
         )}
-        {msg.role === 'assistant' && msg.text && !isStreaming && (
-          <div className={styles.msgActions}>
+        {done && msg.error && (
+          <div className={styles.errorBanner} role="alert">
+            <AlertTriangle size={16} className={styles.bannerIcon} aria-hidden="true" />
+            <span className={styles.errorText}>{msg.error}</span>
             {onRegenerate && (
-              <button className={styles.msgActionBtn} onClick={onRegenerate}>
+              <button type="button" className={styles.retryBtn} onClick={onRegenerate}>
+                <RefreshCw size={14} /> Retry
+              </button>
+            )}
+          </div>
+        )}
+        {done && text && !msg.error && (
+          <div className={styles.msgActions}>
+            {msg.stopped && <span className={styles.stoppedLabel}>Stopped</span>}
+            {onRegenerate && (
+              <button type="button" className={styles.msgActionBtn} onClick={onRegenerate}>
                 <RefreshCw size={14} /> Regenerate
               </button>
             )}
-            <button className={styles.msgActionBtn} onClick={() => onCopy(msg.text)}><Copy size={14} /> Copy</button>
-            <button className={`${styles.msgActionBtn} ${msg.helpful === true ? styles.msgActionActive : ''}`} onClick={() => onFeedback(msg.id, true)} disabled={feedbackLoading[msg.id]}>
-              <ThumbsUp size={14} /> {feedbackLoading[msg.id] ? '...' : 'Helpful'}
-            </button>
-            <button className={`${styles.msgActionBtn} ${msg.helpful === false ? styles.msgActionActive : ''}`} onClick={() => onFeedback(msg.id, false)} disabled={feedbackLoading[msg.id]}>
-              <ThumbsDown size={14} /> {feedbackLoading[msg.id] ? '...' : 'Not helpful'}
-            </button>
+            <button type="button" className={styles.msgActionBtn} onClick={() => onCopy(text)}><Copy size={14} /> Copy</button>
+            {msg.saved && (
+              <>
+                <button type="button" className={`${styles.msgActionBtn} ${msg.helpful === true ? styles.msgActionActive : ''}`} onClick={() => onFeedback(msg.id, true)} disabled={feedbackLoading} aria-pressed={msg.helpful === true}>
+                  <ThumbsUp size={14} /> Helpful
+                </button>
+                <button type="button" className={`${styles.msgActionBtn} ${msg.helpful === false ? styles.msgActionActive : ''}`} onClick={() => onFeedback(msg.id, false)} disabled={feedbackLoading} aria-pressed={msg.helpful === false}>
+                  <ThumbsDown size={14} /> Not helpful
+                </button>
+              </>
+            )}
           </div>
         )}
-        {msg.role === 'assistant' && msg.text && !isStreaming && onChip && (
+        {done && text && !msg.error && !msg.stopped && onChip && (
           <div className={styles.chipRow}>
             {CHIP_SUGGESTIONS.map(c => (
-              <button key={c} className={styles.chipBtn} onClick={() => onChip(c)}>{c}</button>
+              <button type="button" key={c} className={styles.chipBtn} onClick={() => onChip(c)}>{c}</button>
             ))}
           </div>
         )}
@@ -136,30 +218,150 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
   );
 });
 
+/** Bloom-level picker. Opens upward from the composer, keyboard and screen-reader friendly. */
+function BloomPicker({ value, onChange }: { value: number | null; onChange: (level: number | null) => void }) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const listId = 'bloom-listbox';
+
+  const openMenu = useCallback((index?: number) => {
+    setActive(index ?? Math.max(0, BLOOM_OPTIONS.indexOf(value)));
+    setOpen(true);
+  }, [value]);
+
+  const close = useCallback((refocus: boolean) => {
+    setOpen(false);
+    if (refocus) toggleRef.current?.focus();
+  }, []);
+
+  const choose = useCallback((index: number) => {
+    onChange(BLOOM_OPTIONS[index]);
+    close(true);
+  }, [onChange, close]);
+
+  useEffect(() => {
+    if (!open) return;
+    listRef.current?.focus();
+    const onDown = (e: MouseEvent | TouchEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) close(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('touchstart', onDown);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('touchstart', onDown);
+    };
+  }, [open, close]);
+
+  useEffect(() => {
+    if (!open) return;
+    listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [open, active]);
+
+  const onListKeyDown = (e: React.KeyboardEvent) => {
+    const last = BLOOM_OPTIONS.length - 1;
+    switch (e.key) {
+      case 'ArrowDown': e.preventDefault(); setActive(a => Math.min(last, a + 1)); break;
+      case 'ArrowUp': e.preventDefault(); setActive(a => Math.max(0, a - 1)); break;
+      case 'Home': e.preventDefault(); setActive(0); break;
+      case 'End': e.preventDefault(); setActive(last); break;
+      case 'Enter':
+      case ' ': e.preventDefault(); choose(active); break;
+      case 'Escape': e.preventDefault(); close(true); break;
+      case 'Tab': close(false); break;
+    }
+  };
+
+  const onToggleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      openMenu();
+    }
+  };
+
+  return (
+    <div className={styles.bloomSelector} ref={rootRef}>
+      <button
+        ref={toggleRef}
+        type="button"
+        className={styles.bloomToggle}
+        onClick={() => (open ? close(false) : openMenu())}
+        onKeyDown={onToggleKeyDown}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-label={`Bloom level: ${bloomLabel(value)}`}
+      >
+        {bloomLabel(value)}
+        <ChevronDown size={14} className={open ? styles.bloomChevronOpen : undefined} />
+      </button>
+      {open && (
+        <ul
+          ref={listRef}
+          id={listId}
+          role="listbox"
+          tabIndex={-1}
+          aria-label="Bloom level"
+          aria-activedescendant={`bloom-opt-${active}`}
+          className={styles.bloomDropdown}
+          onKeyDown={onListKeyDown}
+        >
+          {BLOOM_OPTIONS.map((level, i) => {
+            const selected = level === value;
+            return (
+              <li
+                key={i}
+                id={`bloom-opt-${i}`}
+                data-index={i}
+                role="option"
+                aria-selected={selected}
+                className={`${styles.bloomOption} ${i === active ? styles.bloomOptionActive : ''} ${selected ? styles.bloomOptionSelected : ''}`}
+                onMouseEnter={() => setActive(i)}
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => choose(i)}
+              >
+                <span>{level ? bloomLabel(level) : 'Auto (detect)'}</span>
+                {selected && <Check size={14} aria-hidden="true" />}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export default function CourseDetailPage({ params }: { params: Promise<{ code: string }> }) {
   const { showToast } = useToast();
-  const queryClient = useQueryClient();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { code } = use(params);
   const [course, setCourse] = useState<Course | null>(null);
+  const [loadError, setLoadError] = useState<LoadError | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [studentMap, setStudentMap] = useState<StudentCourseMap | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<Msg[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
   // History failure is non-fatal: the course still loads and the chat shows an inline retry.
   const [historyError, setHistoryError] = useState(false);
   const [bloomLevel, setBloomLevel] = useState<number | null>(null);
-  const [bloomOpen, setBloomOpen] = useState(false);
   const [imageIds, setImageIds] = useState<string[]>([]);
   const [imagePreviews, setImagePreviews] = useState<{ id: string; url: string; signedUrl: string | null; name: string }[]>([]);
   const [uploading, setUploading] = useState(false);
   const [feedbackLoading, setFeedbackLoading] = useState<Record<string | number, boolean>>({});
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const chatBodyRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const wsRef = useRef<{ close: () => void; cancel: () => void; regenerate: () => void } | null>(null);
+  const wsRef = useRef<{ close: () => void; cancel: () => void } | null>(null);
+  const busyRef = useRef(false);
+  const sessionRequestRef = useRef(0);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [selectedDocs, setSelectedDocs] = useState<string[]>([]);
@@ -180,7 +382,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
           sessionId = (await chatApi.createSession(code)).session_id;
         }
         if (controller.signal.aborted) return;
-        let history: ChatMessage[] | null = null;
+        let history: ApiChatMessage[] | null = null;
         try {
           history = await chatApi.getHistory(code, sessionId);
         } catch {
@@ -191,11 +393,20 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         setStudentMap(map);
         setSessions(courseSessions);
         setActiveSessionId(sessionId);
+        stickToBottomRef.current = true;
         setHistoryError(history === null);
         setMessages(history ? historyMessages(history) : []);
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setLoadError('Could not load this course.');
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+        if (status === 404) {
+          setLoadError({ kind: 'not-found', message: `There is no course with the code "${code}".` });
+        } else if (status === 403) {
+          setLoadError({ kind: 'forbidden', message: "You're not enrolled in this course." });
+        } else {
+          setLoadError({ kind: 'other', message: getErrorMessage(err, "Couldn't load this course.") });
+        }
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
@@ -205,6 +416,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     queryKey: ['topics', code],
     queryFn: () => coursesApi.getStructuredTopics(code),
     staleTime: 30_000,
+    enabled: !!course,
   });
 
   // Approved curriculum only; drafts never reach students.
@@ -212,6 +424,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     queryKey: ['curriculum', code],
     queryFn: () => coursesApi.getCurriculum(code),
     staleTime: 60_000,
+    enabled: !!course,
   });
   const [showCurriculum, setShowCurriculum] = useState(false);
 
@@ -232,9 +445,29 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     return groups;
   }, [structuredTopics, curriculum]);
 
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  // Follow new content only while the student is already at the bottom, and only
+  // scroll the message list itself (never the page).
+  useLayoutEffect(() => {
+    const el = chatBodyRef.current;
+    if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+  }, [messages, loading]);
+
+  const handleChatScroll = useCallback(() => {
+    const el = chatBodyRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_THRESHOLD;
+  }, []);
+
+  // Auto-grow the composer up to MAX_INPUT_LINES, then scroll inside it.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 24;
+    const max = lineHeight * MAX_INPUT_LINES;
+    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+    el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
+  }, [inputValue]);
 
   const refreshSessions = useCallback(async () => {
     try { setSessions(await chatApi.listSessions(code)); } catch {}
@@ -242,15 +475,20 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
 
   const openSession = useCallback(async (sessionId: string) => {
     if (streaming) return;
+    const requestId = ++sessionRequestRef.current;
     setActiveSessionId(sessionId);
     setLoading(true);
+    let next: Msg[] = [];
+    let failed = false;
     try {
-      setMessages(historyMessages(await chatApi.getHistory(code, sessionId)));
-      setHistoryError(false);
+      next = historyMessages(await chatApi.getHistory(code, sessionId));
     } catch {
-      setMessages([]);
-      setHistoryError(true);
+      failed = true;
     }
+    if (requestId !== sessionRequestRef.current) return;
+    stickToBottomRef.current = true;
+    setHistoryError(failed);
+    setMessages(next);
     setLoading(false);
   }, [code, streaming]);
 
@@ -258,11 +496,12 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     if (streaming) return;
     try {
       const created = await chatApi.createSession(code);
+      sessionRequestRef.current++;
       setActiveSessionId(created.session_id);
       setMessages([]);
       setHistoryError(false);
-    } catch {
-      showToast('Failed to start a new chat', 'error');
+    } catch (err) {
+      showToast(getErrorMessage(err, 'Failed to start a new chat'), 'error');
     }
   }, [code, streaming, showToast]);
 
@@ -277,122 +516,145 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         await openSession(remaining[0].session_id);
       } else {
         const created = await chatApi.createSession(code);
+        sessionRequestRef.current++;
         setActiveSessionId(created.session_id);
         setMessages([]);
         setHistoryError(false);
       }
-    } catch {
-      showToast('Failed to delete conversation', 'error');
+    } catch (err) {
+      showToast(getErrorMessage(err, 'Failed to delete conversation'), 'error');
     }
   }, [activeSessionId, code, openSession, sessions, showToast, streaming]);
 
   const handleImageSelect = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    if (fileInputRef.current) fileInputRef.current.value = '';
     if (!file || !activeSessionId) return;
+    if (!['image/jpeg', 'image/png'].includes(file.type)) {
+      showToast('Only JPEG or PNG images can be attached.', 'error');
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      showToast('Images must be 5 MB or smaller.', 'error');
+      return;
+    }
     setUploading(true);
     try {
       const { image_id: imageId, url: signedUrl } = await chatApi.uploadImage(file, code, activeSessionId);
       setImageIds(prev => [...prev, imageId]);
       setImagePreviews(prev => [...prev, { id: imageId, url: URL.createObjectURL(file), signedUrl, name: file.name }]);
-    } catch {
-      showToast('Image upload failed. Use a JPEG or PNG under 5MB and try again.', 'error');
+    } catch (err) {
+      showToast(getErrorMessage(err, 'Image upload failed. Use a JPEG or PNG under 5MB and try again.'), 'error');
     }
     setUploading(false);
-    if (fileInputRef.current) fileInputRef.current.value = '';
   }, [activeSessionId, code, showToast]);
 
   const removeImage = useCallback((id: string) => {
     setImageIds(prev => prev.filter(i => i !== id));
-    setImagePreviews(prev => { const p = prev.filter(x => x.id !== id); return p; });
+    setImagePreviews(prev => {
+      prev.filter(x => x.id === id).forEach(x => URL.revokeObjectURL(x.url));
+      return prev.filter(x => x.id !== id);
+    });
   }, []);
 
   useEffect(() => {
     return () => wsRef.current?.close();
   }, []);
 
-  const handleSend = useCallback((overrideText?: string) => {
-    const userText = overrideText ?? inputValue;
-    if ((!userText.trim() && imageIds.length === 0) || streaming || !course || !activeSessionId) return;
-    if (selectedDocs.length === 0 && selectedTopics.length === 0) return;
-    const userMsg: ChatMessage = {
-      id: crypto.randomUUID(), role: 'user', text: userText,
-      images: imagePreviews.map(p => p.signedUrl).filter((u): u is string => !!u),
-    };
-    setMessages(prev => [...prev, userMsg]);
-    setInputValue('');
-    setImageIds([]);
-    setImagePreviews([]);
-    setStreaming(true);
-
+  /** Append the question and an empty answer bubble, then stream the answer into it. */
+  const startStream = useCallback((userText: string, images: string[], imageUrls: string[]) => {
+    if (!activeSessionId) return;
+    const userMsg: Msg = { id: crypto.randomUUID(), role: 'user', text: userText, images: [...imageUrls], imageIds: [...images] };
     const assistantId = crypto.randomUUID();
-    setMessages(prev => [...prev, { id: assistantId, role: 'assistant', text: '', thinkingText: '' }]);
+    stickToBottomRef.current = true;
+    setMessages(prev => [...prev, userMsg, { id: assistantId, role: 'assistant', text: '', thinkingText: '' }]);
+    setStreaming(true);
+    busyRef.current = true;
+
+    const update = (fn: (m: Msg) => Msg) =>
+      setMessages(prev => prev.map(m => (m.id === assistantId ? fn(m) : m)));
+    let finished = false;
+    const finish = () => {
+      finished = true;
+      busyRef.current = false;
+      setStreaming(false);
+    };
 
     wsRef.current?.close();
-    wsRef.current = chatApi.queryWebSocket(
+    const handle = chatApi.queryWebSocket(
       {
         question: userText, course_code: code, session_id: activeSessionId,
-        bloom_level: bloomLevel, image_ids: imageIds.length > 0 ? imageIds : undefined,
+        bloom_level: bloomLevel, image_ids: images.length > 0 ? images : undefined,
+        // No ticks means "all course materials"; ticks narrow the search.
         source_titles: selectedDocs.length > 0 ? selectedDocs : undefined,
         topics: selectedTopics.length > 0 ? selectedTopics : undefined,
       },
       {
         onThinking: (content) => {
-          setMessages(prev => prev.map(m =>
-            m.id === assistantId ? { ...m, thinkingText: (m.thinkingText || '') + content } : m
-          ));
+          if (!finished) update(m => ({ ...m, thinkingText: (m.thinkingText || '') + content }));
         },
         onContent: (content) => {
-          setMessages(prev => prev.map(m =>
-            m.id === assistantId ? { ...m, text: (m.text || '') + content } : m
-          ));
+          if (!finished) update(m => ({ ...m, text: (m.text || '') + content }));
         },
+        // Output guardrails rewrote an already-streamed answer.
         onReplace: (content) => {
-          setMessages(prev => prev.map(m => m.id === assistantId ? { ...m, text: content } : m));
+          if (!finished) update(m => ({ ...m, text: content }));
         },
         onMetadata: (meta) => {
-          setMessages(prev => prev.map(m =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  sources: ((meta.cited_sources || meta.sources || []) as Array<Record<string, unknown>>).map(s => ({ file: (s.source_title || s.file) as string, page: s.page as number, file_url: s.file_url as string })),
-                  verified: meta.verified as boolean,
-                  verificationReason: meta.verification_reason as string,
-                  redacted: meta.redacted as boolean,
-                }
-              : m
-          ));
+          if (finished) return;
+          update(m => ({
+            ...m,
+            sources: ((meta.cited_sources || meta.sources || []) as Array<Record<string, unknown>>).map(s => ({ file: (s.source_title || s.file) as string, page: s.page as number, file_url: s.file_url as string })),
+            verified: meta.verified as boolean,
+            verificationReason: meta.verification_reason as string,
+            redacted: meta.redacted as boolean,
+          }));
         },
         onDone: (messageId, rewards) => {
-          // Tutor XP is small and frequent, so only new badges get a toast here.
+          if (finished) return;
+          finish();
+          handle.close();
           announceBadges(showToast, rewards?.new_badges);
-          if (rewards?.xp_awarded) queryClient.invalidateQueries({ queryKey: ['rewards'] });
-          setMessages(prev => prev
-            .filter(m => m.id !== assistantId || m.text)
-            .map(m => m.id === assistantId && messageId ? { ...m, id: messageId } : m));
-          setStreaming(false);
+          if (rewards) refreshRewards(queryClient);
+          setMessages(prev => prev.map(m => {
+            if (m.id !== assistantId) return m;
+            if (!m.text) return { ...m, error: 'No answer was returned. Please try again.' };
+            return messageId ? { ...m, id: messageId, saved: true } : m;
+          }));
           refreshSessions();
         },
         onCancel: () => {
-          setMessages(prev => prev.filter(m => m.id !== assistantId || m.text));
-          setStreaming(false);
+          if (finished) return;
+          finish();
+          setMessages(prev => prev.flatMap(m => {
+            if (m.id !== assistantId) return [m];
+            return m.text ? [{ ...m, stopped: true }] : [];
+          }));
         },
         onError: (err) => {
-          const limitErr = err instanceof ChatSocketError ? err : null;
-          // "busy" means an answer is still streaming on this socket: leave it alone.
-          if (limitErr?.code === 'busy') {
-            showToast(err.message, 'error');
-            return;
-          }
-          setMessages(prev => prev.filter(m => m.id !== assistantId || m.text));
-          setStreaming(false);
-          showToast(err.message || 'The answer could not be completed. Please try again.', 'error');
+          if (finished) return;
+          finish();
+          // Limit errors ("busy", "rate_limited") keep the socket open server-side; this question
+          // was not accepted, so show it inline with Retry like any other failure.
+          update(m => ({ ...m, error: getErrorMessage(err, 'Something went wrong while answering.') }));
         },
       },
     );
-  }, [inputValue, streaming, course, code, activeSessionId, imageIds, imagePreviews, bloomLevel, selectedDocs, selectedTopics, refreshSessions, showToast, queryClient]);
+    wsRef.current = handle;
+  }, [code, activeSessionId, bloomLevel, selectedDocs, selectedTopics, refreshSessions, showToast, queryClient]);
+
+  const handleSend = useCallback((overrideText?: string) => {
+    const userText = overrideText ?? inputValue;
+    if ((!userText.trim() && imageIds.length === 0) || busyRef.current || !course || !activeSessionId) return;
+    setInputValue('');
+    setImageIds([]);
+    const imageUrls = imagePreviews.map(p => p.signedUrl).filter((u): u is string => !!u);
+    setImagePreviews(prev => { prev.forEach(p => URL.revokeObjectURL(p.url)); return []; });
+    startStream(userText, imageIds, imageUrls);
+  }, [inputValue, imageIds, imagePreviews, course, activeSessionId, startStream]);
 
   const handleOpenSource = useCallback((path: string, page?: number) => {
-    openAuthenticatedFile(path, page).catch(() => showToast('Failed to open PDF', 'error'));
+    openAuthenticatedFile(path, page).catch((err) => showToast(getErrorMessage(err, 'Failed to open PDF'), 'error'));
   }, [showToast]);
 
   const handleCopy = useCallback((text: string) => {
@@ -408,22 +670,39 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
       await chatApi.messageFeedback(msgId, helpful);
       setMessages(prev => prev.map(m => m.id === msgId ? { ...m, helpful } : m));
       showToast('Feedback recorded', 'success');
-    } catch {
-      showToast('Failed to record feedback', 'error');
+    } catch (err) {
+      showToast(getErrorMessage(err, 'Failed to record feedback'), 'error');
     }
     setFeedbackLoading(prev => ({ ...prev, [msgId]: false }));
   }, [feedbackLoading, showToast]);
 
-  const handleRegenerate = useCallback(() => {
-    if (streaming || !wsRef.current) return;
-    const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
-    if (!lastAssistant) return;
-    setMessages(prev => prev.map(m =>
-      m.id === lastAssistant.id ? { ...m, text: '', thinkingText: '', sources: undefined } : m
-    ));
-    setStreaming(true);
-    wsRef.current.regenerate();
-  }, [streaming, messages]);
+  /** Regenerate / Retry: drop the last question + answer (server copy too) and ask again. */
+  const handleRegenerate = useCallback(async () => {
+    if (busyRef.current || !course || !activeSessionId) return;
+    const lastIdx = messages.length - 1;
+    const lastAssistant = messages[lastIdx];
+    if (!lastAssistant || lastAssistant.role !== 'assistant') return;
+    let userIdx = lastIdx - 1;
+    while (userIdx >= 0 && messages[userIdx].role !== 'user') userIdx--;
+    if (userIdx < 0) return;
+    const question = messages[userIdx];
+
+    busyRef.current = true;
+    if (lastAssistant.saved) {
+      try {
+        await chatApi.deleteMessage(lastAssistant.id);
+      } catch (err) {
+        const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+        if (status !== 404) {
+          busyRef.current = false;
+          showToast(getErrorMessage(err, "Couldn't regenerate this answer"), 'error');
+          return;
+        }
+      }
+    }
+    setMessages(prev => prev.slice(0, userIdx));
+    startStream(question.text || '', question.imageIds || [], question.images || []);
+  }, [messages, course, activeSessionId, startStream, showToast]);
 
   const handleChip = useCallback((text: string) => {
     handleSend(text);
@@ -432,6 +711,11 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   const handleStop = useCallback(() => {
     wsRef.current?.cancel();
   }, []);
+
+  const handleBack = useCallback(() => {
+    if (window.history.length > 1) router.back();
+    else router.push('/student/dashboard');
+  }, [router]);
 
   const breadcrumbs = [
     { label: 'Dashboard', href: '/student/dashboard' },
@@ -451,16 +735,63 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     ? studentMap?.topics?.find(t => t.topic_id === nextTopic.topic_id)?.topic_name
     : undefined;
 
+  // A freshly created conversation has no messages yet, so the server doesn't list it.
+  const visibleSessions: ChatSession[] = activeSessionId && !sessions.some(s => s.session_id === activeSessionId)
+    ? [{ session_id: activeSessionId, title: 'New chat', message_count: 0 } as ChatSession, ...sessions]
+    : sessions;
+
+  const filterCount = selectedDocs.length + selectedTopics.length;
+  const scopeLabel = filterCount === 0
+    ? 'All course materials'
+    : [
+        selectedDocs.length ? `${selectedDocs.length} document${selectedDocs.length === 1 ? '' : 's'}` : '',
+        selectedTopics.length ? `${selectedTopics.length} topic${selectedTopics.length === 1 ? '' : 's'}` : '',
+      ].filter(Boolean).join(', ');
+  const clearFilters = () => { setSelectedDocs([]); setSelectedTopics([]); };
+
+  if (loadError) {
+    return (
+      <AppShell navRole="student" activeNavKey="dashboard" topBarVariant="breadcrumbBack"
+        breadcrumbs={[{ label: 'Dashboard', href: '/student/dashboard' }, { label: code }]} onBack={handleBack}>
+        <div className={styles.loadError} role="alert">
+          <h2 className={styles.courseTitle}>
+            {loadError.kind === 'not-found' ? 'Course not found' : loadError.kind === 'forbidden' ? 'No access to this course' : "Couldn't load this course"}
+          </h2>
+          <p className={styles.courseMeta}>{loadError.message}</p>
+          <div className={styles.loadErrorActions}>
+            {loadError.kind === 'other' && (
+              <button type="button" className={styles.retryBtn} onClick={() => { setLoadError(null); setLoading(true); setReloadKey(k => k + 1); }}>
+                <RefreshCw size={14} /> Try again
+              </button>
+            )}
+            <Link href="/student/dashboard" className={styles.retryBtn}>Back to dashboard</Link>
+          </div>
+        </div>
+      </AppShell>
+    );
+  }
+
   return (
     <AppShell
       navRole="student"
-      activeNavKey="courses"
+      activeNavKey="dashboard"
       topBarVariant="breadcrumbBack"
       breadcrumbs={breadcrumbs}
-      onBack={() => router.back()}
+      onBack={handleBack}
     >
       <div className={styles.layout}>
-        <aside className={styles.materialsPanel}>
+        <button
+          type="button"
+          className={styles.panelToggle}
+          onClick={() => setSourcesOpen(o => !o)}
+          aria-expanded={sourcesOpen}
+          aria-controls="course-panel"
+        >
+          <ListChecks size={16} />
+          <span className={styles.panelToggleText}>Conversations &amp; sources · {scopeLabel}</span>
+          <ChevronDown size={16} className={sourcesOpen ? styles.bloomChevronOpen : undefined} />
+        </button>
+        <aside id="course-panel" className={`${styles.materialsPanel} ${sourcesOpen ? '' : styles.panelCollapsed}`}>
           <div className={styles.courseHeader}>
             <h2 className={styles.courseTitle}>{course?.course_name || code}</h2>
             <p className={styles.courseMeta}>{course?.description || ''}</p>
@@ -484,25 +815,28 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
                 <MessageSquare size={16} />
                 <span>Conversations</span>
               </h3>
-              <button className={styles.newChatBtn} onClick={handleNewSession} disabled={streaming} title="New chat" aria-label="New chat">
+              <button type="button" className={styles.newChatBtn} onClick={handleNewSession} disabled={streaming} title="New chat" aria-label="New chat">
                 <Plus size={16} />
               </button>
             </div>
-            {sessions.length === 0 ? (
+            {visibleSessions.length === 0 ? (
               <p className={styles.sessionEmpty}>No conversations yet.</p>
             ) : (
-              sessions.map(session => (
+              visibleSessions.map(session => (
                 <div key={session.session_id} className={`${styles.sessionItem} ${session.session_id === activeSessionId ? styles.sessionActive : ''}`}>
-                  <button className={styles.sessionOpen} onClick={() => openSession(session.session_id)} disabled={streaming}>
+                  <button type="button" className={styles.sessionOpen} onClick={() => openSession(session.session_id)} disabled={streaming}
+                    title={session.title} aria-current={session.session_id === activeSessionId ? 'true' : undefined}>
                     <span className={styles.sessionTitle}>{session.title}</span>
                     <span className={styles.sessionMeta}>
                       {session.message_count} message{session.message_count === 1 ? '' : 's'}
                       {session.updated_at ? ` · ${new Date(session.updated_at).toLocaleDateString()}` : ''}
                     </span>
                   </button>
-                  <button className={styles.sessionDelete} onClick={() => handleDeleteSession(session.session_id)} disabled={streaming} title="Delete conversation" aria-label="Delete conversation">
-                    <Trash2 size={14} />
-                  </button>
+                  {session.message_count > 0 && (
+                    <button type="button" className={styles.sessionDelete} onClick={() => handleDeleteSession(session.session_id)} disabled={streaming} title="Delete conversation" aria-label="Delete conversation">
+                      <Trash2 size={14} />
+                    </button>
+                  )}
                 </div>
               ))
             )}
@@ -510,13 +844,14 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
 
           <div className={styles.materialsList}>
             <h3 className={styles.materialsTitle}>
-              <BookOpen size={16} />
+              <FileText size={16} />
               <span>Documents</span>
             </h3>
             {materials.length === 0 ? (
               <p className={styles.matEmpty}>No materials uploaded yet.</p>
             ) : (
               <>
+                <p className={styles.filterHint}>Leave everything unticked to use all materials.</p>
                 <label className={styles.sourceItem}>
                   <input
                     type="checkbox"
@@ -546,11 +881,13 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
                         );
                       }}
                     />
-                    <span className={styles.sourceName}>{mat.name}</span>
+                    <span className={styles.sourceName} title={mat.name}>{mat.name}</span>
                     {mat.file_url && (
                       <button
                         type="button"
                         className={styles.sourceLink}
+                        aria-label={`Open ${mat.name}`}
+                        title="Open document"
                         onClick={e => { e.preventDefault(); e.stopPropagation(); handleOpenSource(mat.file_url!, 1); }}
                       >
                         <ExternalLink size={14} />
@@ -591,8 +928,8 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
               {topicGroups.map(group => (
                 <React.Fragment key={group.key}>
                   {group.label && <div className={styles.moduleLabel}>{group.label}</div>}
-                  {group.topics.map(topic => (
-                    <label key={topic.topic_name} className={styles.sourceItem}>
+                  {group.topics.map((topic, i) => (
+                    <label key={`${i}-${topic.topic_name}`} className={styles.sourceItem}>
                       <input
                         type="checkbox"
                         className={styles.sourceCheckbox}
@@ -605,7 +942,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
                           );
                         }}
                       />
-                      <span className={styles.sourceName}>{topic.topic_name}</span>
+                      <span className={styles.sourceName} title={topic.topic_name}>{topic.topic_name}</span>
                     </label>
                   ))}
                 </React.Fragment>
@@ -624,101 +961,97 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
             <h2 className={styles.chatTitle}>AI Study Assistant</h2>
           </div>
 
-          <div className={styles.chatBody}>
+          <div className={styles.chatBody} ref={chatBodyRef} onScroll={handleChatScroll}>
             {loading ? (
               <div style={{ padding: 'var(--space-6)', display: 'flex', flexDirection: 'column', gap: 'var(--space-3)' }}>
                 <div style={{ height: 48, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container)', animation: 'pulse 1.5s infinite', width: '60%' }} />
                 <div style={{ height: 48, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container)', animation: 'pulse 1.5s infinite', width: '40%' }} />
                 <div style={{ height: 48, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container)', animation: 'pulse 1.5s infinite', width: '50%' }} />
               </div>
-            ) : loadError ? (
-              <div role="alert" style={{ padding: 'var(--space-6)', display: 'flex', flexDirection: 'column', gap: 'var(--space-3)', alignItems: 'flex-start' }}>
-                <p className={styles.msgText}>{loadError}</p>
-                <button className={styles.imageBtn} onClick={() => { setLoadError(null); setLoading(true); setReloadKey(k => k + 1); }}>
-                  <RefreshCw size={16} /> Retry
+            ) : historyError && messages.length === 0 && activeSessionId ? (
+              <div className={styles.errorBanner} role="alert">
+                <AlertTriangle size={16} className={styles.bannerIcon} aria-hidden="true" />
+                <span className={styles.errorText}>Couldn&apos;t load this conversation&apos;s history.</span>
+                <button type="button" className={styles.retryBtn} onClick={() => openSession(activeSessionId)}>
+                  <RefreshCw size={14} /> Retry
                 </button>
               </div>
+            ) : messages.length === 0 ? (
+              <p className={styles.msgText}>Ask a question about your course materials.</p>
             ) : (
-              <>
-                {historyError && activeSessionId && (
-                  <div role="alert" style={{ padding: 'var(--space-4) var(--space-6)', display: 'flex', gap: 'var(--space-3)', alignItems: 'center', flexWrap: 'wrap' }}>
-                    <p className={styles.msgText}>Couldn&apos;t load this conversation&apos;s history.</p>
-                    <button className={styles.imageBtn} onClick={() => openSession(activeSessionId)}>
-                      <RefreshCw size={16} /> Retry
-                    </button>
-                  </div>
-                )}
-                {messages.length === 0 ? (
-                  !historyError && <p className={styles.msgText}>Ask a question about your course materials.</p>
-                ) : (
-              messages.map((msg, idx) => (
-                <ChatMessage key={msg.id} msg={msg} feedbackLoading={feedbackLoading} onFeedback={handleFeedback}
-                  onOpenSource={handleOpenSource} onCopy={handleCopy}
-                  isStreaming={streaming && idx === messages.length - 1 && msg.role === 'assistant'}
-                  onRegenerate={idx === messages.length - 1 && msg.role === 'assistant' && !streaming ? handleRegenerate : undefined}
-                  onChip={idx === messages.length - 1 && msg.role === 'assistant' && !streaming ? handleChip : undefined} />
-              ))
-                )}
-              </>
+              messages.map((msg, idx) => {
+                const isLast = idx === messages.length - 1;
+                return (
+                  <ChatMessage key={msg.id} msg={msg} feedbackLoading={!!feedbackLoading[msg.id]} onFeedback={handleFeedback}
+                    onOpenSource={handleOpenSource} onCopy={handleCopy}
+                    isStreaming={streaming && isLast && msg.role === 'assistant'}
+                    onRegenerate={isLast && msg.role === 'assistant' && !streaming ? handleRegenerate : undefined}
+                    onChip={isLast && msg.role === 'assistant' && !streaming ? handleChip : undefined} />
+                );
+              })
             )}
-            <div ref={chatEndRef} />
           </div>
 
           <div className={styles.chatInputArea}>
-            <div className={styles.bloomSelector}>
-              <button className={styles.bloomToggle} onClick={() => setBloomOpen(!bloomOpen)}>
-                {bloomLevel ? `L${bloomLevel}: ${BLOOM_LABELS[bloomLevel - 1]}` : 'Auto'}
-                <ChevronDown size={14} />
-              </button>
-              {bloomOpen && (
-                <div className={styles.bloomDropdown}>
-                  <button className={styles.bloomOption} onClick={() => { setBloomLevel(null); setBloomOpen(false); }}>Auto (detect)</button>
-                  {[1,2,3,4,5,6].map(l => (
-                    <button key={l} className={styles.bloomOption} onClick={() => { setBloomLevel(l); setBloomOpen(false); }}>
-                      L{l}: {BLOOM_LABELS[l - 1]}
-                    </button>
-                  ))}
-                </div>
-              )}
+            <div className={styles.composerBar}>
+              <BloomPicker value={bloomLevel} onChange={setBloomLevel} />
+              <span className={styles.scopeHint}>
+                Searching: {scopeLabel}
+                {filterCount > 0 && (
+                  <button type="button" className={styles.scopeClear} onClick={clearFilters}>Use all</button>
+                )}
+              </span>
             </div>
-            {selectedDocs.length === 0 && selectedTopics.length === 0 && (
-              <p className={styles.noSourcesHint}>Select at least one document or topic from the sidebar to start chatting.</p>
-            )}
             {imagePreviews.length > 0 && (
               <div className={styles.previewRow}>
                 {imagePreviews.map(p => (
                   <div key={p.id} className={styles.previewChip}>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={p.url} alt={p.name} className={styles.previewThumb} />
-                    <button className={styles.previewRemove} onClick={() => removeImage(p.id)}><X size={14} /></button>
+                    <button type="button" className={styles.previewRemove} onClick={() => removeImage(p.id)} aria-label={`Remove ${p.name}`} title="Remove image"><X size={14} /></button>
                   </div>
                 ))}
               </div>
             )}
             <div className={styles.inputWrapper}>
               <textarea
+                ref={inputRef}
                 className={styles.chatInput}
-                placeholder={selectedDocs.length === 0 && selectedTopics.length === 0 ? "Select sources above to start..." : "Ask about your course materials..."}
+                placeholder="Ask about your course materials..."
+                aria-label="Ask a question"
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    handleSend();
+                  }
+                }}
                 rows={1}
-                disabled={selectedDocs.length === 0 && selectedTopics.length === 0}
+                disabled={!course}
               />
               <input ref={fileInputRef} type="file" accept="image/jpeg,image/png" hidden onChange={handleImageSelect} />
-              <button className={styles.imageBtn} onClick={() => fileInputRef.current?.click()} disabled={streaming || uploading || imageIds.length >= 5 || (selectedDocs.length === 0 && selectedTopics.length === 0)}>
-                <ImageIcon size={18} />
+              <button
+                type="button"
+                className={styles.imageBtn}
+                onClick={() => fileInputRef.current?.click()}
+                disabled={streaming || uploading || imageIds.length >= 5 || !activeSessionId}
+                aria-label={uploading ? 'Uploading image' : 'Attach image'}
+                title={imageIds.length >= 5 ? 'Up to 5 images per question' : 'Attach image (JPEG or PNG, up to 5 MB)'}
+              >
+                {uploading ? <RefreshCw size={18} className={styles.spin} /> : <ImageIcon size={18} />}
               </button>
               <button
+                type="button"
                 className={`${styles.sendBtn} ${streaming ? styles.stopActive : (inputValue.trim() || imageIds.length > 0) ? styles.sendActive : ''}`}
                 onClick={streaming ? handleStop : () => handleSend()}
-                disabled={streaming ? false : (!inputValue.trim() && imageIds.length === 0) || (selectedDocs.length === 0 && selectedTopics.length === 0)}
+                disabled={streaming ? false : (!inputValue.trim() && imageIds.length === 0) || !course}
                 aria-label={streaming ? 'Stop generating' : 'Send message'}
               >
                 {streaming ? <Square size={18} /> : <Send size={18} />}
               </button>
             </div>
-            <p className={styles.disclaimer}>AI responses are generated from your uploaded course materials.</p>
+            <p className={styles.disclaimer}>AI responses are generated from your course materials.</p>
           </div>
         </section>
       </div>

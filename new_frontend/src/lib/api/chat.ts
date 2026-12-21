@@ -55,6 +55,9 @@ export const chatApi = {
     api.post<{ status: string; bloom_level?: number }>('/chat/feedback', data).then(r => r.data),
   messageFeedback: (messageId: string | number, helpful: boolean) =>
     api.post('/chat/message/' + encodeURIComponent(String(messageId)) + '/feedback', { helpful }).then(r => r.data),
+  /** Deletes a saved assistant answer and the question before it (Regenerate/Retry re-asks it). */
+  deleteMessage: (messageId: string | number) =>
+    api.delete('/chat/message/' + encodeURIComponent(String(messageId))).then(r => r.data),
 
   queryWebSocket: (
     params: {
@@ -73,18 +76,17 @@ export const chatApi = {
       onCancel: () => void;
       onError: (err: Error) => void;
     },
-  ): { close: () => void; cancel: () => void; regenerate: () => void } => {
+  ): { close: () => void; cancel: () => void } => {
     const token = useAuthStore.getState().token;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${window.location.host}/query/ws`;
     if (!token) {
       queueMicrotask(() => callbacks.onError(new Error('Not authenticated')));
-      return { close: () => {}, cancel: () => {}, regenerate: () => {} };
+      return { close: () => {}, cancel: () => {} };
     }
     // The server authenticates the handshake itself (before accepting), so the JWT travels as a
     // subprotocol: browsers cannot set headers on a WebSocket, and a query string would be logged.
     let ws = new WebSocket(url, ['bearer', token]);
-    let authenticated = false;
     let closed = false;
 
     const send = (msg: object) => {
@@ -102,7 +104,6 @@ export const chatApi = {
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === 'auth_ok') {
-          authenticated = true;
           send({ type: 'query', data: params });
         } else if (msg.type === 'thinking') { callbacks.onThinking(msg.content); }
         else if (msg.type === 'content') { callbacks.onContent(msg.content); }
@@ -138,8 +139,8 @@ export const chatApi = {
 
     return {
       close: cleanup,
-      cancel: () => { send({ type: 'cancel' }); callbacks.onCancel(); },
-      regenerate: () => { if (authenticated) send({ type: 'regenerate' }); },
+      // Stop the server, then drop the socket so no in-flight chunk lands after the stop.
+      cancel: () => { send({ type: 'cancel' }); cleanup(); callbacks.onCancel(); },
     };
   },
 };
