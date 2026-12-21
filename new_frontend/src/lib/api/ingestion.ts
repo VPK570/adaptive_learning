@@ -2,26 +2,64 @@ import { api } from './client';
 import type { AxiosProgressEvent } from 'axios';
 import type { CurriculumDraft, CurriculumDraftPayload } from './types';
 
+/** Must match MAX_FILE_SIZE in backend/app/validation.py. */
+export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+export interface IngestTaskProgress {
+  stage?: string;
+  done?: number;
+  total?: number;
+  percent?: number;
+  /** Human-readable stage text sent by newer workers. */
+  message?: string;
+  images_done?: number;
+  images_total?: number;
+}
+
+/** Shape of GET /tasks/{id} (backend/app/routers/tasks.py). */
+export interface IngestTaskStatus {
+  task_id: string;
+  /** Celery state: PENDING, STARTED, PROGRESS, RETRY, SUCCESS, FAILURE, REVOKED, or EXPIRED */
+  status: string;
+  result: (Record<string, unknown> & { status?: string; topic_analysis?: unknown }) | null;
+  error: string | null;
+  progress: IngestTaskProgress | null;
+}
+
+export interface IngestQueued {
+  task_id: string;
+  status: string;
+}
+
+function upload(
+  method: 'post' | 'put', path: string, file: File, courseCode: string, topic: string,
+  onProgress?: (pct: number) => void,
+) {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('course_code', courseCode);
+  formData.append('topic', topic);
+  return api.request<IngestQueued>({
+    method,
+    url: path,
+    data: formData,
+    headers: { 'Content-Type': 'multipart/form-data' },
+    onUploadProgress: onProgress ? (e: AxiosProgressEvent) => {
+      if (e.total) onProgress(Math.round((e.loaded / e.total) * 100));
+    } : undefined,
+  }).then(r => r.data);
+}
+
 export const ingestionApi = {
   pollTask: (taskId: string) =>
-    api.get(`/tasks/${taskId}`).then(r => r.data),
-  ingestPdf: (file: File, courseCode: string, topic: string = '', onProgress?: (pct: number) => void) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('course_code', courseCode);
-    formData.append('topic', topic);
-    return api.post('/ingest', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-      onUploadProgress: onProgress ? (e: AxiosProgressEvent) => {
-        if (e.total) onProgress(Math.round((e.loaded / e.total) * 100));
-      } : undefined,
-    }).then(r => r.data);
-  },
+    api.get<IngestTaskStatus>(`/tasks/${taskId}`).then(r => r.data),
+  ingestPdf: (file: File, courseCode: string, topic: string = '', onProgress?: (pct: number) => void) =>
+    upload('post', '/ingest', file, courseCode, topic, onProgress),
   // POST answers 409 {detail, replace_endpoint} when the course already has a curriculum.
   uploadCurriculum: (file: File, courseCode: string, topic: string = '', onProgress?: (pct: number) => void) =>
-    sendCurriculum('post', file, courseCode, topic, onProgress),
+    upload('post', '/curriculum', file, courseCode, topic, onProgress),
   replaceCurriculum: (file: File, courseCode: string, topic: string = '', onProgress?: (pct: number) => void) =>
-    sendCurriculum('put', file, courseCode, topic, onProgress),
+    upload('put', '/curriculum', file, courseCode, topic, onProgress),
   getCurriculumDraft: (courseCode: string) =>
     api.get<CurriculumDraft>('/curriculum/draft', { params: { course_code: courseCode } }).then(r => r.data),
   saveCurriculumDraft: (draftId: string, payload: CurriculumDraftPayload) =>
@@ -35,21 +73,3 @@ export const ingestionApi = {
   deleteCurriculum: (courseCode: string, filename: string) =>
     api.delete(`/curriculum/${courseCode}`, { params: { filename } }).then(r => r.data),
 };
-
-function sendCurriculum(
-  method: 'post' | 'put', file: File, courseCode: string, topic: string, onProgress?: (pct: number) => void,
-) {
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('course_code', courseCode);
-  formData.append('topic', topic);
-  return api.request({
-    method,
-    url: '/curriculum',
-    data: formData,
-    headers: { 'Content-Type': 'multipart/form-data' },
-    onUploadProgress: onProgress ? (e: AxiosProgressEvent) => {
-      if (e.total) onProgress(Math.round((e.loaded / e.total) * 100));
-    } : undefined,
-  }).then(r => r.data);
-}
