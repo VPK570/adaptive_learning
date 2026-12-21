@@ -11,6 +11,11 @@ const nextConfig = {
   typescript: {
     ignoreBuildErrors: false,
   },
+  experimental: {
+    // Rewrites proxy to the backend with a 30s default timeout, which cuts off
+    // paper/quiz/flashcard generation in `next dev`. Match the longest client timeout.
+    proxyTimeout: 300_000,
+  },
   // Rewrites run after pages, so /admin/dashboard renders the page and only
   // the listed /admin API paths reach the backend.
   rewrites: async () => [
