@@ -6,6 +6,9 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
+  /* Keep long file/topic names from widening the page on mobile. */
+  contain: inline-size;
+  min-width: 0;
 }
 
 .header {
@@ -22,8 +25,9 @@
 .topicFilter {
   margin-bottom: var(--space-4);
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .topicLabel {
@@ -33,7 +37,42 @@
 }
 
 .topicSelect {
-  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 1.4;
+}
+
+.topicHelp {
+  margin: 0;
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.inlineLink {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--color-primary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.linkBtn {
+  align-self: flex-start;
+  font: var(--text-label-lg);
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+
+.emptyText {
+  font: var(--text-body-md);
+  color: var(--color-on-surface-variant);
+  text-align: center;
+  margin: 0;
 }
 
 .topicHint {
@@ -129,7 +168,97 @@
   border-radius: var(--radius-DEFAULT);
 }
 
+.queueIcon {
+  color: var(--color-on-surface-variant);
+  flex-shrink: 0;
+}
+
+.queueBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.queueRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.queueItemMeta {
+  font: var(--text-label-md);
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.queueError {
+  font: var(--text-body-sm);
+  color: var(--color-error);
+  overflow-wrap: anywhere;
+}
+
+.queueActions {
+  display: flex;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.iconBtn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--color-on-surface-variant);
+  padding: 6px;
+  border-radius: var(--radius-DEFAULT);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: color 150ms, background 150ms;
+}
+
+.iconBtn:hover {
+  color: var(--color-on-surface);
+  background: var(--color-surface-container-high);
+}
+
+.batchSummary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: var(--space-3);
+}
+
+.batchLabel {
+  font: var(--text-label-md);
+  color: var(--color-on-surface-variant);
+}
+
+.analysisHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.analysisFile {
+  margin: 0 0 var(--space-4);
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .queueItemName {
+  min-width: 0;
   font: var(--text-body-md);
   color: var(--color-on-surface);
   white-space: nowrap;
@@ -274,6 +403,8 @@
   font: var(--text-body-md);
   font-weight: 600;
   color: var(--color-on-surface);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .deleteBtn {
