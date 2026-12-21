@@ -43,11 +43,83 @@
   border-right: 1px solid var(--color-outline-variant);
 }
 
-.statGrid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+.statColumn {
+  display: flex;
+  flex-direction: column;
   gap: var(--space-4);
   flex: 1;
+  min-width: 0;
+}
+
+.statGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.errorBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  background-color: var(--color-surface-container-low);
+  font: var(--text-body-md);
+  color: var(--color-on-surface-variant);
+}
+
+.retryBtn {
+  font: var(--text-label-lg);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-DEFAULT);
+  border: 1px solid var(--color-outline);
+  background: transparent;
+  color: var(--color-on-background);
+  cursor: pointer;
+}
+
+.retryBtn:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.emptyBox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-6);
+  border: 1px dashed var(--color-outline-variant);
+  border-radius: var(--radius-md);
+}
+
+.emptyTitle {
+  font: var(--text-body-lg);
+  font-weight: 500;
+  color: var(--color-on-background);
+}
+
+.emptyText {
+  font: var(--text-body-md);
+  color: var(--color-on-surface-variant);
+}
+
+.skeletonCard {
+  height: 160px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container);
+  animation: dashPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes dashPulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 0.25; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeletonCard { animation: none; }
 }
 
 .coursesSection {
@@ -69,7 +141,7 @@
 
 .courseGrid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-6);
 }
 
@@ -89,16 +161,16 @@
   }
   
   .statGrid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   
   .courseGrid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 640px) {
   .courseGrid {
-    grid-template-columns: 1fr !important;
+    grid-template-columns: minmax(0, 1fr) !important;
   }
 }
