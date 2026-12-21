@@ -12,6 +12,9 @@ from app.validation import (
     MAX_TOPIC_LENGTH,
 )
 
+# A course_topic record id ("course_topic:<key>") from GET /courses/{code}/curriculum.
+MAX_TOPIC_ID_LENGTH = 100
+
 
 class QueryRequest(BaseModel):
     question: str = Field(..., max_length=MAX_QUESTION_LENGTH)
@@ -49,6 +52,10 @@ class PaperRequest(BaseModel):
     difficulty: str = Field("Medium", max_length=20)
     topics: List[str] = []
     topic_distribution: dict[str, int] = Field(default_factory=dict)
+    # Topic ids from the curriculum picker; resolved server-side and added to ``topics``.
+    topic_ids: List[str] = Field(default_factory=list, max_length=200)
+    # Marks per topic id (the id-keyed form of ``topic_distribution``).
+    topic_id_distribution: dict[str, int] = Field(default_factory=dict)
     difficulty_distribution: dict[str, int] = Field(default_factory=dict)
     sections: list[PaperSectionSpec] = Field(..., min_length=1, max_length=10)
     top_k: int = Field(10, ge=1, le=50)
@@ -88,14 +95,17 @@ class CourseUpdate(BaseModel):
 
 class FlashcardRequest(BaseModel):
     course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
-    topic: str = Field(..., max_length=MAX_TOPIC_LENGTH)
+    # Free-text topic; ignored when ``topic_id`` names a curriculum topic.
+    topic: str = Field("", max_length=MAX_TOPIC_LENGTH)
+    topic_id: str | None = Field(None, max_length=MAX_TOPIC_ID_LENGTH)
     count: int = Field(5, ge=1, le=20)
     bloom_levels: list[int] | None = Field(None, min_length=1, max_length=6)
 
 
 class SaveFlashcardRequest(BaseModel):
     course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
-    topic: str = Field(..., max_length=MAX_TOPIC_LENGTH)
+    topic: str = Field("", max_length=MAX_TOPIC_LENGTH)
+    topic_id: str | None = Field(None, max_length=MAX_TOPIC_ID_LENGTH)
     cards: list[dict]
 
 
@@ -122,7 +132,9 @@ class ChatFeedbackRequest(BaseModel):
 
 class QuizRequest(BaseModel):
     course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
-    topic: str = Field(..., max_length=MAX_TOPIC_LENGTH)
+    # Free-text topic; ignored when ``topic_id`` names a curriculum topic.
+    topic: str = Field("", max_length=MAX_TOPIC_LENGTH)
+    topic_id: str | None = Field(None, max_length=MAX_TOPIC_ID_LENGTH)
     count: int = Field(5, ge=1, le=20)
     bloom_levels: list[int] | None = Field(None, min_length=1, max_length=6)
 

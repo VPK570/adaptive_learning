@@ -170,7 +170,10 @@ export interface ReviewQueue {
 
 export interface QuizRequest {
   course_code: string;
+  /** Free-text topic (or the picked topic's name); the backend uses `topic_id` when given. */
   topic: string;
+  /** Curriculum topic id from the picker (#166). */
+  topic_id?: string;
   count?: number;
   bloom_levels?: number[];
 }
@@ -206,14 +209,20 @@ export interface Flashcard {
 
 export interface FlashcardRequest {
   course_code: string;
+  /** Free-text topic (or the picked topic's name); the backend uses `topic_id` when given. */
   topic: string;
+  /** Curriculum topic id from the picker (#166). */
+  topic_id?: string;
   count?: number;
   bloom_levels?: number[];
 }
 
 export interface SaveFlashcardRequest {
   course_code: string;
+  /** Free-text topic (or the picked topic's name); the backend uses `topic_id` when given. */
   topic: string;
+  /** Curriculum topic id from the picker (#166). */
+  topic_id?: string;
   cards: Flashcard[];
 }
 
@@ -315,6 +324,8 @@ export interface ChatMessage {
 
 // Structured Topics (from course_topic)
 export interface StructuredTopic {
+  /** course_topic record id; what topic pickers send as `topic_id` (#166). */
+  id?: string;
   topic_name: string;
   subtopics: string[];
   prerequisites: string[];
@@ -467,6 +478,10 @@ export interface PaperRequest {
   difficulty?: string;
   topics?: string[];
   topic_distribution?: Record<string, number>;
+  /** Curriculum topic ids; resolved server-side (400 if not this course's). */
+  topic_ids?: string[];
+  /** Marks per curriculum topic id. */
+  topic_id_distribution?: Record<string, number>;
   difficulty_distribution?: Record<string, number>;
   sections: PaperSectionSpec[];
   top_k?: number;

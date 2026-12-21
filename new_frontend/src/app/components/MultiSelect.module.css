@@ -220,6 +220,33 @@
   white-space: nowrap;
 }
 
+/* Grouped options (e.g. topics under their module). */
+.groupItem {
+  list-style: none;
+}
+
+.group {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.groupItem + .groupItem,
+.option + .groupItem {
+  margin-top: var(--space-1);
+  border-top: 1px solid var(--color-outline-variant);
+  padding-top: var(--space-1);
+}
+
+.groupLabel {
+  padding: 8px 10px 4px;
+  font: var(--text-label-md);
+  color: var(--color-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .noResults {
   padding: var(--space-4);
   text-align: center;

@@ -33,12 +33,13 @@ export interface IngestQueued {
 
 function upload(
   method: 'post' | 'put', path: string, file: File, courseCode: string, topic: string,
-  onProgress?: (pct: number) => void,
+  onProgress?: (pct: number) => void, topicId?: string,
 ) {
   const formData = new FormData();
   formData.append('file', file);
   formData.append('course_code', courseCode);
   formData.append('topic', topic);
+  if (topicId) formData.append('topic_id', topicId);
   return api.request<IngestQueued>({
     method,
     url: path,
@@ -53,8 +54,9 @@ function upload(
 export const ingestionApi = {
   pollTask: (taskId: string) =>
     api.get<IngestTaskStatus>(`/tasks/${taskId}`).then(r => r.data),
-  ingestPdf: (file: File, courseCode: string, topic: string = '', onProgress?: (pct: number) => void) =>
-    upload('post', '/ingest', file, courseCode, topic, onProgress),
+  /** `topicId` (a curriculum topic id) tags the upload; the backend resolves it to the topic name. */
+  ingestPdf: (file: File, courseCode: string, topic: string = '', onProgress?: (pct: number) => void, topicId?: string) =>
+    upload('post', '/ingest', file, courseCode, topic, onProgress, topicId),
   // POST answers 409 {detail, replace_endpoint} when the course already has a curriculum.
   uploadCurriculum: (file: File, courseCode: string, topic: string = '', onProgress?: (pct: number) => void) =>
     upload('post', '/curriculum', file, courseCode, topic, onProgress),

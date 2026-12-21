@@ -10,11 +10,13 @@ import Dropzone from '@/app/components/Dropzone';
 import Badge from '@/app/components/Badge';
 import Modal from '@/app/components/Modal';
 import CurriculumView from '@/app/components/CurriculumView';
+import Combobox from '@/app/components/Combobox';
 import { useToast } from '@/app/components/ToastContext';
 import { ingestionApi, MAX_UPLOAD_BYTES, type IngestTaskProgress } from '@/lib/api/ingestion';
 import { coursesApi } from '@/lib/api/courses';
 import type { DocumentFlagReason } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
+import { curriculumTopicOptions } from '@/lib/topics';
 import GuardrailLogPanel from './GuardrailLogPanel';
 import CourseHeaderActions from './CourseHeaderActions';
 import styles from './UploadMaterials.module.css';
@@ -30,6 +32,8 @@ interface UploadFile {
   kind: UploadKind;
   /** Topic tag sent with the upload ('' = auto-detect). Snapshot taken at drop time. */
   topic: string;
+  /** Curriculum topic id of that tag (#166); the backend resolves it to the name. */
+  topicId?: string;
   file: File;
   batch: number;
   status: UploadStatus;
@@ -192,11 +196,10 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     staleTime: 30_000,
   });
 
-  // Topic names are what the backend stores on chunks, so they double as option values; drop duplicates.
-  const topicOptions: string[] = Array.from(
-    new Set<string>(topics.map((t: { topic_name?: string }) => t.topic_name).filter(Boolean)),
-  );
-  const topicValue = topicOptions.includes(selectedTopic) ? selectedTopic : '';
+  // Approved curriculum topics grouped by module; values are topic ids (#166).
+  const topicOptions = curriculumTopicOptions(curriculum);
+  const pickedTopic = topicOptions.find(o => o.value === selectedTopic);
+  const topicValue = pickedTopic ? selectedTopic : '';
 
   const commit = (fn: (prev: UploadFile[]) => UploadFile[]) => {
     itemsRef.current = fn(itemsRef.current);
@@ -351,9 +354,10 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   };
 
   const startUpload = (item: UploadFile) => {
-    const { id, file, kind, topic } = item;
+    const { id, file, kind, topic, topicId } = item;
     const call = kind === 'material'
-      ? ingestionApi.ingestPdf
+      ? (f: File, code: string, t: string, onProgress: (pct: number) => void) =>
+          ingestionApi.ingestPdf(f, code, t, onProgress, topicId)
       : item.replace ? ingestionApi.replaceCurriculum : ingestionApi.uploadCurriculum;
     call(file, courseCode, topic, pct => {
       if (mounted.current) patch(id, { progress: pct });
@@ -399,13 +403,14 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     }
 
     const batch = nextBatch();
-    const topic = kind === 'material' ? topicValue : '';
+    const tag = kind === 'material' ? pickedTopic : undefined;
     const entries: UploadFile[] = accepted.map(file => ({
       id: newId(),
       name: file.name,
       size: formatMb(file.size),
       kind,
-      topic,
+      topic: tag?.label ?? '',
+      topicId: tag?.value,
       file,
       batch,
       status: 'uploading',
@@ -598,25 +603,18 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
             {activeTab === 'materials' && (
               topicOptions.length > 0 ? (
                 <div className={styles.topicFilter}>
-                  <label htmlFor="upload-topic" className={styles.topicLabel}>
-                    Tag the next upload with a topic
-                  </label>
-                  <select
+                  <Combobox
                     id="upload-topic"
-                    aria-describedby="upload-topic-help"
-                    className={styles.topicSelect}
+                    label="Tag the next upload with a topic"
+                    labelClassName={styles.topicLabel}
                     value={topicValue}
-                    title={topicValue || 'Auto-detect (recommended)'}
-                    onChange={e => setSelectedTopic(e.target.value)}
-                  >
-                    <option value="">Auto-detect (recommended)</option>
-                    {topicOptions.map(name => (
-                      <option key={name} value={name} title={name}>{name}</option>
-                    ))}
-                  </select>
-                  <p id="upload-topic-help" className={styles.topicHelp}>
-                    Applies to every file in the next drop. To tag files differently, upload them one topic at a time.
-                  </p>
+                    onChange={setSelectedTopic}
+                    options={topicOptions}
+                    anyOptionLabel="Auto-detect (recommended)"
+                    placeholder="Auto-detect (recommended)"
+                    noMatchMessage="No topic or module matches."
+                    hint="Applies to every file in the next drop. To tag files differently, upload them one topic at a time."
+                  />
                 </div>
               ) : (
                 <div className={styles.topicHint}>

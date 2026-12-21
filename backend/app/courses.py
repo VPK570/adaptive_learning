@@ -87,6 +87,26 @@ async def ensure_course_access(user: Dict[str, Any], course_code: str) -> None:
         raise HTTPException(403, "You are not enrolled in this course")
 
 
+UNKNOWN_TOPIC_MESSAGE = "That topic is not in this course's approved curriculum. Reload the page and pick it again."
+
+
+async def course_topics_by_id(course_code: str, topic_ids: List[str]) -> List[Dict[str, Any]]:
+    """Resolve topic ids sent by a picker to the course's live topics; 400 for any id that is not
+    a topic of this course. Call after ``ensure_course_access``."""
+    from app.topics import UnknownTopicError, resolve_topic_ids
+    try:
+        return await resolve_topic_ids(course_code, topic_ids)
+    except UnknownTopicError:
+        raise HTTPException(400, UNKNOWN_TOPIC_MESSAGE)
+
+
+async def course_topic_by_id(course_code: str, topic_id: str) -> Dict[str, Any]:
+    found = await course_topics_by_id(course_code, [topic_id])
+    if not found:
+        raise HTTPException(400, UNKNOWN_TOPIC_MESSAGE)
+    return found[0]
+
+
 async def set_enrollments(student_email: str, course_codes: List[str], assigned_by: Optional[str] = None) -> List[str]:
     db = await get_db()
     codes = list(dict.fromkeys(validate_course_code(c) for c in course_codes))

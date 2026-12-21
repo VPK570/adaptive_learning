@@ -81,6 +81,7 @@ Fields:
 - `file` — PDF file
 - `course_code` (default: `"BAECE102"`)
 - `topic` (default: `""`)
+- `topic_id` (optional) — a curriculum topic id (`id` from `GET /courses/{course_code}/curriculum`); when given it is resolved to that topic's name and wins over `topic`. `400` if it is not a topic of this course.
 
 Response:
 ```json
@@ -164,6 +165,8 @@ Request body:
 { "course_code": "BAECE102", "topic": "Flip-flops", "count": 5 }
 ```
 
+Pickers send `topic_id` (a curriculum topic id) instead of, or alongside, `topic`; the server resolves it to the topic and its module, and answers `400` when the id is not a topic of this course. Without `topic_id`, `topic` must be non-empty.
+
 Response:
 ```json
 {
@@ -241,6 +244,8 @@ Request body:
   "count": 5
 }
 ```
+
+As with `/quiz`, `topic_id` may be sent instead of `topic` (also accepted by `POST /flashcards/save`); an id that is not a topic of this course is `400`.
 
 Response: JSON array (each includes `bloom_level`):
 ```json
@@ -341,6 +346,8 @@ Request body:
   "top_k": 10
 }
 ```
+
+`topic_ids` (curriculum topic ids) and `topic_id_distribution` (marks per topic id) may be sent instead of `topics` / `topic_distribution`; they are resolved to topic names server-side and `400` if any id is not a topic of this course.
 
 `total_marks` is derived from the sections. The generated paper is validated against the blueprint (section types, question counts, marks, answer keys) before returning.
 
@@ -680,7 +687,7 @@ List curriculum files for a course. Query param: `course`.
 
 **`GET /courses/{course_code}/curriculum`**
 
-The approved curriculum, readable by the course's faculty and enrolled students (never drafts): `{course_code, has_curriculum, modules[{module_no, title, hours, assessable, topics[...]}], outcomes[{co_no, text, module_nos, topic_names}]}`.
+The approved curriculum, readable by the course's faculty and enrolled students (never drafts): `{course_code, has_curriculum, modules[{module_no, title, hours, assessable, topics[{id, topic_name, subtopics, ...}]}], outcomes[{co_no, text, module_nos, topic_names}]}`.
 
 **`GET /curriculum/topics`**
 

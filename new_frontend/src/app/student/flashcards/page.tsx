@@ -4,11 +4,12 @@ import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import AppShell from '@/app/components/AppShell';
-import Combobox, { type ComboboxOption } from '@/app/components/Combobox';
+import Combobox from '@/app/components/Combobox';
 import { flashcardsApi } from '@/lib/api/flashcards';
 import { coursesApi } from '@/lib/api/courses';
 import { Sparkles } from 'lucide-react';
-import type { Flashcard, SavedFlashcardSet, StructuredTopic, RewardSummary } from '@/lib/api/types';
+import type { Flashcard, SavedFlashcardSet, RewardSummary } from '@/lib/api/types';
+import { curriculumTopicOptions, findTopicOption } from '@/lib/topics';
 import { announceBadges, announceRewards, courseOptionLabel, mergeRewards, refreshRewards, resolveCourse } from '@/lib/rewards';
 import { getErrorMessage } from '@/lib/errors';
 import { useToast } from '@/app/components/ToastContext';
@@ -28,16 +29,6 @@ const LAST_COURSE_KEY = 'student:lastCourse';
 
 function readLastCourse(): string {
   try { return typeof window !== 'undefined' ? window.localStorage.getItem(LAST_COURSE_KEY) || '' : ''; } catch { return ''; }
-}
-
-function topicOptions(topics: StructuredTopic[]): ComboboxOption[] {
-  return [...topics]
-    .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
-    .map(t => ({
-      value: t.topic_name,
-      label: t.module_no != null ? `Module ${t.module_no}: ${t.topic_name}` : undefined,
-      description: (t.subtopics || []).slice(0, 3).join(', ') || undefined,
-    }));
 }
 
 function newSessionId(): string {
@@ -61,6 +52,8 @@ export default function FlashcardsPage() {
   const [count, setCount] = useState(15);
   const [cards, setCards] = useState<Flashcard[]>([]);
   const [deckTopic, setDeckTopic] = useState('');
+  // Curriculum topic id of the deck being studied, if it came from the picker (#166).
+  const [deckTopicId, setDeckTopicId] = useState<string | undefined>(undefined);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
   const [cardResults, setCardResults] = useState<boolean[]>([]);
@@ -130,25 +123,26 @@ export default function FlashcardsPage() {
     void deleteDeck(id);
   };
 
-  const { data: topicsRaw } = useQuery({
-    queryKey: ['topics', courseCode],
-    queryFn: () => coursesApi.getStructuredTopics(courseCode),
+  // Topics of the approved curriculum, grouped by module; option values are topic ids (#166).
+  const { data: curriculum } = useQuery({
+    queryKey: ['curriculum', courseCode],
+    queryFn: () => coursesApi.getCurriculum(courseCode),
     enabled: !!courseCode,
     staleTime: 30_000,
   });
-  const topics: StructuredTopic[] = useMemo(() => (Array.isArray(topicsRaw) ? topicsRaw : []), [topicsRaw]);
-  const topicOpts = useMemo(() => topicOptions(topics), [topics]);
+  const topicOpts = useMemo(() => curriculumTopicOptions(curriculum), [curriculum]);
 
-  // '' means "Any topic": the whole course.
+  // '' means "Any topic": the whole course. Otherwise a topic id, or free text (typed or a ?topic= name).
   const selectedTopic = topicChoice && topicChoice.course === courseCode
     ? topicChoice.topic
     : (courseParam === courseCode ? topicParam : '');
+  const pickedTopic = findTopicOption(selectedTopic, topicOpts);
   const levelTouched = !!levelChoice && levelChoice.course === courseCode;
   // The dropdown shows exactly what will be sent: the student's pick ('' = any level), else the default.
   const bloomLevel = levelTouched ? levelChoice!.level : DEFAULT_LEVEL;
 
   // The backend needs a topic; "Any topic" decks cover the whole course.
-  const requestTopic = (selectedTopic.trim() || course?.course_name || courseCode).slice(0, MAX_TOPIC_LENGTH);
+  const requestTopic = (pickedTopic?.label || selectedTopic.trim() || course?.course_name || courseCode).slice(0, MAX_TOPIC_LENGTH);
 
   useEffect(() => {
     if (phase === 'studying') {
@@ -268,9 +262,10 @@ export default function FlashcardsPage() {
     return () => window.removeEventListener('keydown', handler);
   }, []);
 
-  const beginStudy = (deck: Flashcard[], setId: string | null, topicName: string) => {
+  const beginStudy = (deck: Flashcard[], setId: string | null, topicName: string, topicId?: string) => {
     setCards(deck);
     setDeckTopic(topicName);
+    setDeckTopicId(topicId);
     setCurrentIdx(0);
     setIsFlipped(false);
     setCardResults([]);
@@ -289,10 +284,12 @@ export default function FlashcardsPage() {
     const controller = new AbortController();
     generateAbortRef.current = controller;
     const topicName = requestTopic;
+    const topicId = pickedTopic?.value;
     try {
       const result = await flashcardsApi.generate({
         course_code: courseCode,
         topic: topicName,
+        topic_id: topicId,
         count: Math.min(MAX_CARDS, Math.max(MIN_CARDS, count)),
         bloom_levels: bloomLevel ? [parseInt(bloomLevel, 10)] : undefined,
       }, controller.signal);
@@ -303,12 +300,12 @@ export default function FlashcardsPage() {
       // Save the deck straight away so every card review and the session score are recorded.
       let setId: string | null = null;
       try {
-        setId = (await flashcardsApi.save({ course_code: courseCode, topic: topicName, cards: result })).id;
+        setId = (await flashcardsApi.save({ course_code: courseCode, topic: topicName, topic_id: topicId, cards: result })).id;
         queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
       } catch (e) {
         showToast(getErrorMessage(e, 'Could not save this deck. Your progress won\u2019t be recorded until you save it.'), 'error');
       }
-      beginStudy(result, setId, topicName);
+      beginStudy(result, setId, topicName, topicId);
     } catch (e) {
       if (!controller.signal.aborted) setError(getErrorMessage(e, 'Failed to generate cards. Please try again.'));
     } finally {
@@ -325,7 +322,12 @@ export default function FlashcardsPage() {
     if (savingSet || activeSetId) return;
     setSavingSet(true);
     try {
-      const { id } = await flashcardsApi.save({ course_code: courseCode, topic: deckTopic || requestTopic, cards });
+      const { id } = await flashcardsApi.save({
+        course_code: courseCode,
+        topic: deckTopic || requestTopic,
+        topic_id: deckTopic ? deckTopicId : pickedTopic?.value,
+        cards,
+      });
       setActiveSetId(id);
       queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
       showToast('Saved to your study sets.', 'success');
@@ -407,14 +409,14 @@ export default function FlashcardsPage() {
                       id="fc-topic"
                       label="Topic Focus"
                       labelClassName={styles.fieldLabel}
-                      value={selectedTopic}
+                      value={pickedTopic?.value ?? selectedTopic}
                       onChange={value => setTopicChoice({ course: courseCode, topic: value })}
                       options={topicOpts}
                       anyOptionLabel="Any topic (whole course)"
                       allowCustom
                       maxLength={MAX_TOPIC_LENGTH}
                       placeholder="Any topic, or type your own"
-                      emptyMessage="No topics for this course yet. Type your own topic."
+                      emptyMessage="No approved curriculum yet. Type your own topic."
                       disabled={!courseCode}
                     />
                   </div>

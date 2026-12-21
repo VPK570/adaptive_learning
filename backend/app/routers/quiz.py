@@ -4,7 +4,7 @@ from app.adaptive import get_due_reviews, recommend_practice
 from app.auth import get_current_user_from_request
 from app.bloom_classifier import classify_bloom_levels
 from app.config import settings
-from app.courses import build_course_context, ensure_course_access
+from app.courses import build_course_context, course_topic_by_id, ensure_course_access
 from app.db import get_db
 from app.events import log_event
 from app.knowledge_state import BLOOM_LABELS
@@ -69,11 +69,12 @@ def _valid_questions(result) -> list[dict]:
 
 
 async def _generate_questions(request: Request, course_code: str, topic: str, count: int,
-                              bloom_levels: list[int] | None) -> list[dict]:
+                              bloom_levels: list[int] | None, module: str = "") -> list[dict]:
     course_ctx = await build_course_context(course_code)
     # Quiz generation retrieves on the topic itself plus one rephrasing; no planner call needed.
-    all_chunks = await request.app.state.rag.retrieve_many([topic, f"{topic} key concepts and examples"],
-                                                           course_code=course_code, top_k=5)
+    # A curriculum topic's module goes into the rephrasing so same-named topics in two modules differ.
+    second = f"{topic} {module} key concepts and examples" if module else f"{topic} key concepts and examples"
+    all_chunks = await request.app.state.rag.retrieve_many([topic, second], course_code=course_code, top_k=5)
     if not all_chunks:
         raise HTTPException(404, "No materials found to generate a quiz.")
 
@@ -86,7 +87,8 @@ async def _generate_questions(request: Request, course_code: str, topic: str, co
         bloom_instruction = (f"Spread the questions across these Bloom's Taxonomy levels: {', '.join(labels)}.\n"
                              "Tag each question with its level in 'bloom_level' (1-6).\n")
 
-    prompt = f"""Based on the following course materials for {course_ctx.get('course_name', course_code)}, generate {count} multiple-choice quiz questions for the topic: {topic}.
+    topic_text = f"{topic} ({module})" if module else topic
+    prompt = f"""Based on the following course materials for {course_ctx.get('course_name', course_code)}, generate {count} multiple-choice quiz questions for the topic: {topic_text}.
 {bloom_instruction}Return ONLY a JSON array of objects, each with:
 - 'question': the question text
 - 'options': an array of 4 string options (one clearly correct, three plausible distractors)
@@ -139,12 +141,17 @@ async def generate_quiz(
     course_code = validate_course_code(body.course_code)
     await ensure_course_access(user, course_code)
     bind_llm_context(user.get("email"), course_code)
-    topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
-    if not topic:
-        raise HTTPException(400, "Quiz topic cannot be empty.")
-    course_ctx = await build_course_context(course_code)
-    topic = _normalize_topic(topic, course_ctx.get("topic_names") or [])
-    questions = await _generate_questions(request, course_code, topic, body.count, body.bloom_levels)
+    module = ""
+    if body.topic_id:
+        picked = await course_topic_by_id(course_code, body.topic_id)
+        topic, module = picked["topic_name"], picked["module_title"]
+    else:
+        topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
+        if not topic:
+            raise HTTPException(400, "Quiz topic cannot be empty.")
+        course_ctx = await build_course_context(course_code)
+        topic = _normalize_topic(topic, course_ctx.get("topic_names") or [])
+    questions = await _generate_questions(request, course_code, topic, body.count, body.bloom_levels, module)
     quiz_id = await _store_draft(user.get("email", ""), course_code, topic, questions, adaptive=False)
     return {"quiz_id": quiz_id, "topic": topic, "adaptive": False, "questions": _public_questions(questions)}
 

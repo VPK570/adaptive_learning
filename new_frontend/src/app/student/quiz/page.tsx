@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import AppShell from '@/app/components/AppShell';
-import Combobox, { type ComboboxOption } from '@/app/components/Combobox';
+import Combobox from '@/app/components/Combobox';
 import Modal from '@/app/components/Modal';
 import ConfirmDialog, { DeleteIconButton } from '@/app/components/ConfirmDialog';
 import { useOptimisticDelete } from '@/lib/useOptimisticDelete';
@@ -13,7 +13,8 @@ import { quizApi, type SavedQuizSummary } from '@/lib/api/quiz';
 import { coursesApi } from '@/lib/api/courses';
 import { analyticsApi } from '@/lib/api/analytics';
 import { Library, CheckCircle, SlidersHorizontal, BarChart3, Timer, Check, Lightbulb, ArrowRight, Trophy, X, LogOut } from 'lucide-react';
-import type { GeneratedQuiz, QuizQuestion, StructuredTopic } from '@/lib/api/types';
+import type { GeneratedQuiz, QuizQuestion } from '@/lib/api/types';
+import { curriculumTopicOptions, findTopicOption } from '@/lib/topics';
 import { refreshRewards, resolveCourse, rewardsText } from '@/lib/rewards';
 import { getErrorMessage } from '@/lib/errors';
 import { useToast } from '@/app/components/ToastContext';
@@ -49,16 +50,6 @@ const unanswered = (qs: QuizQuestion[]): QuizQuestion[] =>
 
 function readLastCourse(): string {
   try { return typeof window !== 'undefined' ? window.localStorage.getItem(LAST_COURSE_KEY) || '' : ''; } catch { return ''; }
-}
-
-function topicOptions(topics: StructuredTopic[]): ComboboxOption[] {
-  return [...topics]
-    .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
-    .map(t => ({
-      value: t.topic_name,
-      label: t.module_no != null ? `Module ${t.module_no}: ${t.topic_name}` : undefined,
-      description: (t.subtopics || []).slice(0, 3).join(', ') || undefined,
-    }));
 }
 
 export default function QuizPage() {
@@ -128,19 +119,20 @@ export default function QuizPage() {
     staleTime: 30_000,
   });
 
-  const { data: topicsRaw } = useQuery({
-    queryKey: ['topics', courseCode],
-    queryFn: () => coursesApi.getStructuredTopics(courseCode),
+  // Topics of the approved curriculum, grouped by module; option values are topic ids (#166).
+  const { data: curriculum } = useQuery({
+    queryKey: ['curriculum', courseCode],
+    queryFn: () => coursesApi.getCurriculum(courseCode),
     enabled: !!courseCode,
     staleTime: 30_000,
   });
-  const topics: StructuredTopic[] = useMemo(() => (Array.isArray(topicsRaw) ? topicsRaw : []), [topicsRaw]);
-  const topicOpts = useMemo(() => topicOptions(topics), [topics]);
+  const topicOpts = useMemo(() => curriculumTopicOptions(curriculum), [curriculum]);
 
-  // '' means "Any topic": the whole course.
+  // '' means "Any topic": the whole course. Otherwise a topic id, or free text (typed or a ?topic= name).
   const selectedTopic = topicChoice && topicChoice.course === courseCode
     ? topicChoice.topic
     : (courseParam === courseCode ? topicParam : '');
+  const pickedTopic = findTopicOption(selectedTopic, topicOpts);
 
   const weakBloomLevels = analyticsData?.bloom_mastery && Object.keys(analyticsData.bloom_mastery).length > 0
     ? BLOOM_LEVELS
@@ -157,7 +149,7 @@ export default function QuizPage() {
       : 'Any level. Pick levels to focus on.';
 
   // The backend needs a topic; "Any topic" quizzes on the whole course.
-  const requestTopic = (selectedTopic.trim() || course?.course_name || courseCode).slice(0, MAX_TOPIC_LENGTH);
+  const requestTopic = (pickedTopic?.label || selectedTopic.trim() || course?.course_name || courseCode).slice(0, MAX_TOPIC_LENGTH);
 
   const { data: savedQuizzes = [] } = useQuery({
     queryKey: ['quiz-saved', courseCode],
@@ -239,7 +231,13 @@ export default function QuizPage() {
     generateAbortRef.current = controller;
     try {
       const data = await quizApi.generate(
-        { course_code: courseCode, topic: requestTopic, count, bloom_levels: bloomLevels.length ? bloomLevels : undefined },
+        {
+          course_code: courseCode,
+          topic: requestTopic,
+          topic_id: pickedTopic?.value,
+          count,
+          bloom_levels: bloomLevels.length ? bloomLevels : undefined,
+        },
         controller.signal,
       );
       startGenerated(data, bloomLevels);
@@ -446,14 +444,14 @@ export default function QuizPage() {
                     id="quiz-topic"
                     label="Topic focus"
                     labelClassName={styles.fieldLabel}
-                    value={selectedTopic}
+                    value={pickedTopic?.value ?? selectedTopic}
                     onChange={handleTopicChange}
                     options={topicOpts}
                     anyOptionLabel="Any topic (whole course)"
                     allowCustom
                     maxLength={MAX_TOPIC_LENGTH}
                     placeholder="Any topic, or type your own"
-                    emptyMessage="No topics for this course yet. Type your own topic."
+                    emptyMessage="No approved curriculum yet. Type your own topic."
                     disabled={!courseCode}
                   />
                 </div>
