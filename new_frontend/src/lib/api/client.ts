@@ -20,7 +20,8 @@ api.interceptors.response.use(
     const url = err.config?.url || '';
     const isLoginRequest = url.startsWith('/auth/login') || url.startsWith('/auth/register');
     if (err.response?.status === 401 && !isLoginRequest) {
-      useAuthStore.getState().logout();
+      // Only an expired/invalid session of a logged-in user: say so and come back here after login.
+      if (useAuthStore.getState().isAuthenticated) useAuthStore.getState().logout('expired');
     }
     return Promise.reject(err);
   }

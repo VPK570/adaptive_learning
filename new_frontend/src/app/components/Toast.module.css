@@ -1,8 +1,18 @@
-.toast {
+.stack {
   position: fixed;
-  top: 16px;
+  bottom: 16px;
   right: 16px;
   z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -12,7 +22,8 @@
   color: var(--color-on-secondary);
   box-shadow: 0 8px 24px var(--color-shadow);
   animation: slideIn 0.25s ease-out;
-  max-width: 400px;
+  max-width: min(400px, 100%);
+  overflow-wrap: anywhere;
 }
 
 .success {
@@ -52,9 +63,13 @@
   opacity: 1;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .toast { animation: none; }
+}
+
 @keyframes slideIn {
   from {
-    transform: translateY(-20px);
+    transform: translateY(20px);
     opacity: 0;
   }
   to {
