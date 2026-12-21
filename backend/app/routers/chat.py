@@ -129,6 +129,48 @@ async def clear_history(
     return {"status": "success"}
 
 
+async def delete_exchange(message_id: str, user_email: str) -> bool:
+    """Delete an assistant message and the user question that produced it.
+
+    Used by "Regenerate": the client removes the old answer before re-asking, so
+    the history (and the LLM context built from it) doesn't hold duplicate Q&A.
+    """
+    raw_id = message_id.split(":", 1)[1] if ":" in message_id else message_id
+    db = await get_db()
+    rows = await db.query(
+        "SELECT course_code, session_id, timestamp FROM type::record('chat_message', $id) "
+        "WHERE user_id = $uid AND message_role = 'assistant'",
+        {"id": raw_id, "uid": user_email},
+    ) or []
+    if not rows:
+        return False
+    msg = rows[0]
+    prev = await db.query(
+        "SELECT id, timestamp FROM chat_message WHERE course_code = $code AND session_id = $sid "
+        "AND user_id = $uid AND message_role = 'user' AND timestamp <= $ts ORDER BY timestamp DESC LIMIT 1",
+        {"code": msg.get("course_code"), "sid": msg.get("session_id"), "uid": user_email, "ts": msg.get("timestamp")},
+    ) or []
+    await db.query("DELETE type::record('chat_message', $id)", {"id": raw_id})
+    if prev:
+        prev_id = str(prev[0]["id"])
+        prev_raw = prev_id.split(":", 1)[1] if ":" in prev_id else prev_id
+        await db.query("DELETE type::record('chat_message', $id)", {"id": prev_raw})
+    return True
+
+
+@router.delete("/chat/message/{message_id}")
+async def delete_message(
+    message_id: str,
+    user: dict = Depends(get_current_user_from_request),
+):
+    user_email = user.get("email", "")
+    if not user_email:
+        raise HTTPException(401, "Not authenticated")
+    if not await delete_exchange(message_id, user_email):
+        raise HTTPException(404, "Message not found")
+    return {"status": "success"}
+
+
 class MessageFeedbackRequest(BaseModel):
     helpful: bool
 
