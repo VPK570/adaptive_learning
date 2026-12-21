@@ -11,7 +11,14 @@ from app.auth import (
     get_user_by_email,
     require_role,
 )
-from app.courses import get_enrolled_course_codes, set_enrollments
+from app.courses import (
+    MAX_BULK_ENROL,
+    bulk_enroll,
+    get_enrolled_course_codes,
+    list_course_enrollments,
+    remove_enrollment,
+    set_enrollments,
+)
 from app.db import SurrealDBManager
 from app.validation import validate_course_code
 
@@ -33,6 +40,11 @@ class AdminUpdateUserRequest(BaseModel):
 
 class AssignCoursesRequest(BaseModel):
     course_codes: list[str] = []
+
+
+class BulkEnrolRequest(BaseModel):
+    emails: list[str] = []
+    dry_run: bool = True
 
 
 def _serialize_user(r: dict) -> dict:
@@ -170,6 +182,46 @@ async def unassign_course_owner(course_code: str):
     if not res:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found")
     return {"status": "success", "course_code": course_code, "owner_email": None}
+
+
+@router.post("/admin/courses/{course_code}/enrol")
+async def bulk_enrol_course(
+    course_code: str,
+    body: BulkEnrolRequest,
+    current_user: dict = Depends(get_current_user_from_request),
+):
+    """Preview (dry_run) or apply a bulk enrolment of students by email. Only adds enrolments."""
+    if len(body.emails) > MAX_BULK_ENROL:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Too many emails: at most {MAX_BULK_ENROL} per batch",
+        )
+    try:
+        return await bulk_enroll(course_code, body.emails, assigned_by=current_user.get("email"), dry_run=body.dry_run)
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get("/admin/courses/{course_code}/enrolments")
+async def get_course_enrolments(course_code: str):
+    try:
+        return await list_course_enrollments(course_code)
+    except LookupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.delete("/admin/courses/{course_code}/enrolments", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_course_enrolment(course_code: str, email: str):
+    try:
+        removed = await remove_enrollment(course_code, email)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    if not removed:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Enrolment not found")
 
 
 @router.get("/admin/metrics")

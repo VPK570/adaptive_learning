@@ -16,6 +16,7 @@ import type { Course } from '@/lib/api/types';
 import { useAuthStore } from '@/lib/store/authStore';
 import { getErrorMessage } from '@/lib/errors';
 import { useToast } from '@/app/components/ToastContext';
+import { BulkEnrolModal, CourseStudentsModal } from './EnrolmentModals';
 import styles from './Admin.module.css';
 
 type Role = 'student' | 'faculty' | 'admin';
@@ -436,7 +437,7 @@ function CreateUserModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => 
 const TABS: { key: TabKey; label: string; title: string; subtitle: string }[] = [
   { key: 'overview', label: 'Overview', title: 'Admin dashboard', subtitle: 'Platform health and recent sign-ups.' },
   { key: 'users', label: 'Users', title: 'Users', subtitle: 'Add people, change roles, reset passwords and control access.' },
-  { key: 'courses', label: 'Courses', title: 'Courses', subtitle: 'Every course on the platform and the faculty member who owns it.' },
+  { key: 'courses', label: 'Courses', title: 'Courses', subtitle: 'Every course on the platform, its faculty owner and its enrolled students.' },
 ];
 
 type PendingStatus = { user: AdminUser };
@@ -455,6 +456,9 @@ export default function AdminDashboard() {
   const [roleFilter, setRoleFilter] = useState<'all' | Role>('all');
   const [userSort, setUserSort] = useState<'newest' | 'name'>('newest');
   const [courseQuery, setCourseQuery] = useState('');
+  // undefined: closed; '': open with no course picked
+  const [bulkCourse, setBulkCourse] = useState<string | undefined>(undefined);
+  const [studentsCourse, setStudentsCourse] = useState<Course | null>(null);
   const queryClient = useQueryClient();
   const { showToast } = useToast();
 
@@ -585,6 +589,20 @@ export default function AdminDashboard() {
           </select>
         );
       },
+    },
+    {
+      key: 'course_code',
+      label: 'Students',
+      render: (_val: string, row: Course) => (
+        <div className={styles.rowActions}>
+          <button type="button" className={styles.actionBtn} onClick={() => setStudentsCourse(row)}>
+            View students
+          </button>
+          <button type="button" className={styles.actionBtn} onClick={() => setBulkCourse(row.course_code)}>
+            Bulk enrol
+          </button>
+        </div>
+      ),
     },
   ];
 
@@ -767,6 +785,14 @@ export default function AdminDashboard() {
                   aria-label="Search courses"
                 />
               </div>
+              <button
+                type="button"
+                onClick={() => setBulkCourse('')}
+                className={`${styles.btnPrimary} ${styles.toolbarAction}`}
+                disabled={courses.length === 0}
+              >
+                + Bulk enrol
+              </button>
             </div>
             {!coursesQuery.isLoading && !coursesQuery.isError && (
               <p className={styles.resultCount} aria-live="polite">
@@ -791,6 +817,16 @@ export default function AdminDashboard() {
 
       {assignUser && (
         <AssignCoursesModal user={assignUser} courses={courses} onClose={() => setAssignUser(null)} />
+      )}
+      {bulkCourse !== undefined && (
+        <BulkEnrolModal courses={courses} initialCourse={bulkCourse} onClose={() => setBulkCourse(undefined)} />
+      )}
+      {studentsCourse && (
+        <CourseStudentsModal
+          course={studentsCourse}
+          onClose={() => setStudentsCourse(null)}
+          onAddStudents={() => { setBulkCourse(studentsCourse.course_code); setStudentsCourse(null); }}
+        />
       )}
       {roleUser && <ChangeRoleModal user={roleUser} onClose={() => setRoleUser(null)} />}
       {passwordUser && <ResetPasswordModal user={passwordUser} onClose={() => setPasswordUser(null)} />}
