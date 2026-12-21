@@ -114,7 +114,7 @@ export default function StudentDashboard() {
             <div className={styles.emptyBox}>
               <p className={styles.emptyTitle}>You aren&apos;t enrolled in any courses yet.</p>
               <p className={styles.emptyText}>
-                Ask your faculty to add you to their course. It will show up here as soon as you&apos;re enrolled.
+                Ask your administrator to enrol you in your courses. It will show up here as soon as you&apos;re enrolled.
               </p>
             </div>
           ) : (

@@ -131,7 +131,7 @@ export default function LearningProgress() {
         ) : noCourses ? (
           <div className={styles.emptyBox}>
             <p className={styles.emptyText}>
-              You aren&apos;t enrolled in any courses yet. Ask your faculty to add you, then your progress shows up here.
+              You aren&apos;t enrolled in any courses yet. Ask your administrator to enrol you, then your progress shows up here.
             </p>
             <Link href="/student/dashboard" className={styles.actionLink}>
               Go to dashboard <ChevronRight size={16} aria-hidden="true" />
