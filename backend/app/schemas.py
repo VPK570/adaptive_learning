@@ -101,6 +101,15 @@ class RecordFlashcardRequest(BaseModel):
     known_count: int = Field(..., ge=0)
     total: int = Field(..., ge=1)
     results: list[bool] | None = None
+    session_id: str | None = Field(None, max_length=MAX_SESSION_ID_LENGTH)
+
+
+class FlashcardReviewRequest(BaseModel):
+    card_index: int = Field(..., ge=0, le=200)
+    rating: Literal["again", "good"]
+    session_id: str | None = Field(None, max_length=MAX_SESSION_ID_LENGTH)
+    latency_ms: int | None = Field(None, ge=0, le=86_400_000)
+    client_ts: str | None = Field(None, max_length=40)
 
 
 class ChatFeedbackRequest(BaseModel):
