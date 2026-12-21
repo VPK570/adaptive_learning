@@ -4,6 +4,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import AppShell from '@/app/components/AppShell';
 import { quizApi } from '@/lib/api/quiz';
+import { rewardsText } from '@/lib/rewards';
 import { coursesApi } from '@/lib/api/courses';
 import { analyticsApi } from '@/lib/api/analytics';
 import { Library, CheckCircle, SlidersHorizontal, BarChart3, Timer, Check, Lightbulb, ArrowRight, Trophy, X } from 'lucide-react';
@@ -176,7 +177,9 @@ export default function QuizPage() {
       setSaved(true);
       queryClient.invalidateQueries({ queryKey: ['quiz-saved', courseCode] });
       queryClient.invalidateQueries({ queryKey: ['review-queue', courseCode] });
-      showToast('Results saved. Your progress has been updated.', 'success');
+      queryClient.invalidateQueries({ queryKey: ['rewards'] });
+      const earned = rewardsText(res.rewards);
+      showToast(earned ? `Results saved. ${earned}` : 'Results saved. Your progress has been updated.', 'success');
     } catch {
       showToast('Failed to save results', 'error');
     } finally {

@@ -1,6 +1,6 @@
 import { api } from './client';
 import { useAuthStore } from '@/lib/store/authStore';
-import type { ChatMessage, ChatSession, QueryRequest, ChatFeedbackRequest } from './types';
+import type { ChatMessage, ChatSession, QueryRequest, ChatFeedbackRequest, RewardSummary } from './types';
 
 function parseUserMessage(msg: ChatMessage): { text: string; images: string[] } {
   if (msg.role !== 'user' || !msg.content) return { text: msg.text || msg.content || '', images: [] };
@@ -69,7 +69,7 @@ export const chatApi = {
       /** Output guardrails rewrote an already-streamed answer: replace the whole text. */
       onReplace?: (text: string) => void;
       onMetadata: (meta: Record<string, unknown>) => void;
-      onDone: (messageId?: string) => void;
+      onDone: (messageId?: string, rewards?: RewardSummary | null) => void;
       onCancel: () => void;
       onError: (err: Error) => void;
     },
@@ -108,7 +108,7 @@ export const chatApi = {
         else if (msg.type === 'content') { callbacks.onContent(msg.content); }
         else if (msg.type === 'replace') { callbacks.onReplace?.(msg.content); }
         else if (msg.type === 'metadata') { callbacks.onMetadata(msg); }
-        else if (msg.type === 'done') { callbacks.onDone(msg.message_id); }
+        else if (msg.type === 'done') { callbacks.onDone(msg.message_id, msg.rewards); }
         else if (msg.type === 'error') {
           if (msg.code === 'busy' || msg.code === 'rate_limited') {
             // Limit errors leave the socket open: the running answer (if any) keeps streaming.

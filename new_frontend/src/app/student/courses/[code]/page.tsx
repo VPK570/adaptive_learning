@@ -16,8 +16,9 @@ import CurriculumView from '@/app/components/CurriculumView';
 import { coursesApi } from '@/lib/api/courses';
 import { chatApi, ChatSocketError } from '@/lib/api/chat';
 import type { Course, ChatMessage, ChatSession, StudentCourseMap } from '@/lib/api/types';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/app/components/ToastContext';
+import { announceBadges } from '@/lib/rewards';
 import styles from './CourseDetail.module.css';
 
 function cite(text: string) {
@@ -137,6 +138,7 @@ const ChatMessage = React.memo(function ChatMessage({ msg, feedbackLoading, onFe
 
 export default function CourseDetailPage({ params }: { params: Promise<{ code: string }> }) {
   const { showToast } = useToast();
+  const queryClient = useQueryClient();
   const router = useRouter();
   const { code } = use(params);
   const [course, setCourse] = useState<Course | null>(null);
@@ -360,7 +362,10 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
               : m
           ));
         },
-        onDone: (messageId?: string) => {
+        onDone: (messageId, rewards) => {
+          // Tutor XP is small and frequent, so only new badges get a toast here.
+          announceBadges(showToast, rewards?.new_badges);
+          if (rewards?.xp_awarded) queryClient.invalidateQueries({ queryKey: ['rewards'] });
           setMessages(prev => prev
             .filter(m => m.id !== assistantId || m.text)
             .map(m => m.id === assistantId && messageId ? { ...m, id: messageId } : m));
@@ -384,7 +389,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         },
       },
     );
-  }, [inputValue, streaming, course, code, activeSessionId, imageIds, imagePreviews, bloomLevel, selectedDocs, selectedTopics, refreshSessions, showToast]);
+  }, [inputValue, streaming, course, code, activeSessionId, imageIds, imagePreviews, bloomLevel, selectedDocs, selectedTopics, refreshSessions, showToast, queryClient]);
 
   const handleOpenSource = useCallback((path: string, page?: number) => {
     openAuthenticatedFile(path, page).catch(() => showToast('Failed to open PDF', 'error'));
