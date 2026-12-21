@@ -9,6 +9,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-4);
 }
 
 .headerActions {
@@ -31,8 +33,91 @@
   transition: opacity var(--transition-fast);
 }
 
-.addBtn:hover {
+.addBtn:hover:not(:disabled) {
   opacity: 0.9;
+}
+
+.secondaryBtn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 10px 20px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-outline-variant);
+  background: transparent;
+  color: var(--color-primary);
+  font: var(--text-label-md);
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.secondaryBtn:hover:not(:disabled) {
+  background-color: var(--color-surface-container);
+}
+
+.emptyBox {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-8);
+  border: 1px dashed var(--color-outline-variant);
+  border-radius: var(--radius-md);
+}
+
+.emptyTitle {
+  font: var(--text-headline-sm);
+  color: var(--color-on-background);
+}
+
+.emptyText {
+  font: var(--text-body-md);
+  color: var(--color-on-surface-variant);
+}
+
+.modalForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.fieldError {
+  font: var(--text-body-sm);
+  color: var(--color-error);
+}
+
+.fieldHint {
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.formError {
+  font: var(--text-body-md);
+  color: var(--color-error);
+  margin: 0;
+}
+
+.textarea {
+  width: 100%;
+  min-height: 80px;
+  resize: vertical;
+  background: var(--color-surface-container);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+  color: var(--color-on-background);
+  font: var(--text-body-md);
+  outline: none;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.textarea:focus {
+  border-color: var(--color-primary);
+  background: var(--color-surface-container-high);
+}
+
+.textarea::placeholder {
+  color: var(--color-outline);
 }
 
 .welcomeBlock {
@@ -122,7 +207,13 @@
   height: 220px;
   border-radius: var(--radius-lg);
   background: var(--color-surface-container);
-  animation: pulse 1.5s infinite;
+  animation: facultyPulse 1.5s infinite;
+}
+
+/* Local keyframes: CSS Modules hash the name, so the global `pulse` never matched. */
+@keyframes facultyPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
 }
 
 @media (max-width: 1024px) {

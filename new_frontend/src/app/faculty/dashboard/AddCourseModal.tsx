@@ -1,103 +1,174 @@
 "use client";
 
-import React, { useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import Modal from '@/app/components/Modal';
-import FormField from '@/app/components/FormField';
 import { coursesApi } from '@/lib/api/courses';
 import { useToast } from '@/app/components/ToastContext';
+import { getErrorMessage } from '@/lib/errors';
+import fieldStyles from '@/app/components/FormField.module.css';
+import styles from './Faculty.module.css';
 
-export default function AddCourseModal({ isOpen, onClose, onSuccess }) {
+// Limits mirror backend/app/schemas.py CourseCreate + validation.py.
+const MAX_CODE = 20;
+const MAX_NAME = 100;
+const MAX_DESCRIPTION = 500;
+const MAX_ICON = 10;
+const CODE_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+export default function AddCourseModal({ isOpen, onClose, onSuccess }: {
+  isOpen: boolean;
+  onClose: () => void;
+  onSuccess: () => void;
+}) {
   const { showToast } = useToast();
+  const formId = useId();
+  const codeId = useId();
+  const nameId = useId();
+  const descId = useId();
+  const iconId = useId();
   const [courseCode, setCourseCode] = useState('');
   const [courseName, setCourseName] = useState('');
   const [description, setDescription] = useState('');
-  const [icon, setIcon] = useState('book');
+  const [icon, setIcon] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [touched, setTouched] = useState(false);
+  const inFlight = useRef(false);
 
-  const handleSubmit = async e => {
+  const code = courseCode.trim();
+  const codeError = !code
+    ? 'Course code is required.'
+    : !CODE_PATTERN.test(code)
+      ? 'Use only letters, numbers, "-" or "_" (no spaces).'
+      : '';
+  const nameError = courseName.trim() ? '' : 'Course name is required.';
+  const descError = description.trim() ? '' : 'Description is required.';
+  const hasErrors = !!(codeError || nameError || descError);
+
+  const reset = () => {
+    setCourseCode('');
+    setCourseName('');
+    setDescription('');
+    setIcon('');
+    setError('');
+    setTouched(false);
+  };
+
+  const handleClose = () => {
+    if (saving) return;
+    reset();
+    onClose();
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!courseCode.trim() || !courseName.trim() || !description.trim()) {
-      setError('Course Code, Name, and Description are required.');
-      return;
-    }
+    if (inFlight.current) return;
+    setTouched(true);
+    if (hasErrors) return;
+    inFlight.current = true;
     setSaving(true);
     setError('');
     try {
       await coursesApi.create({
-        course_code: courseCode.trim().toUpperCase(),
+        course_code: code.toUpperCase(),
         course_name: courseName.trim(),
         description: description.trim(),
-        icon: icon || 'book',
+        ...(icon.trim() ? { icon: icon.trim() } : {}),
       });
-      setCourseCode('');
-      setCourseName('');
-      setDescription('');
-      setIcon('book');
       showToast('Course created successfully!', 'success');
+      reset();
       onSuccess();
       onClose();
-    } catch (e) {
-      showToast(e.response?.data?.detail || 'Failed to create course', 'error');
-      setError(e.response?.data?.detail || e.message || 'Failed to create course');
+    } catch (err) {
+      setError(getErrorMessage(err, 'Failed to create course. Please try again.'));
     } finally {
+      inFlight.current = false;
       setSaving(false);
     }
   };
 
   const footer = (
     <>
-      <button
-        onClick={onClose}
-        style={{
-          padding: '10px 20px', borderRadius: 'var(--radius-md)',
-          border: '1px solid var(--color-outline-variant)', background: 'transparent',
-          color: 'var(--color-on-surface-variant)', font: 'var(--text-label-md)',
-          cursor: 'pointer',
-        }}
-      >
+      <button type="button" className={styles.secondaryBtn} onClick={handleClose} disabled={saving}>
         Cancel
       </button>
-      <button
-        onClick={handleSubmit}
-        disabled={saving}
-        style={{
-          padding: '10px 20px', borderRadius: 'var(--radius-md)',
-          border: 'none', background: 'var(--color-primary)',
-          color: 'var(--color-on-primary)', font: 'var(--text-label-md)',
-          cursor: 'pointer', opacity: saving ? 0.6 : 1,
-        }}
-      >
+      <button type="submit" form={formId} className={styles.addBtn} disabled={saving} aria-busy={saving}>
         {saving ? 'Creating...' : 'Create Course'}
       </button>
     </>
   );
 
+  const showErr = (msg: string) => touched && msg;
+
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Add New Course" footer={footer}>
-      {error && (
-        <p style={{ color: 'var(--color-error)', font: 'var(--text-body-md)', margin: 0 }}>{error}</p>
-      )}
-      <FormField label="Course Code *" value={courseCode} onChange={e => setCourseCode(e.target.value)} placeholder="e.g. CS101" min={undefined} max={undefined} />
-      <FormField label="Course Name *" value={courseName} onChange={e => setCourseName(e.target.value)} placeholder="e.g. Introduction to Computer Science" min={undefined} max={undefined} />
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-        <label style={{ font: 'var(--text-label-md)', color: 'var(--color-on-surface-variant)', textTransform: 'uppercase' }}>Description *</label>
-        <textarea
-          value={description}
-          onChange={e => setDescription(e.target.value)}
-          placeholder="Describe the course content and objectives..."
-          rows={3}
-          style={{
-            width: '100%', background: 'var(--color-surface-container)',
-            border: '1px solid var(--color-outline-variant)', borderRadius: 'var(--radius-md)',
-            padding: '12px 16px', color: 'var(--color-on-background)', font: 'var(--text-body-md)',
-            outline: 'none', resize: 'vertical', minHeight: 80,
-          }}
-          onFocus={e => { e.target.style.borderColor = 'var(--color-primary)'; e.target.style.background = 'var(--color-surface-container-high)'; }}
-          onBlur={e => { e.target.style.borderColor = 'var(--color-outline-variant)'; e.target.style.background = 'var(--color-surface-container)'; }}
-        />
-      </div>
-      <FormField label="Icon (optional)" value={icon} onChange={e => setIcon(e.target.value)} placeholder="book" min={undefined} max={undefined} />
+    <Modal isOpen={isOpen} onClose={handleClose} title="Add New Course" footer={footer}>
+      <form id={formId} className={styles.modalForm} onSubmit={handleSubmit} noValidate>
+        {error && <p className={styles.formError} role="alert">{error}</p>}
+
+        <div className={fieldStyles.fieldWrapper}>
+          <label htmlFor={codeId} className={fieldStyles.label}>Course Code *</label>
+          <input
+            id={codeId}
+            className={fieldStyles.input}
+            value={courseCode}
+            onChange={e => setCourseCode(e.target.value.toUpperCase())}
+            placeholder="e.g. CS101"
+            maxLength={MAX_CODE}
+            autoComplete="off"
+            aria-invalid={!!showErr(codeError) || undefined}
+            aria-describedby={`${codeId}-hint`}
+          />
+          <span id={`${codeId}-hint`} className={showErr(codeError) ? styles.fieldError : styles.fieldHint}>
+            {showErr(codeError) || `Up to ${MAX_CODE} letters, numbers, "-" or "_". Used in links, can't be changed later.`}
+          </span>
+        </div>
+
+        <div className={fieldStyles.fieldWrapper}>
+          <label htmlFor={nameId} className={fieldStyles.label}>Course Name *</label>
+          <input
+            id={nameId}
+            className={fieldStyles.input}
+            value={courseName}
+            onChange={e => setCourseName(e.target.value)}
+            placeholder="e.g. Introduction to Computer Science"
+            maxLength={MAX_NAME}
+            aria-invalid={!!showErr(nameError) || undefined}
+          />
+          {showErr(nameError) && <span className={styles.fieldError}>{nameError}</span>}
+        </div>
+
+        <div className={fieldStyles.fieldWrapper}>
+          <label htmlFor={descId} className={fieldStyles.label}>Description *</label>
+          <textarea
+            id={descId}
+            className={styles.textarea}
+            value={description}
+            onChange={e => setDescription(e.target.value)}
+            placeholder="Describe the course content and objectives..."
+            rows={3}
+            maxLength={MAX_DESCRIPTION}
+            aria-invalid={!!showErr(descError) || undefined}
+            aria-describedby={`${descId}-hint`}
+          />
+          <span id={`${descId}-hint`} className={showErr(descError) ? styles.fieldError : styles.fieldHint}>
+            {showErr(descError) || `${description.length} / ${MAX_DESCRIPTION}`}
+          </span>
+        </div>
+
+        <div className={fieldStyles.fieldWrapper}>
+          <label htmlFor={iconId} className={fieldStyles.label}>Icon (optional)</label>
+          <input
+            id={iconId}
+            className={fieldStyles.input}
+            value={icon}
+            onChange={e => setIcon(e.target.value)}
+            placeholder="📚"
+            maxLength={MAX_ICON}
+            autoComplete="off"
+          />
+          <span className={styles.fieldHint}>An emoji shown next to the course. Leave blank for 📚.</span>
+        </div>
+      </form>
     </Modal>
   );
 }

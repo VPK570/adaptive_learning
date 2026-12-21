@@ -21,15 +21,15 @@ export default function PaperPreview({ courseTitle, paper, onExport, exporting =
       <div className={styles.actionBar}>
         <span className={styles.docTitle}>{courseTitle} - Question Paper</span>
         <div className={styles.actions}>
-          <button className={styles.secondaryBtn} onClick={() => setShowAnswers(prev => !prev)}>
+          <button type="button" className={styles.secondaryBtn} onClick={() => setShowAnswers(prev => !prev)} disabled={!hasQuestions} aria-pressed={showAnswers}>
             <KeyRound size={16} />
             <span>{showAnswers ? 'Hide' : 'Show'} Answer Key</span>
           </button>
-          <button className={styles.secondaryBtn} onClick={() => onExport('latex')} disabled={!hasQuestions || !!exporting}>
+          <button type="button" className={styles.secondaryBtn} onClick={() => onExport('latex')} disabled={!hasQuestions || !!exporting}>
             <FileCode size={16} />
             <span>{exporting === 'latex' ? 'Exporting...' : 'LaTeX'}</span>
           </button>
-          <button className={styles.primaryBtn} onClick={() => onExport('pdf')} disabled={!hasQuestions || !!exporting}>
+          <button type="button" className={styles.primaryBtn} onClick={() => onExport('pdf')} disabled={!hasQuestions || !!exporting}>
             <Download size={16} />
             <span>{exporting === 'pdf' ? 'Exporting...' : 'Export PDF'}</span>
           </button>

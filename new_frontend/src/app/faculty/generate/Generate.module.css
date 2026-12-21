@@ -101,15 +101,23 @@
 .sectionSelect,
 .sectionInput {
   padding: 8px 10px;
-  border: 1px solid var(--color-outline);
+  border: 1px solid var(--color-outline-variant);
   border-radius: var(--radius-DEFAULT);
-  background-color: var(--color-surface);
-  color: var(--color-on-surface);
-  font: var(--text-body-sm);
+  background-color: var(--color-surface-container);
+  color: var(--color-on-background);
+  font: var(--text-body-md);
 }
 
+.sectionInput:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+/* Keep room for the global chevron background-image on the right. */
 .sectionSelect {
-  min-width: 140px;
+  min-width: 160px;
+  padding-right: 40px;
+  background-position: right 10px center;
 }
 
 .sectionInput {
@@ -138,11 +146,11 @@
   transition: background-color var(--transition-fast), transform var(--transition-fast);
 }
 
-.generateBtn:hover {
+.generateBtn:hover:not(:disabled) {
   background-color: var(--color-primary-hover);
 }
 
-.generateBtn:active {
+.generateBtn:active:not(:disabled) {
   transform: scale(0.98);
 }
 
@@ -202,11 +210,206 @@
 /* ── Preview layout (full-width paper preview) ───────────────── */
 .previewLayout {
   height: calc(100vh - 64px - var(--space-12));
+  height: calc(100dvh - 64px - var(--space-12));
   margin: calc(-1 * var(--margin-desktop));
   margin-top: 0;
 }
 
+/* ── Form helpers ────────────────────────────────────────────── */
+.fieldGridTwo {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.fieldLabel {
+  font: var(--text-label-md);
+  color: var(--color-on-surface-variant);
+  text-transform: uppercase;
+}
+
+.courseSelect {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.fieldHint {
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.fieldError {
+  font: var(--text-body-sm);
+  color: var(--color-error);
+}
+
+.emptyBox {
+  padding: var(--space-3) var(--space-4);
+  border: 1px dashed var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.inlineLink {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.linkBtn {
+  align-self: flex-start;
+  color: var(--color-primary);
+  font: var(--text-label-lg);
+  padding: 4px 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.linkBtn:hover {
+  color: var(--color-primary-hover);
+}
+
+.topicBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.topicMarks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  background-color: var(--color-surface-container-low);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+}
+
+.topicMarksHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.allocation {
+  font: var(--text-mono-md);
+  color: var(--color-on-surface-variant);
+}
+
+.allocationDone {
+  color: var(--color-secondary);
+}
+
+.allocationOver {
+  color: var(--color-error);
+}
+
+.topicMarksList {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.topicMarksRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.topicName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--text-body-md);
+  color: var(--color-on-background);
+}
+
+.iconBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+  color: var(--color-on-surface-variant);
+}
+
+.iconBtn:hover {
+  background-color: var(--color-surface-container);
+  color: var(--color-error);
+}
+
+.addSectionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 6px 12px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-DEFAULT);
+  color: var(--color-primary);
+  font: var(--text-label-lg);
+}
+
+.addSectionBtn:hover:not(:disabled) {
+  background-color: var(--color-surface-container);
+}
+
+.errorList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  padding-left: calc(var(--space-4) + 16px);
+  border: 1px solid var(--color-error);
+  border-radius: var(--radius-DEFAULT);
+  font: var(--text-body-sm);
+  color: var(--color-error);
+}
+
+.progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.error {
+  font: var(--text-body-md);
+  color: var(--color-error);
+}
+
+.spin {
+  animation: generateSpin 0.8s linear infinite;
+}
+
+@keyframes generateSpin {
+  to { transform: rotate(360deg); }
+}
+
 @media (max-width: 1024px) {
+  .fieldGridTwo {
+    grid-template-columns: 1fr;
+  }
+
   .formLayout {
     grid-template-columns: 1fr;
   }

@@ -88,7 +88,8 @@
 
 .actions {
   display: flex;
-  gap: var(--space-4);
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
 }
 
 .ghostBtn {
@@ -106,4 +107,46 @@
 .ghostBtn:hover {
   color: var(--color-primary-hover);
   background-color: color-mix(in srgb, var(--color-primary) 5%, transparent);
+}
+
+/* Whole card clickable via a stretched title link; other links sit above it. */
+.clickable {
+  position: relative;
+}
+
+.clickable:focus-within {
+  border-color: var(--color-primary);
+}
+
+.stretchedLink {
+  color: inherit;
+}
+
+.stretchedLink::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: 0;
+}
+
+.stretchedLink:focus-visible {
+  outline: none;
+}
+
+.clickable .actions a {
+  position: relative;
+  z-index: 1;
+}
+
+.headerText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.code {
+  font: var(--text-mono-md);
+  color: var(--color-on-surface-variant);
+  margin-bottom: var(--space-1);
 }
