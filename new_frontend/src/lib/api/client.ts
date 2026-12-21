@@ -36,11 +36,18 @@ export async function downloadAuthenticatedFile(path: string, filename: string) 
   document.body.appendChild(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  // Firefox/Safari start the download asynchronously; revoking right away can cancel it.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 export async function openAuthenticatedFile(path: string, page?: number) {
   const popup = window.open('', '_blank');
+  if (popup) {
+    try {
+      popup.document.title = 'Loading…';
+      popup.document.body.textContent = 'Loading document…';
+    } catch { /* cross-origin or blocked: ignore */ }
+  }
   try {
     const res = await api.get(path, { responseType: 'blob' });
     const url = URL.createObjectURL(res.data);

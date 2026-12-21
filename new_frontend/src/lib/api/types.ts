@@ -14,7 +14,7 @@ export interface RegisterResponse {
 
 // User
 export interface User {
-  id: number;
+  id: string;
   email: string;
   role: string;
   name: string;

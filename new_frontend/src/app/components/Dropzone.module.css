@@ -10,6 +10,12 @@
   background-color: var(--color-surface-container-lowest);
   transition: border-color var(--transition-fast), background-color var(--transition-fast);
   text-align: center;
+  cursor: pointer;
+}
+
+.dropzone.disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .dropzone.dragOver {
@@ -59,7 +65,11 @@
   transition: background-color var(--transition-fast);
 }
 
-.browseBtn:hover {
+.browseBtn:disabled {
+  cursor: not-allowed;
+}
+
+.browseBtn:hover:not(:disabled) {
   background-color: color-mix(in srgb, var(--color-primary) 10%, transparent);
 }
 

@@ -5,6 +5,8 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .tableWrapper {
@@ -62,4 +64,36 @@
 
 .viewAllBtn:hover {
   color: var(--color-primary-hover);
+}
+
+.stateCell {
+  text-align: center;
+  padding: var(--space-10) var(--space-6);
+  color: var(--color-on-surface-variant);
+  font: var(--text-body-md);
+}
+
+.retryBtn {
+  margin-left: var(--space-3);
+  color: var(--color-primary);
+  font: var(--text-body-md);
+  font-weight: 500;
+}
+
+.retryBtn:hover {
+  color: var(--color-primary-hover);
+}
+
+.skeleton {
+  display: block;
+  height: 14px;
+  width: 70%;
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-container-high);
+  animation: tablePulse 1.5s ease-in-out infinite;
+}
+
+@keyframes tablePulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
 }

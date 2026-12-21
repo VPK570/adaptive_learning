@@ -21,6 +21,10 @@
   animation: scaleIn 200ms ease;
 }
 
+.modal:focus {
+  outline: none;
+}
+
 .header {
   display: flex;
   align-items: center;
@@ -43,7 +47,12 @@
   transition: color var(--transition-fast);
 }
 
-.closeBtn:hover {
+.closeBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.closeBtn:hover:not(:disabled) {
   color: var(--color-on-background);
 }
 

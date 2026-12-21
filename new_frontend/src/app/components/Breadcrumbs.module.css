@@ -1,6 +1,7 @@
 .breadcrumbs {
   display: flex;
   align-items: center;
+  min-width: 0;
 }
 
 .breadcrumbList {
@@ -10,15 +11,25 @@
   margin: 0;
   padding: 0;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .breadcrumbItem {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+}
+
+.breadcrumbItem:last-child {
+  flex: 1 1 auto;
 }
 
 .breadcrumbLink {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 40vw;
   color: var(--color-on-surface-variant);
   font-size: 14px;
   font-weight: 400;
@@ -30,11 +41,16 @@
 }
 
 .breadcrumbCurrent {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 40vw;
   color: var(--color-on-surface);
   font-size: 14px;
   font-weight: 500;
 }
 
 .separator {
+  flex-shrink: 0;
   color: var(--color-outline-variant);
 }
