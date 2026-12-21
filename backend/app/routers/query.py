@@ -348,20 +348,40 @@ async def query_ws(websocket: WebSocket):
     finally:
         limiter.unregister_connection(limit_key, handle)
         cancel_active()
+        generation = active["task"]  # the runner clears active[] once it ends, so keep a ref
         run_task.cancel()
         recv_task.cancel()
-        await asyncio.gather(run_task, recv_task, return_exceptions=True)
-        drop_pending()
-        if active["lease"] is not None:
-            active["lease"].release()
-        task = active["task"]
-        if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
+        try:
+            await _wait_cancel_safe(run_task, recv_task, generation)
+        finally:
+            drop_pending()
+            if active["lease"] is not None:
+                active["lease"].release()
         if conn["replaced"]:
             try:
                 await websocket.close(code=ws_limits.REPLACED_CLOSE_CODE, reason=ws_limits.REPLACED_CLOSE_REASON)
             except Exception:
                 pass
+
+
+async def _wait_cancel_safe(*tasks: asyncio.Task | None) -> None:
+    """Wait until every task has finished, even if the calling task is cancelled meanwhile.
+
+    The handler's cleanup must not be cut short when the handler itself is cancelled (server
+    shutdown, or a test client tearing the connection down): that would orphan the generation
+    task. Unlike ``asyncio.gather``, this re-raises the caller's OWN CancelledError once the tasks
+    are done. gather would raise a child's CancelledError instead, dropping the cancel message the
+    canceller (e.g. an AnyIO cancel scope) uses to recognise and absorb its own cancellation (#156).
+    """
+    pending = [t for t in tasks if t is not None]
+    cancelled: asyncio.CancelledError | None = None
+    while not all(t.done() for t in pending):
+        try:
+            await asyncio.wait(pending)
+        except asyncio.CancelledError as e:
+            cancelled = cancelled or e
+    if cancelled is not None:
+        raise cancelled
 
 
 # Strong refs to shielded writes that outlive a cancelled generation (asyncio keeps only weak refs).
