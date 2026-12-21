@@ -1,16 +1,42 @@
 "use client";
 
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import AppShell from '@/app/components/AppShell';
+import Combobox, { type ComboboxOption } from '@/app/components/Combobox';
 import { flashcardsApi } from '@/lib/api/flashcards';
 import { coursesApi } from '@/lib/api/courses';
 import { Sparkles } from 'lucide-react';
-import type { Flashcard, SavedFlashcardSet, Course, StructuredTopic, RewardSummary } from '@/lib/api/types';
+import type { Flashcard, SavedFlashcardSet, StructuredTopic, RewardSummary } from '@/lib/api/types';
+import { announceBadges, announceRewards, courseOptionLabel, mergeRewards, refreshRewards, resolveCourse } from '@/lib/rewards';
+import { getErrorMessage } from '@/lib/errors';
 import { useToast } from '@/app/components/ToastContext';
-import { announceBadges, mergeRewards, rewardsText } from '@/lib/rewards';
-
 import styles from './Flashcards.module.css';
+
+// Topics carry no Bloom level (#105); decks default to Remember until the student picks a level.
+const DEFAULT_LEVEL = '1';
+
+// Must match the backend limits (backend/app/validation.py MAX_TOPIC_LENGTH, schemas.FlashcardRequest.count).
+const MAX_TOPIC_LENGTH = 100;
+const MIN_CARDS = 5;
+const MAX_CARDS = 20;
+// Shared with the quiz page so both open on the course the student last used.
+const LAST_COURSE_KEY = 'student:lastCourse';
+
+function readLastCourse(): string {
+  try { return typeof window !== 'undefined' ? window.localStorage.getItem(LAST_COURSE_KEY) || '' : ''; } catch { return ''; }
+}
+
+function topicOptions(topics: StructuredTopic[]): ComboboxOption[] {
+  return [...topics]
+    .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
+    .map(t => ({
+      value: t.topic_name,
+      label: t.module_no != null ? `Module ${t.module_no}: ${t.topic_name}` : undefined,
+      description: (t.subtopics || []).slice(0, 3).join(', ') || undefined,
+    }));
+}
 
 function newSessionId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return `fc-${crypto.randomUUID()}`;
@@ -20,18 +46,26 @@ function newSessionId(): string {
 export default function FlashcardsPage() {
   const { showToast } = useToast();
   const queryClient = useQueryClient();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const courseParam = searchParams.get('course') || '';
+  const topicParam = (searchParams.get('topic') || '').slice(0, MAX_TOPIC_LENGTH);
+
   const [phase, setPhase] = useState<'config' | 'studying' | 'results'>('config');
-  const [selectedCourse, setSelectedCourse] = useState('');
-  const [selectedTopic, setSelectedTopic] = useState('');
+  // Topic and level choices belong to one course; switching course drops them.
+  const [topicChoice, setTopicChoice] = useState<{ course: string; topic: string } | null>(null);
+  const [levelChoice, setLevelChoice] = useState<{ course: string; level: string } | null>(null);
   const [count, setCount] = useState(15);
-  const [selectedBloomLevel, setSelectedBloomLevel] = useState('');
   const [cards, setCards] = useState<Flashcard[]>([]);
+  const [deckTopic, setDeckTopic] = useState('');
   const [currentIdx, setCurrentIdx] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
   const [cardResults, setCardResults] = useState<boolean[]>([]);
   const [activeSetId, setActiveSetId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [recording, setRecording] = useState(false);
+  const [recordState, setRecordState] = useState<'idle' | 'pending' | 'done' | 'failed'>('idle');
+  const [savingSet, setSavingSet] = useState(false);
   const [error, setError] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const startTime = useRef(0);
@@ -45,14 +79,31 @@ export default function FlashcardsPage() {
   const phaseRef = useRef(phase);
   const isFlippedRef = useRef(isFlipped);
   const handleKnownRef = useRef<(known: boolean) => void>(() => {});
+  // Guards against double clicks / key repeats before React re-renders.
+  const busyRef = useRef(false);
+  const ratedIdxRef = useRef(-1);
+  const recordingRef = useRef(false);
+  const generateAbortRef = useRef<AbortController | null>(null);
 
-  const { data: courses = [] } = useQuery({
+  const { data: courses = [], isLoading: coursesLoading } = useQuery({
     queryKey: ['courses'],
     queryFn: ({ signal }) => coursesApi.list(signal),
     staleTime: 30_000,
   });
 
-  const courseCode = selectedCourse || courses[0]?.course_code || '';
+  const courseCode = useMemo(
+    () => resolveCourse(courseParam && courses.some(c => c.course_code === courseParam) ? courseParam : readLastCourse(), courses),
+    [courses, courseParam],
+  );
+  const course = courses.find(c => c.course_code === courseCode);
+
+  const selectCourse = (code: string) => {
+    try { window.localStorage.setItem(LAST_COURSE_KEY, code); } catch { /* storage may be blocked */ }
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('course', code);
+    params.delete('topic');
+    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+  };
 
   const { data: savedSets = [] } = useQuery({
     queryKey: ['flashcards-saved', courseCode],
@@ -61,20 +112,25 @@ export default function FlashcardsPage() {
     staleTime: 30_000,
   });
 
-  const { data: topics = [] } = useQuery({
+  const { data: topicsRaw } = useQuery({
     queryKey: ['topics', courseCode],
     queryFn: () => coursesApi.getStructuredTopics(courseCode),
     enabled: !!courseCode,
     staleTime: 30_000,
   });
+  const topics: StructuredTopic[] = useMemo(() => (Array.isArray(topicsRaw) ? topicsRaw : []), [topicsRaw]);
+  const topicOpts = useMemo(() => topicOptions(topics), [topics]);
 
-  const topic = selectedTopic || (Array.isArray(topics) && topics.length > 0 ? topics[0].topic_name : '');
-  // Topics carry no Bloom level (#105); default to Remember until the student picks one.
-  const bloomLevel = selectedBloomLevel || '1';
+  // '' means "Any topic": the whole course.
+  const selectedTopic = topicChoice && topicChoice.course === courseCode
+    ? topicChoice.topic
+    : (courseParam === courseCode ? topicParam : '');
+  const levelTouched = !!levelChoice && levelChoice.course === courseCode;
+  // The dropdown shows exactly what will be sent: the student's pick ('' = any level), else the default.
+  const bloomLevel = levelTouched ? levelChoice!.level : DEFAULT_LEVEL;
 
-  const handleTopicChange = (value: string) => {
-    setSelectedTopic(value);
-  };
+  // The backend needs a topic; "Any topic" decks cover the whole course.
+  const requestTopic = (selectedTopic.trim() || course?.course_name || courseCode).slice(0, MAX_TOPIC_LENGTH);
 
   useEffect(() => {
     if (phase === 'studying') {
@@ -92,13 +148,44 @@ export default function FlashcardsPage() {
     return () => clearInterval(timerRef.current);
   }, [phase]);
 
+  // Abort a pending generation if the student leaves the page.
+  useEffect(() => () => generateAbortRef.current?.abort(), []);
+
   const knownCount = cardResults.filter(Boolean).length;
 
+  // Updates the set's totals (times studied, best recall). Cards are logged one by one as they are
+  // rated; `results` lets the server fill in any card whose /review call failed.
+  const recordProgress = async (setId: string, results: boolean[], total: number) => {
+    if (recordingRef.current) return;
+    recordingRef.current = true;
+    setRecordState('pending');
+    try {
+      // Let the last card's /review land first: its rewards are merged below, and the server
+      // then sees that card as already logged instead of racing two writes for it.
+      await Promise.allSettled(Array.from(pendingReviewsRef.current));
+      // Same session id as the per-card reviews, so cards already logged are not counted twice.
+      const res = await flashcardsApi.record(setId, {
+        known_count: results.filter(Boolean).length, total, results, session_id: sessionIdRef.current,
+      });
+      setRecordState('done');
+      queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
+      void refreshRewards(queryClient);
+      announceRewards(showToast, mergeRewards(sessionRewardsRef.current, res.rewards));
+      sessionRewardsRef.current = null;
+    } catch (e) {
+      setRecordState('failed');
+      showToast(getErrorMessage(e, 'Failed to record your progress.'), 'error');
+    } finally {
+      recordingRef.current = false;
+    }
+  };
+
   const handleKnown = (known: boolean) => {
-    if (cardResults.length !== currentIdx) return;
-    setCardResults(prev => [...prev, known]);
+    if (cardResults.length !== currentIdx || ratedIdxRef.current === currentIdx) return;
+    ratedIdxRef.current = currentIdx;
+    const results = [...cardResults, known];
+    setCardResults(results);
     if (activeSetId) {
-      // Logged per card as it happens; /record at the end fills in any card whose call failed.
       const pending = pendingReviewsRef.current;
       const review: Promise<void> = flashcardsApi.review(activeSetId, {
         card_index: currentIdx,
@@ -110,16 +197,20 @@ export default function FlashcardsPage() {
         if (!res.rewards) return;
         sessionRewardsRef.current = mergeRewards(sessionRewardsRef.current, { ...res.rewards, new_badges: [] });
         announceBadges(showToast, res.rewards.new_badges);
+        void refreshRewards(queryClient);
       }).catch(() => { /* /record re-sends this card */ })
         .finally(() => { pending.delete(review); });
       pending.add(review);
     }
     cardShownAt.current = Date.now();
     if (currentIdx < cards.length - 1) {
-      setCurrentIdx(i => i + 1);
+      // The card element is keyed by index, so the next card mounts face-up without
+      // animating back (which used to reveal the next answer mid-flip).
       setIsFlipped(false);
+      setCurrentIdx(i => i + 1);
     } else {
       setPhase('results');
+      if (activeSetId) void recordProgress(activeSetId, results, cards.length);
     }
   };
 
@@ -132,11 +223,19 @@ export default function FlashcardsPage() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (phaseRef.current !== 'studying') return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      const target = e.target as HTMLElement | null;
+      // Leave typing and other buttons alone; the card itself handles its own keys.
+      if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]')) return;
+      if (target && target.tagName === 'BUTTON') return;
       if (e.code === 'Space') {
+        // The focused card handles Space itself.
+        if (target?.closest('[data-flashcard]')) return;
         e.preventDefault();
         setIsFlipped(v => !v);
+        return;
       }
-      if (isFlippedRef.current) {
+      if (isFlippedRef.current && !e.repeat) {
         if (e.code === 'ArrowRight' || e.code === 'KeyD') handleKnownRef.current(true);
         if (e.code === 'ArrowLeft' || e.code === 'KeyA') handleKnownRef.current(false);
       }
@@ -145,46 +244,72 @@ export default function FlashcardsPage() {
     return () => window.removeEventListener('keydown', handler);
   }, []);
 
+  const beginStudy = (deck: Flashcard[], setId: string | null, topicName: string) => {
+    setCards(deck);
+    setDeckTopic(topicName);
+    setCurrentIdx(0);
+    setIsFlipped(false);
+    setCardResults([]);
+    setElapsed(0);
+    setActiveSetId(setId);
+    setRecordState('idle');
+    ratedIdxRef.current = -1;
+    setPhase('studying');
+  };
+
   const handleGenerate = async () => {
+    if (busyRef.current || !courseCode) return;
+    busyRef.current = true;
     setLoading(true);
     setError('');
+    const controller = new AbortController();
+    generateAbortRef.current = controller;
+    const topicName = requestTopic;
     try {
       const result = await flashcardsApi.generate({
         course_code: courseCode,
-        topic: topic || 'general',
-        count,
-        bloom_levels: [parseInt(bloomLevel)],
-      });
+        topic: topicName,
+        count: Math.min(MAX_CARDS, Math.max(MIN_CARDS, count)),
+        bloom_levels: bloomLevel ? [parseInt(bloomLevel, 10)] : undefined,
+      }, controller.signal);
       if (!result.length) {
-        setError('No cards generated. Try a different topic.');
-        setLoading(false);
+        setError('No cards were generated. Try a different topic.');
         return;
       }
-      setCards(result);
-      setCurrentIdx(0);
-      setIsFlipped(false);
-      setCardResults([]);
-      setElapsed(0);
-      setActiveSetId(null);
-      setPhase('studying');
-    } catch {
-      setError('Failed to generate cards. Please try again.');
+      // Save the deck straight away so every card review and the session score are recorded.
+      let setId: string | null = null;
+      try {
+        setId = (await flashcardsApi.save({ course_code: courseCode, topic: topicName, cards: result })).id;
+        queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
+      } catch (e) {
+        showToast(getErrorMessage(e, 'Could not save this deck. Your progress won\u2019t be recorded until you save it.'), 'error');
+      }
+      beginStudy(result, setId, topicName);
+    } catch (e) {
+      if (!controller.signal.aborted) setError(getErrorMessage(e, 'Failed to generate cards. Please try again.'));
+    } finally {
+      busyRef.current = false;
+      generateAbortRef.current = null;
+      setLoading(false);
     }
-    setLoading(false);
   };
 
+  const cancelGenerate = () => generateAbortRef.current?.abort();
+
+  // Only needed when the automatic save after generating failed.
   const handleSave = async () => {
+    if (savingSet || activeSetId) return;
+    setSavingSet(true);
     try {
-      await flashcardsApi.save({
-        course_code: courseCode,
-        topic: topic || 'general',
-        cards,
-      });
+      const { id } = await flashcardsApi.save({ course_code: courseCode, topic: deckTopic || requestTopic, cards });
+      setActiveSetId(id);
       queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
-      showToast('Saved to collections!', 'success');
-    } catch {
-      showToast('Failed to save set', 'error');
-      setError('Failed to save set');
+      showToast('Saved to your study sets.', 'success');
+      if (phase === 'results') void recordProgress(id, cardResults, cards.length);
+    } catch (e) {
+      showToast(getErrorMessage(e, 'Failed to save this set.'), 'error');
+    } finally {
+      setSavingSet(false);
     }
   };
 
@@ -196,6 +321,7 @@ export default function FlashcardsPage() {
     setCardResults([]);
     setElapsed(0);
     setActiveSetId(null);
+    setRecordState('idle');
   };
 
   const restart = () => {
@@ -203,40 +329,14 @@ export default function FlashcardsPage() {
     setIsFlipped(false);
     setCardResults([]);
     setElapsed(0);
+    setRecordState('idle');
+    ratedIdxRef.current = -1;
     setPhase('studying');
   };
 
   const handleStudySaved = (set: SavedFlashcardSet) => {
     if (!set.cards?.length) return;
-    setCards(set.cards);
-    setCurrentIdx(0);
-    setIsFlipped(false);
-    setCardResults([]);
-    setElapsed(0);
-    setActiveSetId(set.id);
-    setPhase('studying');
-  };
-
-  const handleRecordProgress = async () => {
-    if (!activeSetId || !cards.length) return;
-    setRecording(true);
-    try {
-      // Let the last card's /review land first: its rewards are merged below, and the server
-      // then sees that card as already logged instead of racing two writes for it.
-      await Promise.allSettled(Array.from(pendingReviewsRef.current));
-      // Same session id as the per-card reviews, so cards already logged are not counted twice.
-      const res = await flashcardsApi.record(activeSetId, {
-        known_count: knownCount, total: cards.length, results: cardResults, session_id: sessionIdRef.current,
-      });
-      queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
-      queryClient.invalidateQueries({ queryKey: ['rewards'] });
-      const earned = rewardsText(mergeRewards(sessionRewardsRef.current, res.rewards));
-      sessionRewardsRef.current = null;
-      showToast(earned ? `Progress recorded! ${earned}` : 'Progress recorded!', 'success');
-    } catch {
-      showToast('Failed to record progress', 'error');
-    }
-    setRecording(false);
+    beginStudy(set.cards, set.id, set.topic);
   };
 
   const formatTime = (s: number) => {
@@ -245,7 +345,14 @@ export default function FlashcardsPage() {
     return `${m}m ${sec.toString().padStart(2, '0')}s`;
   };
 
-  const progress = cards.length ? ((currentIdx + 1) / cards.length) * 100 : 0;
+  const progress = cards.length ? (cardResults.length / cards.length) * 100 : 0;
+  const recallPct = cards.length ? Math.round((knownCount / cards.length) * 100) : 0;
+  const resultMessage = recallPct >= 80
+    ? `Great work! You knew ${recallPct}% of the cards in this deck.`
+    : recallPct >= 50
+      ? `Good progress. You knew ${recallPct}% of the cards; practise the rest again.`
+      : `You knew ${recallPct}% of the cards. Another round will help these stick.`;
+  const card = cards[currentIdx];
 
   return (
     <AppShell navRole="student" activeNavKey="flashcards" topBarVariant="search">
@@ -260,37 +367,45 @@ export default function FlashcardsPage() {
               <div className={styles.configPanel}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)' }}>
                   <div className={styles.formRow}>
-                    <label>Select Course</label>
-                    <select value={selectedCourse} onChange={e => setSelectedCourse(e.target.value)}>
-                      {courses.map(c => (
-                        <option key={c.course_code} value={c.course_code}>{c.course_code}: {c.course_name}</option>
-                      ))}
-                    </select>
+                    <label htmlFor="fc-course">Select Course</label>
+                    {!coursesLoading && courses.length === 0 ? (
+                      <p className={styles.emptyHint}>You aren&apos;t enrolled in any courses yet.</p>
+                    ) : (
+                      <select id="fc-course" value={courseCode} onChange={e => selectCourse(e.target.value)} disabled={!courses.length}>
+                        {courses.map(c => (
+                          <option key={c.course_code} value={c.course_code}>{courseOptionLabel(c)}</option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                   <div className={styles.formRow}>
-                    <label>Topic Focus</label>
-                    <input list="fc-topics" className={styles.inputField}
-                      value={topic}
-                      onChange={e => handleTopicChange(e.target.value)}
-                      placeholder="Type a topic or select from suggestions..."
+                    <Combobox
+                      id="fc-topic"
+                      label="Topic Focus"
+                      labelClassName={styles.fieldLabel}
+                      value={selectedTopic}
+                      onChange={value => setTopicChoice({ course: courseCode, topic: value })}
+                      options={topicOpts}
+                      anyOptionLabel="Any topic (whole course)"
+                      allowCustom
+                      maxLength={MAX_TOPIC_LENGTH}
+                      placeholder="Any topic, or type your own"
+                      emptyMessage="No topics for this course yet. Type your own topic."
+                      disabled={!courseCode}
                     />
-                    <datalist id="fc-topics">
-                      {topics.map(t => (
-                        <option key={t.topic_name} value={t.topic_name} label={t.module_no != null ? `Module ${t.module_no}: ${t.topic_name}` : undefined} />
-                      ))}
-                    </datalist>
                   </div>
                   <div className={styles.formRow}>
-                    <label>Card Count</label>
-                    <div className={styles.counter}>
-                      <button className={styles.counterBtn} onClick={() => setCount(c => Math.max(5, c - 1))}>-</button>
-                      <span className={styles.counterValue}>{count}</span>
-                      <button className={styles.counterBtn} onClick={() => setCount(c => Math.min(25, c + 1))}>+</button>
+                    <span id="fc-count-label" className={styles.fieldLabel}>Card Count</span>
+                    <div className={styles.counter} role="group" aria-labelledby="fc-count-label">
+                      <button type="button" className={styles.counterBtn} aria-label="Fewer cards" disabled={count <= MIN_CARDS} onClick={() => setCount(c => Math.max(MIN_CARDS, c - 1))}>-</button>
+                      <span className={styles.counterValue} aria-live="polite">{count}</span>
+                      <button type="button" className={styles.counterBtn} aria-label="More cards" disabled={count >= MAX_CARDS} onClick={() => setCount(c => Math.min(MAX_CARDS, c + 1))}>+</button>
                     </div>
                   </div>
                   <div className={styles.formRow}>
-                    <label>Cognitive Level</label>
-                    <select value={selectedBloomLevel} onChange={e => setSelectedBloomLevel(e.target.value)}>
+                    <label htmlFor="fc-level">Cognitive Level</label>
+                    <select id="fc-level" value={bloomLevel} onChange={e => setLevelChoice({ course: courseCode, level: e.target.value })}>
+                      <option value="">Any level</option>
                       <option value="1">Bloom&apos;s: Remember</option>
                       <option value="2">Bloom&apos;s: Understand</option>
                       <option value="3">Bloom&apos;s: Apply</option>
@@ -300,10 +415,13 @@ export default function FlashcardsPage() {
                     </select>
                   </div>
                 </div>
-                <button className={styles.genBtn} onClick={handleGenerate} disabled={loading}>
-                  {loading ? 'Generating...' : 'Generate Smart Deck'}
+                <button type="button" className={styles.genBtn} onClick={handleGenerate} disabled={loading || !courseCode}>
+                  {loading ? 'Generating… this can take up to a minute' : 'Generate Smart Deck'}
                 </button>
-                {error && <p className={styles.errorText}>{error}</p>}
+                {loading && (
+                  <button type="button" className={styles.linkBtn} onClick={cancelGenerate}>Cancel</button>
+                )}
+                <p className={styles.errorText} role="alert">{error}</p>
               </div>
               <div className={styles.historyPanel}>
                 <h3>Recent Study Sets</h3>
@@ -311,13 +429,13 @@ export default function FlashcardsPage() {
                   {savedSets.map(set => (
                     <div key={set.id} className={styles.historyCard}>
                       <span className={styles.historyCardCode}>{set.course_code}</span>
-                      <p className={styles.historyTopic}>{set.topic}</p>
+                      <p className={styles.historyTopic} title={set.topic}>{set.topic}</p>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                         <span className={styles.historyCode}>
                           {set.times_studied ? `Studied ×${set.times_studied}` : 'Not studied yet'}
                           {set.best_recall != null ? ` · Best ${set.best_recall}%` : ''}
                         </span>
-                        <button className={styles.studyBtn} onClick={() => handleStudySaved(set)} disabled={!set.cards?.length}>
+                        <button type="button" className={styles.studyBtn} onClick={() => handleStudySaved(set)} disabled={!set.cards?.length}>
                           Study
                         </button>
                       </div>
@@ -331,42 +449,61 @@ export default function FlashcardsPage() {
           </>
         )}
 
-        {phase === 'studying' && cards.length > 0 && (
+        {phase === 'studying' && card && (
           <div className={styles.studyingSection}>
             <div className={styles.studyHeader}>
-              <button onClick={reset} style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--color-on-surface-variant)', font: 'var(--text-label-md)', background: 'none', border: 'none', cursor: 'pointer' }}>
+              <button type="button" onClick={reset} className={styles.exitBtn}>
                 Exit Session
               </button>
               <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
                 <span className={styles.cardCounter}>Card {currentIdx + 1} of {cards.length}</span>
-                <div className={styles.progressBar}>
+                <div className={styles.progressBar} role="progressbar" aria-label="Cards rated" aria-valuemin={0} aria-valuemax={cards.length} aria-valuenow={cardResults.length}>
                   <div className={styles.progressFill} style={{ width: `${progress}%` }} />
                 </div>
               </div>
             </div>
 
-            <div className={styles.flashcard3d} onClick={() => setIsFlipped(v => !v)}>
-              <div className={`${styles.flashcardInner} ${isFlipped ? styles.flipped : ''}`}>
-                <div className={styles.cardFront}>
-                  <span className={styles.cardLabel}>Question</span>
-                  <div className={styles.cardContent}>{cards[currentIdx].question}</div>
-                  <p className={styles.revealHint}>Click to reveal answer</p>
+            <div
+              className={styles.flashcard3d}
+              data-flashcard
+              role="button"
+              tabIndex={0}
+              aria-pressed={isFlipped}
+              aria-label={isFlipped ? 'Show question' : 'Show answer'}
+              onClick={() => setIsFlipped(v => !v)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  if (!e.repeat) setIsFlipped(v => !v);
+                }
+              }}
+            >
+              <div key={currentIdx} className={`${styles.flashcardInner} ${isFlipped ? styles.flipped : ''}`}>
+                <div className={styles.cardFront} aria-hidden={isFlipped}>
+                  <div className={styles.cardFace}>
+                    <span className={styles.cardLabel}>Question</span>
+                    <div className={styles.cardContent}>{card.question}</div>
+                    <p className={styles.revealHint}>Click or press Space to reveal the answer</p>
+                  </div>
                 </div>
-                <div className={styles.cardBack}>
-                  <span className={styles.cardLabel} style={{ color: 'var(--color-secondary)' }}>Answer</span>
-                  <div className={styles.cardContent}>{cards[currentIdx].answer}</div>
+                <div className={styles.cardBack} aria-hidden={!isFlipped}>
+                  <div className={styles.cardFace}>
+                    <span className={styles.cardLabel} style={{ color: 'var(--color-secondary)' }}>Answer</span>
+                    <div className={styles.cardContent}>{card.answer}</div>
+                  </div>
                 </div>
               </div>
             </div>
 
             <div className={`${styles.actionButtons} ${!isFlipped ? styles.actionButtonsHidden : ''}`}>
-              <button className={`${styles.actionBtn} ${styles.actionBtnLearning}`} onClick={() => handleKnown(false)}>
-                Still Learning
+              <button type="button" className={`${styles.actionBtn} ${styles.actionBtnLearning}`} onClick={() => handleKnown(false)} tabIndex={isFlipped ? 0 : -1}>
+                Still Learning <span className={styles.keyHint} aria-hidden="true">←</span>
               </button>
-              <button className={`${styles.actionBtn} ${styles.actionBtnGotIt}`} onClick={() => handleKnown(true)}>
-                Got It
+              <button type="button" className={`${styles.actionBtn} ${styles.actionBtnGotIt}`} onClick={() => handleKnown(true)} tabIndex={isFlipped ? 0 : -1}>
+                Got It <span className={styles.keyHint} aria-hidden="true">→</span>
               </button>
             </div>
+            <p className={styles.shortcutHint}>Space to flip · ← still learning · → got it</p>
           </div>
         )}
 
@@ -374,10 +511,10 @@ export default function FlashcardsPage() {
           <div className={styles.resultsSection}>
             <div>
               <div className={styles.resultsIcon}>
-                <Sparkles size={48} style={{ color: 'var(--color-primary)' }} />
+                <Sparkles size={48} style={{ color: 'var(--color-primary)' }} aria-hidden="true" />
               </div>
               <h2>Session Complete</h2>
-              <p>Great work! You mastered {cards.length ? Math.round((knownCount / cards.length) * 100) : 0}% of the concepts in this deck.</p>
+              <p>{resultMessage}</p>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
               <div className={styles.resultStat}>
@@ -390,14 +527,25 @@ export default function FlashcardsPage() {
               </div>
             </div>
             {activeSetId ? (
-              <button className={styles.genBtn} onClick={handleRecordProgress} disabled={recording}>
-                {recording ? 'Recording...' : 'Record Progress'}
-              </button>
+              <>
+                <p className={styles.emptyHint} role="status">
+                  {recordState === 'pending' && 'Saving your progress…'}
+                  {recordState === 'done' && 'Progress saved.'}
+                  {recordState === 'failed' && 'Your progress couldn\u2019t be saved.'}
+                </p>
+                {recordState === 'failed' && (
+                  <button type="button" className={styles.genBtn} onClick={() => void recordProgress(activeSetId, cardResults, cards.length)}>
+                    Retry saving progress
+                  </button>
+                )}
+              </>
             ) : (
-              <button className={styles.genBtn} onClick={handleSave}>Save to My Collections</button>
+              <button type="button" className={styles.genBtn} onClick={handleSave} disabled={savingSet}>
+                {savingSet ? 'Saving…' : 'Save to My Collections'}
+              </button>
             )}
-            <button onClick={restart} style={{ width: '100%', padding: 'var(--space-4)', border: '1px solid var(--color-outline-variant)', borderRadius: 'var(--radius-DEFAULT)', color: 'var(--color-on-surface-variant)', fontWeight: 700, font: 'var(--text-body-md)', background: 'none', cursor: 'pointer' }}>Practice Again</button>
-            <button onClick={reset} style={{ background: 'none', border: 'none', color: 'var(--color-on-surface-variant)', font: 'var(--text-body-md)', cursor: 'pointer' }}>Exit to Study Sets</button>
+            <button type="button" className={styles.secondaryBtn} onClick={restart}>Practice Again</button>
+            <button type="button" className={styles.textBtn} onClick={reset}>Exit to Study Sets</button>
           </div>
         )}
       </div>

@@ -36,11 +36,18 @@
 }
 
 .glassCard {
+  /* backdrop-filter makes each card a stacking context, so an open popup (topic combobox)
+     would render behind the next card. Lift the card that holds focus above its siblings. */
+  position: relative;
   background: color-mix(in srgb, var(--color-surface-container-lowest) 60%, transparent);
   backdrop-filter: blur(12px);
   border: 1px solid color-mix(in srgb, var(--color-primary-fixed-dim) 8%, transparent);
   border-radius: var(--radius-lg);
   padding: var(--space-6);
+}
+
+.glassCard:focus-within {
+  z-index: 2;
 }
 
 .glassCard h3 {

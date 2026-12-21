@@ -107,6 +107,43 @@ async def test_save_logs_completion_once(surreal_db):
     assert [i["correct"] for i in done[0]["payload"]["items"]] == [True, True, False]
 
 
+@pytest.mark.asyncio
+async def test_saved_quiz_list_and_retake_hide_answer_key(surreal_db):
+    await enroll()
+    qid = await new_draft()
+    async with api_client() as ac:
+        saved_id = (await ac.post("/quiz/save", json=save_body(qid, [0, 1, 0]))).json()["id"]
+        listed = await ac.get("/quiz/saved", params={"course": COURSE})
+        retake = await ac.get(f"/quiz/saved/{saved_id}")
+        graded = await ac.post("/quiz/answer", json={"quiz_id": saved_id, "q_index": 1, "answer_index": 1})
+
+    # The history list must not leak the answer key: a retake reuses the same questions.
+    rows = listed.json()
+    assert [r["id"] for r in rows] == [saved_id]
+    assert "questions" not in rows[0] and rows[0]["question_count"] == 3
+    assert "correct_index" not in str(rows) and "explanation" not in str(rows) and "because" not in str(rows)
+
+    # A retake loads the questions from the server, still without the key.
+    body = retake.json()
+    assert retake.status_code == 200 and body["quiz_id"] == saved_id and len(body["questions"]) == 3
+    assert "correct_index" not in str(body) and "explanation" not in str(body) and "because" not in str(body)
+    assert graded.json()["is_correct"] is True
+
+
+@pytest.mark.asyncio
+async def test_saved_quiz_retake_is_owner_only(surreal_db):
+    await enroll()
+    await enroll(email="other98@test.com")
+    qid = await new_draft()
+    async with api_client() as ac:
+        saved_id = (await ac.post("/quiz/save", json=save_body(qid, [0, 1, 0]))).json()["id"]
+        draft = await ac.get(f"/quiz/saved/{await new_draft()}")
+    async with api_client(email="other98@test.com") as other:
+        stolen = await other.get(f"/quiz/saved/{saved_id}")
+    assert stolen.status_code == 404
+    assert draft.status_code == 404  # unsaved drafts are not retakes
+
+
 # ── Flashcards ──
 
 
