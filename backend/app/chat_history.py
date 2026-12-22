@@ -22,25 +22,46 @@ async def get_course_history(
     rows = result if result else []
     if limit:
         rows = list(reversed(rows))
-    return [
-        {
-            "id": str(r["id"]),
-            "course_code": r["course_code"],
-            "session_id": r["session_id"],
-            "role": r["message_role"],
-            "content": r["content"],
-            "helpful": r.get("helpful"),
-            "topic": r.get("topic"),
-            "timestamp": str(r.get("timestamp")) if r.get("timestamp") else None,
-            # What the answer showed live (#165); None/absent on questions and older messages.
-            "sources": r.get("sources") or [],
-            "verified": r.get("verified"),
-            "verification_reason": r.get("verification_reason"),
-            "redacted": bool(r.get("redacted")),
-            "stopped": bool(r.get("stopped")),
-        }
-        for r in rows
-    ]
+    return [_history_row(r) for r in rows]
+
+
+def _consistent_label(verified, reason, *, redacted: bool, stopped: bool) -> tuple[bool | None, str | None]:
+    """The verified/unsupported label as it may be shown for an answer in this state (#165).
+
+    The grounding check runs on the full generated answer, before redaction and before a Stop
+    cuts it short, so its "verified" does not describe a redacted or partial answer: neither is
+    ever shown as verified. A stopped answer had no check of what it shows, so it carries no
+    label. A reason is kept only with an unverified (False) label."""
+    if stopped:
+        return None, None
+    if not isinstance(verified, bool) or (verified and redacted):
+        return None, None
+    if verified:
+        return True, None
+    return False, (str(reason) if reason else None)
+
+
+def _history_row(r: dict) -> dict:
+    redacted, stopped = bool(r.get("redacted")), bool(r.get("stopped"))
+    verified, reason = _consistent_label(r.get("verified"), r.get("verification_reason"),
+                                         redacted=redacted, stopped=stopped)
+    return {
+        "id": str(r["id"]),
+        "course_code": r["course_code"],
+        "session_id": r["session_id"],
+        "role": r["message_role"],
+        "content": r["content"],
+        "helpful": r.get("helpful"),
+        "topic": r.get("topic"),
+        "timestamp": str(r.get("timestamp")) if r.get("timestamp") else None,
+        # What the answer showed live (#165); None/absent on questions and older messages.
+        # The label is re-checked against the stored flags, so a stale one is never restored.
+        "sources": r.get("sources") or [],
+        "verified": verified,
+        "verification_reason": reason,
+        "redacted": redacted,
+        "stopped": stopped,
+    }
 
 
 def _stored_source(s: dict) -> dict:
@@ -61,17 +82,24 @@ _ANSWER_META_KEYS = ("sources", "verified", "verification_reason", "redacted", "
 
 def answer_meta(metadata: dict | None, *, stopped: bool = False) -> dict:
     """The parts of a streamed answer's metadata that are stored with the assistant message, so a
-    reloaded chat shows the same citations, banners and Stopped label as the live one (#165)."""
+    reloaded chat shows the same citations, banners and Stopped label as the live one (#165).
+
+    `metadata` is the engine's final event, written after the output guardrails, so it describes
+    the stored (post-redaction) text; the label is still normalised for the redacted/stopped
+    state, the same way it is on restore."""
     m = metadata or {}
     out: dict = {}
     sources = m.get("cited_sources")
     if isinstance(sources, list):
         out["sources"] = [_stored_source(s) for s in sources if isinstance(s, dict)]
-    if isinstance(m.get("verified"), bool):
-        out["verified"] = m["verified"]
-    if m.get("verification_reason"):
-        out["verification_reason"] = str(m["verification_reason"])[:500]
-    if (m.get("guard") or {}).get("redacted"):
+    redacted = bool((m.get("guard") or {}).get("redacted"))
+    verified, reason = _consistent_label(m.get("verified"), m.get("verification_reason"),
+                                         redacted=redacted, stopped=stopped)
+    if verified is not None:
+        out["verified"] = verified
+    if reason:
+        out["verification_reason"] = reason[:500]
+    if redacted:
         out["redacted"] = True
     if stopped:
         out["stopped"] = True
