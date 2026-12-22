@@ -55,6 +55,8 @@ export interface CourseCreate {
   course_name: string;
   description: string;
   icon?: string;
+  /** Admin only: the faculty who will own the course. */
+  owner_email?: string;
 }
 
 export interface CourseUpdate {

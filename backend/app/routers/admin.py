@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -11,15 +12,22 @@ from app.auth import (
     get_user_by_email,
     require_role,
 )
+from app.config import settings
 from app.courses import (
     MAX_BULK_ENROL,
+    CourseDeleteError,
+    _defined_tables,
+    _raw_results,
     bulk_enroll,
     get_enrolled_course_codes,
+    invalidate_course_context,
     list_course_enrollments,
     remove_enrollment,
+    remove_file_within,
     set_enrollments,
 )
 from app.db import SurrealDBManager
+from app.task_registry import TERMINAL_STATES
 from app.validation import validate_course_code
 
 router = APIRouter(dependencies=[Depends(require_role("admin"))])
@@ -127,6 +135,82 @@ async def update_user(user_id: str, body: AdminUpdateUserRequest):
         user_cache.invalidate()
         return _serialize_user(res[0])
     return _serialize_user(existing[0])
+
+
+# Every table holding rows that belong to one account, by the field that holds its email. A
+# deleted account's rows go with it, so an account later registered with the same email starts
+# clean instead of inheriting the old history. Course rows are not listed: owned courses are
+# unassigned instead. Tables not defined in the current schema are skipped at delete time.
+USER_SCOPED_TABLES = (
+    ("user_id", (
+        "chat_message", "chat_image", "query_log", "quiz", "quiz_draft", "flashcard_set", "llm_call",
+        "reward_event", "student_reward", "user_badge",
+    )),
+    ("student_id", (
+        "enrollment", "knowledge_state", "question_log", "learner_profile", "learning_event",
+        "assessment_attempt",
+    )),
+    ("user_email", ("project_member", "notification")),
+    # projects the account owns; their project_member rows go with them (project_cascade_delete)
+    ("owner_email", ("project",)),
+)
+
+
+@router.delete("/admin/users/{user_id}")
+async def delete_user(user_id: str, current_user: dict = Depends(get_current_user_from_request)):
+    """Delete an account with everything keyed by its email: enrolments, chat history, quizzes,
+    decks, learning records, rewards, projects it owns and notifications. Courses it owned are
+    left without an owner (an admin can reassign them)."""
+    db = await SurrealDBManager.get_db()
+    rows = await db.query("SELECT * FROM user WHERE user_id = $uid LIMIT 1", {"uid": user_id})
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    target = rows[0]
+    email = target.get("email") or ""
+    if email.lower() == (current_user.get("email") or "").lower():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot delete your own account")
+    if target.get("role") == "admin":
+        admins = await db.query("SELECT count() AS n FROM user WHERE role = 'admin' GROUP ALL") or []
+        if (admins[0].get("n") if admins else 0) <= 1:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot delete the last admin")
+
+    from app.cache import user_cache
+    defined = await _defined_tables(db)
+    # Rows are keyed by the stored email exactly as written. (`= $email`, not `IN [...]`: SurrealDB
+    # 3.1 DELETE ... WHERE f IN $list skips rows when f leads a composite index.)
+    params = {"uid": user_id, "email": email, "terminal": sorted(TERMINAL_STATES)}
+    # One transaction (one query string: each query borrows a pool connection), so a failing
+    # statement rolls back every delete and the account is never half removed.
+    statements = [
+        "BEGIN TRANSACTION;",
+        "UPDATE course SET owner_email = NONE WHERE owner_email = $email RETURN AFTER;",
+        "SELECT path FROM chat_image WHERE user_id = $email;",
+        *(f"DELETE {t} WHERE {field} = $email;"
+          for field, tables in USER_SCOPED_TABLES for t in tables if t in defined),
+        # finished ingestion tasks only: an in-flight one still guards its staging data
+        *(["DELETE ingest_task WHERE owner_email = $email AND status IN $terminal;"]
+          if "ingest_task" in defined else []),
+        "DELETE user WHERE user_id = $uid;",
+        "COMMIT TRANSACTION;",
+    ]
+    try:
+        results = _raw_results(await db.query_raw("\n".join(statements), params))
+    except CourseDeleteError as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Could not delete user") from e
+    # after the write, so a request racing the delete can't re-cache the user
+    user_cache.invalidate()
+    unassigned = results[1].get("result") or []
+    for c in unassigned:
+        if c.get("course_code"):
+            invalidate_course_context(c["course_code"])
+    chat_root = Path(settings.UPLOAD_DIR) / "chat"
+    for img in results[2].get("result") or []:
+        remove_file_within(img.get("path"), chat_root)
+    return {
+        "status": "deleted",
+        "id": user_id,
+        "unassigned_courses": [c.get("course_code") for c in unassigned if c.get("course_code")],
+    }
 
 
 @router.get("/admin/users/{user_id}/courses")

@@ -75,6 +75,8 @@ class CourseCreate(BaseModel):
     course_name: str = Field(..., max_length=MAX_COURSE_NAME_LENGTH)
     description: str = Field(..., max_length=MAX_DESCRIPTION_LENGTH)
     icon: str = Field("📚", max_length=10)
+    # Admin only: the faculty who owns the new course (faculty always own what they create).
+    owner_email: str | None = Field(None, max_length=254)
 
 
 class CourseUpdate(BaseModel):

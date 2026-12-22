@@ -12,6 +12,8 @@ import type { Flashcard, SavedFlashcardSet, StructuredTopic, RewardSummary } fro
 import { announceBadges, announceRewards, courseOptionLabel, mergeRewards, refreshRewards, resolveCourse } from '@/lib/rewards';
 import { getErrorMessage } from '@/lib/errors';
 import { useToast } from '@/app/components/ToastContext';
+import ConfirmDialog, { DeleteIconButton } from '@/app/components/ConfirmDialog';
+import { useOptimisticDelete } from '@/lib/useOptimisticDelete';
 import styles from './Flashcards.module.css';
 
 // Topics carry no Bloom level (#105); decks default to Remember until the student picks a level.
@@ -113,6 +115,20 @@ export default function FlashcardsPage() {
     enabled: !!courseCode,
     staleTime: 30_000,
   });
+
+  const [deckToDelete, setDeckToDelete] = useState<SavedFlashcardSet | null>(null);
+  const deleteDeck = useOptimisticDelete<SavedFlashcardSet>(
+    ['flashcards-saved', courseCode],
+    flashcardsApi.deleteSaved,
+    { success: 'Study set deleted.', error: 'Could not delete this study set.' },
+  );
+  const confirmDeleteDeck = () => {
+    if (!deckToDelete) return;
+    const id = deckToDelete.id;
+    setDeckToDelete(null);
+    if (id === activeSetId) setActiveSetId(null);
+    void deleteDeck(id);
+  };
 
   const { data: topicsRaw } = useQuery({
     queryKey: ['topics', courseCode],
@@ -436,7 +452,10 @@ export default function FlashcardsPage() {
                 <div className={styles.customScrollbar}>
                   {savedSets.map(set => (
                     <div key={set.id} className={styles.historyCard}>
-                      <span className={styles.historyCardCode}>{set.course_code}</span>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <span className={styles.historyCardCode}>{set.course_code}</span>
+                        <DeleteIconButton label={`Delete study set: ${set.topic}`} onClick={() => setDeckToDelete(set)} />
+                      </div>
                       <p className={styles.historyTopic} title={set.topic}>{set.topic}</p>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                         <span className={styles.historyCode}>
@@ -557,6 +576,18 @@ export default function FlashcardsPage() {
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        isOpen={!!deckToDelete}
+        onClose={() => setDeckToDelete(null)}
+        onConfirm={confirmDeleteDeck}
+        title="Delete study set?"
+      >
+        <p>
+          &ldquo;{deckToDelete?.topic}&rdquo; and its cards will be removed from your study sets. Reviews you
+          already did still count toward your progress.
+        </p>
+      </ConfirmDialog>
     </AppShell>
   );
 }

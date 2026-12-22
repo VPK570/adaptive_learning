@@ -17,6 +17,7 @@ import { useAuthStore } from '@/lib/store/authStore';
 import { getErrorMessage } from '@/lib/errors';
 import { useToast } from '@/app/components/ToastContext';
 import { BulkEnrolModal, CourseStudentsModal } from './EnrolmentModals';
+import AddCourseModal from '@/app/faculty/dashboard/AddCourseModal';
 import styles from './Admin.module.css';
 
 type Role = 'student' | 'faculty' | 'admin';
@@ -452,6 +453,8 @@ export default function AdminDashboard() {
   const [passwordUser, setPasswordUser] = useState<AdminUser | null>(null);
   const [statusConfirm, setStatusConfirm] = useState<PendingStatus | null>(null);
   const [ownerConfirm, setOwnerConfirm] = useState<PendingOwner | null>(null);
+  const [deleteUser, setDeleteUser] = useState<AdminUser | null>(null);
+  const [showAddCourse, setShowAddCourse] = useState(false);
   const [userQuery, setUserQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | Role>('all');
   const [userSort, setUserSort] = useState<'newest' | 'name'>('newest');
@@ -501,6 +504,24 @@ export default function AdminDashboard() {
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: (row: AdminUser) => adminApi.deleteUser(row.id),
+    onSuccess: (data, row) => {
+      queryClient.setQueryData<AdminUser[]>(['admin-users'], old => old?.filter(u => u.id !== row.id));
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
+      const n = data.unassigned_courses?.length ?? 0;
+      if (n) queryClient.invalidateQueries({ queryKey: ['courses'] });
+      showToast(
+        n ? `${row.name} deleted. ${data.unassigned_courses.join(', ')} ${n === 1 ? 'is' : 'are'} now unassigned.` : `${row.name} deleted`,
+        'success',
+      );
+      setDeleteUser(null);
+    },
+  });
+
+  const adminCount = users.filter(u => u.role === 'admin').length;
+
   const isSelf = (row: AdminUser) => !!me && row.email?.toLowerCase() === me.email?.toLowerCase();
   const rowBusy = (row: AdminUser) => statusMutation.isPending && statusMutation.variables?.id === row.id;
 
@@ -539,6 +560,15 @@ export default function AdminDashboard() {
               className={`${styles.actionBtn} ${row.status === 'active' ? styles.actionDanger : ''}`}
             >
               {busy ? 'Saving...' : row.status === 'active' ? 'Disable' : 'Enable'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { deleteMutation.reset(); setDeleteUser(row); }}
+              disabled={self || busy || (row.role === 'admin' && adminCount <= 1)}
+              title={self ? 'You can’t delete your own account' : row.role === 'admin' && adminCount <= 1 ? 'You can’t delete the last admin' : undefined}
+              className={`${styles.actionBtn} ${styles.actionDanger}`}
+            >
+              Delete
             </button>
           </div>
         );
@@ -794,10 +824,13 @@ export default function AdminDashboard() {
               <button
                 type="button"
                 onClick={() => setBulkCourse('')}
-                className={`${styles.btnPrimary} ${styles.toolbarAction}`}
+                className={`${styles.btnSecondary} ${styles.toolbarAction}`}
                 disabled={!courses.some(c => c.owner_email)}
               >
                 + Bulk enrol
+              </button>
+              <button type="button" onClick={() => setShowAddCourse(true)} className={`${styles.btnPrimary} ${styles.toolbarAction}`}>
+                + Add course
               </button>
             </div>
             {!coursesQuery.isLoading && !coursesQuery.isError && (
@@ -815,7 +848,7 @@ export default function AdminDashboard() {
               isLoading={coursesQuery.isLoading}
               error={coursesError}
               onRetry={() => coursesQuery.refetch()}
-              emptyMessage={courses.length === 0 ? 'No courses yet. Faculty create courses from their dashboard.' : 'No courses match your search.'}
+              emptyMessage={courses.length === 0 ? 'No courses yet. Add one, or faculty can create courses from their dashboard.' : 'No courses match your search.'}
             />
           </section>
         )}
@@ -866,6 +899,41 @@ export default function AdminDashboard() {
           onClose={() => setOwnerConfirm(null)}
         />
       )}
+
+      {deleteUser && (() => {
+        const owned = courses.filter(c => c.owner_email && c.owner_email.toLowerCase() === deleteUser.email.toLowerCase());
+        return (
+          <ConfirmModal
+            title={`Delete ${deleteUser.name}?`}
+            message={
+              <>
+                {deleteUser.email} will be removed and can&apos;t sign in. Their course enrolments are removed too.
+                {owned.length > 0 && (
+                  <> {owned.length === 1 ? 'Their course' : 'Their courses'} {owned.map(c => c.course_code).join(', ')} will
+                  be left unassigned until you pick a new owner.</>
+                )}
+                {' '}This can&apos;t be undone.
+              </>
+            }
+            confirmLabel="Delete user"
+            danger
+            pending={deleteMutation.isPending}
+            error={deleteMutation.isError ? getErrorMessage(deleteMutation.error, 'Failed to delete user') : undefined}
+            onConfirm={() => deleteMutation.mutate(deleteUser)}
+            onClose={() => setDeleteUser(null)}
+          />
+        );
+      })()}
+
+      <AddCourseModal
+        isOpen={showAddCourse}
+        onClose={() => setShowAddCourse(false)}
+        onSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: ['courses'] });
+          queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
+        }}
+        owners={facultyUsers}
+      />
 
       <CreateUserModal isOpen={showCreateModal} onClose={() => setShowCreateModal(false)} />
     </AppShell>

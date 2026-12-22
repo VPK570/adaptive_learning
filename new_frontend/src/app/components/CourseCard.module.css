@@ -150,3 +150,31 @@
   color: var(--color-on-surface-variant);
   margin-bottom: var(--space-1);
 }
+
+/* Edit / delete icons in the faculty card header, above the stretched link. */
+.cardTools {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.toolBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-on-surface-variant);
+  cursor: pointer;
+  transition: color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.toolBtn:hover,
+.toolBtn:focus-visible {
+  color: var(--color-primary);
+  background-color: color-mix(in srgb, var(--color-primary) 10%, transparent);
+}

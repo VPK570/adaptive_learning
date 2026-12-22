@@ -16,6 +16,7 @@ import { coursesApi } from '@/lib/api/courses';
 import type { DocumentFlagReason } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import GuardrailLogPanel from './GuardrailLogPanel';
+import CourseHeaderActions from './CourseHeaderActions';
 import styles from './UploadMaterials.module.css';
 
 type UploadKind = 'material' | 'curriculum';
@@ -586,6 +587,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                 : `Questions the AI tutor refused or answered beyond the course materials in ${courseLabel}.`}
             {activeTab !== 'guardrails' && ` PDF only, up to ${MAX_UPLOAD_MB} MB per file.`}
           </p>
+          {course && <CourseHeaderActions course={course} />}
         </header>
 
         {activeTab === 'guardrails' ? (

@@ -57,6 +57,9 @@ export const adminApi = {
   getStats: () => api.get<AdminStats>('/admin/stats').then(r => r.data),
   createUser: (data: AdminCreateUserRequest) => api.post<AdminUser>('/admin/users', data).then(r => r.data),
   updateUser: (userId: string, data: AdminUpdateUserRequest) => api.patch<AdminUser>(`/admin/users/${userId}`, data).then(r => r.data),
+  /** Delete an account; courses it owned come back unassigned. */
+  deleteUser: (userId: string) =>
+    api.delete<{ status: string; id: string; unassigned_courses: string[] }>(`/admin/users/${userId}`).then(r => r.data),
   getUserCourses: (userId: string) => api.get<{ course_codes: string[] }>(`/admin/users/${userId}/courses`).then(r => r.data),
   /** Remove a course's owning faculty member (PUT /courses/{code} can only set one). */
   unassignCourseOwner: (courseCode: string) =>
