@@ -61,7 +61,7 @@ export const ingestionApi = {
   replaceCurriculum: (file: File, courseCode: string, topic: string = '', onProgress?: (pct: number) => void) =>
     upload('put', '/curriculum', file, courseCode, topic, onProgress),
   getCurriculumDraft: (courseCode: string) =>
-    api.get<CurriculumDraft>('/curriculum/draft', { params: { course_code: courseCode } }).then(r => r.data),
+    api.get<CurriculumDraft | null>('/curriculum/draft', { params: { course_code: courseCode } }).then(r => r.data ?? null),
   saveCurriculumDraft: (draftId: string, payload: CurriculumDraftPayload) =>
     api.put('/curriculum/draft', { draft_id: draftId, payload }).then(r => r.data),
   approveCurriculumDraft: (draftId: string, payload?: CurriculumDraftPayload) =>

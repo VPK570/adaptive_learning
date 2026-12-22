@@ -123,7 +123,7 @@ export const chatApi = {
     };
 
     ws.onerror = () => {
-      if (!closed) { cleanup(); callbacks.onError(new Error('WebSocket connection error')); }
+      if (!closed) { cleanup(); callbacks.onError(new Error('Couldn\'t connect to the tutor. Check your connection and try again.')); }
     };
 
     ws.onclose = (event) => {
@@ -133,7 +133,7 @@ export const chatApi = {
       if (event.code === WS_CLOSE_REPLACED) {
         callbacks.onError(new ChatSocketError('Chat was opened in another tab or window. Send a message to continue here.', 'replaced'));
       } else {
-        callbacks.onError(new ChatSocketError('WebSocket connection closed'));
+        callbacks.onError(new ChatSocketError('The connection to the tutor was lost. Try again.'));
       }
     };
 
