@@ -11,10 +11,11 @@ function parseUserMessage(msg: ChatMessage): { text: string; images: string[] } 
   return { text: msg.content, images: [] };
 }
 
-/** Chat socket failure. `code` is set for the server's per-user limits and for a socket that
- * another tab/window of the same user replaced (close code 4000). */
+/** Chat socket failure. `code` is set for the server's per-user limits, for a failed answer
+ * (`generation_failed`, e.g. the model provider is down; nothing was saved, so Retry re-asks) and
+ * for a socket that another tab/window of the same user replaced (close code 4000). */
 export class ChatSocketError extends Error {
-  code?: 'busy' | 'rate_limited' | 'replaced';
+  code?: 'busy' | 'rate_limited' | 'replaced' | 'generation_failed' | 'internal';
   retryAfter?: number;
   constructor(message: string, code?: ChatSocketError['code'], retryAfter?: number) {
     super(message);
@@ -116,7 +117,7 @@ export const chatApi = {
             callbacks.onError(new ChatSocketError(msg.content, msg.code, msg.retry_after));
           } else {
             cleanup();
-            callbacks.onError(new ChatSocketError(msg.content));
+            callbacks.onError(new ChatSocketError(msg.content, msg.code));
           }
         }
       } catch {}

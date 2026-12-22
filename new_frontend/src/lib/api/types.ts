@@ -223,6 +223,8 @@ export interface SavedFlashcardSet {
   times_studied?: number;
   best_recall?: number | null;
   last_recall?: number | null;
+  /** Latest card review of the set; set even when a study session was left unfinished. */
+  last_studied_at?: string | null;
   created_at: string;
 }
 

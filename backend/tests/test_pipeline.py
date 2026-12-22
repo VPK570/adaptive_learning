@@ -105,8 +105,9 @@ async def test_llm_failure_hides_provider_error(course):
     with patch("app.provider_router.router.chat_with_schema", new=_schema_router(PLAN)), \
          patch("app.provider_router.router.stream", new=_stream_of("", fail=True)):
         out = await _collect(QueryEngine(), "what is a k-map")
-    text = "".join(c.get("content", "") for c in out if c["type"] == "content")
-    assert GENERIC_FAILURE in text and "secret" not in text
+    assert out[-1] == {"type": "error", "code": "generation_failed", "retryable": True, "content": GENERIC_FAILURE}
+    assert not any(c["type"] == "metadata" for c in out)  # not an answer: nothing to save
+    assert "secret" not in str(out)
 
 
 @pytest.mark.asyncio

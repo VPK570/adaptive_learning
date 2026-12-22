@@ -357,6 +357,10 @@ class TestQueryWebSocketLifecycle:
         class FakeEngine:
             async def query_stream(self, query, **kwargs):
                 yield {"type": "content", "content": f"answer:{query}"}
+                if query.startswith("fail"):
+                    from app.query_engine import generation_failed_event
+                    yield generation_failed_event()
+                    return
                 if query.startswith("slow"):
                     await _wait_for(release)
                 yield {"type": "content", "content": "."}
@@ -425,6 +429,19 @@ class TestQueryWebSocketLifecycle:
             assert self._until_done(ws)[-1]["type"] == "done"
 
         assert self._run(monkeypatch, script) == ["first", "second", "second"]
+
+    def test_generation_failure_is_a_retryable_error_not_an_answer(self, monkeypatch):
+        def script(ws):
+            self._query(ws, "fail-one")
+            msgs = self._until_done(ws)
+            err = msgs[-1]
+            assert err["type"] == "error"
+            assert err["code"] == "generation_failed" and err["retryable"] is True
+            assert not any(m["type"] in ("done", "metadata") for m in msgs)
+            self._query(ws, "fine")  # the socket and its query slot are free again
+            assert self._until_done(ws)[-1]["type"] == "done"
+
+        assert self._run(monkeypatch, script) == ["fine"]  # the failed turn is never persisted
 
     def test_cancel_then_query_does_not_persist_stale_answer(self, monkeypatch):
         def script(ws):

@@ -174,6 +174,19 @@ async def test_flashcard_review_logs_each_card_once_per_session(surreal_db):
 
 
 @pytest.mark.asyncio
+async def test_flashcard_review_marks_set_studied(surreal_db):
+    """Reviewing one card (without finishing the session) already marks the set as studied."""
+    await enroll()
+    set_id = await flashcard_set(surreal_db)
+    async with api_client() as ac:
+        before = (await ac.get("/flashcards/saved", params={"course": COURSE})).json()
+        await ac.post(f"/flashcards/saved/{set_id}/review", json={"card_index": 0, "rating": "good", "session_id": "s1"})
+        after = (await ac.get("/flashcards/saved", params={"course": COURSE})).json()
+    assert before[0]["last_studied_at"] is None
+    assert after[0]["last_studied_at"] is not None and after[0]["times_studied"] == 0
+
+
+@pytest.mark.asyncio
 async def test_flashcard_record_with_results_logs_reviews(surreal_db):
     await enroll()
     set_id = await flashcard_set(surreal_db)

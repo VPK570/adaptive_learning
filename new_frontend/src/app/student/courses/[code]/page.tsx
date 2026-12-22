@@ -469,9 +469,33 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
   }, [inputValue]);
 
+  /** Bumped by every optimistic session-list update, so an older list fetch can't overwrite it. */
+  const sessionsVersionRef = useRef(0);
+
   const refreshSessions = useCallback(async () => {
-    try { setSessions(await chatApi.listSessions(code)); } catch {}
+    const version = sessionsVersionRef.current;
+    try {
+      const next = await chatApi.listSessions(code);
+      if (version === sessionsVersionRef.current) setSessions(next);
+    } catch {}
   }, [code]);
+
+  /** Optimistically count `delta` messages in a conversation (and title a new one from its first
+   * question, as the server does); the next refreshSessions() reconciles with the server. */
+  const bumpSession = useCallback((sessionId: string, delta: number, question?: string) => {
+    sessionsVersionRef.current++;
+    const now = new Date().toISOString();
+    setSessions(prev => {
+      const existing = prev.find(s => s.session_id === sessionId);
+      const count = Math.max(0, (existing?.message_count ?? 0) + delta);
+      const title = existing && existing.title !== 'New chat' ? existing.title : (question?.slice(0, 80) || 'New chat');
+      const entry: ChatSession = {
+        ...(existing ?? { session_id: sessionId, created_at: now }),
+        title, message_count: count, updated_at: now,
+      } as ChatSession;
+      return [entry, ...prev.filter(s => s.session_id !== sessionId)];
+    });
+  }, []);
 
   const openSession = useCallback(async (sessionId: string) => {
     if (streaming) return;
@@ -568,6 +592,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     const assistantId = crypto.randomUUID();
     stickToBottomRef.current = true;
     setMessages(prev => [...prev, userMsg, { id: assistantId, role: 'assistant', text: '', thinkingText: '' }]);
+    bumpSession(activeSessionId, 1, userText);
     setStreaming(true);
     busyRef.current = true;
 
@@ -626,6 +651,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
         onCancel: () => {
           if (finished) return;
           finish();
+          refreshSessions();  // a stopped turn is not saved
           setMessages(prev => prev.flatMap(m => {
             if (m.id !== assistantId) return [m];
             return m.text ? [{ ...m, stopped: true }] : [];
@@ -637,11 +663,12 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
           // Limit errors ("busy", "rate_limited") keep the socket open server-side; this question
           // was not accepted, so show it inline with Retry like any other failure.
           update(m => ({ ...m, error: getErrorMessage(err, 'Something went wrong while answering.') }));
+          refreshSessions();  // a failed turn is not saved
         },
       },
     );
     wsRef.current = handle;
-  }, [code, activeSessionId, bloomLevel, selectedDocs, selectedTopics, refreshSessions, showToast, queryClient]);
+  }, [code, activeSessionId, bloomLevel, selectedDocs, selectedTopics, refreshSessions, bumpSession, showToast, queryClient]);
 
   const handleSend = useCallback((overrideText?: string) => {
     const userText = overrideText ?? inputValue;
@@ -699,10 +726,11 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
           return;
         }
       }
+      bumpSession(activeSessionId, -2);  // the saved question + answer are gone; startStream re-adds one
     }
     setMessages(prev => prev.slice(0, userIdx));
     startStream(question.text || '', question.imageIds || [], question.images || []);
-  }, [messages, course, activeSessionId, startStream, showToast]);
+  }, [messages, course, activeSessionId, startStream, bumpSession, showToast]);
 
   const handleChip = useCallback((text: string) => {
     handleSend(text);

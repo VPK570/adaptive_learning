@@ -71,6 +71,8 @@ export default function FlashcardsPage() {
   const startTime = useRef(0);
   // One id per study run: the server ignores a card logged twice in the same run.
   const sessionIdRef = useRef('');
+  /** Session whose first card review already refreshed the saved-sets list. */
+  const studiedSessionRef = useRef('');
   const sessionRewardsRef = useRef<RewardSummary | null>(null);
   // Per-card /review calls still in flight; /record waits for them so the two never race.
   const pendingReviewsRef = useRef<Set<Promise<void>>>(new Set());
@@ -194,6 +196,12 @@ export default function FlashcardsPage() {
         latency_ms: Math.max(0, Date.now() - cardShownAt.current),
         client_ts: new Date().toISOString(),
       }).then(res => {
+        // The first review of a session marks the set studied in "Recent Study Sets", even if the
+        // session is then left unfinished.
+        if (res.recorded && studiedSessionRef.current !== res.session_id) {
+          studiedSessionRef.current = res.session_id;
+          void queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
+        }
         if (!res.rewards) return;
         sessionRewardsRef.current = mergeRewards(sessionRewardsRef.current, { ...res.rewards, new_badges: [] });
         announceBadges(showToast, res.rewards.new_badges);
@@ -432,7 +440,7 @@ export default function FlashcardsPage() {
                       <p className={styles.historyTopic} title={set.topic}>{set.topic}</p>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                         <span className={styles.historyCode}>
-                          {set.times_studied ? `Studied ×${set.times_studied}` : 'Not studied yet'}
+                          {set.times_studied ? `Studied ×${set.times_studied}` : set.last_studied_at ? 'Studied' : 'Not studied yet'}
                           {set.best_recall != null ? ` · Best ${set.best_recall}%` : ''}
                         </span>
                         <button type="button" className={styles.studyBtn} onClick={() => handleStudySaved(set)} disabled={!set.cards?.length}>
