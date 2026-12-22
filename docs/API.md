@@ -198,31 +198,46 @@ Query param `course_code`. Returns `{ "due": [{topic, mastery, overdue_days, blo
 
 **`POST /quiz/save`**
 
-Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answer_index`), and `quiz_id` (the `quiz_draft:*` id for a first attempt, or a saved `quiz:*` id for a retake). The **server grades** against its stored answer key and only then updates knowledge state (BKT + forgetting; retakes count as weaker evidence). `score` / `is_correct` sent by the client are ignored. A request without `quiz_id` is rejected (400); a second save of the same draft gets 409. Response: `{id, status, score, total, questions, rewards}` with server-graded questions; `rewards` is the XP summary (see Rewards).
+Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answer_index`), and `quiz_id` (the `quiz_draft:*` id for a first attempt, or a saved `quiz:*` id for a retake). The **server grades** against its stored answer key and only then updates knowledge state (BKT + forgetting; retakes count as weaker evidence). `score` / `is_correct` sent by the client are ignored. A request without `quiz_id` is rejected (400); a second save of the same draft gets 409. Each question may carry `latency_ms` (time on the question); for a first attempt the time recorded by `/quiz/answer` wins. Response: `{id, status, score, total, questions, avg_latency_ms, rewards}` with server-graded questions (each with its clamped `latency_ms`); `rewards` is the XP summary (see Rewards).
 
 **`POST /quiz/answer`**
 
-Body `{quiz_id, q_index, answer_index}`. Grades one question and reveals its key and explanation. On a first attempt the first answer is locked and logged once as a `quiz_question_answered` learning event with the server-measured time since the previous answer (or since generation). Earns no XP by itself: XP comes from the graded save.
+Body `{quiz_id, q_index, answer_index, latency_ms?}`. Grades one question and reveals its key and explanation. `latency_ms` is the client-measured time from showing the question to answering it; the server clamps it to 0–600000. On a first attempt the first answer and its time are locked on the draft and logged once as a `quiz_question_answered` learning event (`latency_ms`: the client time, or the server-measured time since the previous answer when none was sent; `server_latency_ms`: the server's own measure). Earns no XP by itself: XP comes from the graded save.
 
 **`GET /quiz/saved`**
 
-List saved quizzes for a course. Query param: `course`. Requires auth.
+List saved quizzes for a course, newest first. Query param: `course`. Requires auth. Questions are never included (they hold the answer key). `root_id` is the first attempt a retake chain started from, so the client can group retakes; `avg_latency_ms` is the mean time per answered question (null for quizzes saved before timing was recorded).
 
 Response: JSON array:
 ```json
 [
   {
-    "id": "uuid",
+    "id": "quiz:abc",
+    "root_id": "quiz:abc",
+    "retake": false,
+    "avg_latency_ms": 14200,
     "course_code": "BAECE102",
     "topic": "Flip-flops",
     "score": 4,
     "total": 5,
-    "questions": [...],
+    "question_count": 5,
     "bloom_levels": [3, 4, 2, 5, 3],
     "created_at": "2026-08-01T..."
   }
 ]
 ```
+
+**`GET /quiz/open`**
+
+The student's latest unsaved quiz (`quiz_draft`) in a course from the last 24 hours, or `null`. Query param: `course`. Response: `{quiz_id, course_code, topic, adaptive, reason, bloom_levels, answered, total, created_at}`.
+
+**`GET /quiz/open/{quiz_id}`**
+
+Load an unsaved quiz to resume it (owner only, else 404). Same fields as above plus `questions`: answered ones carry `user_answer_index`, `is_correct`, `correct_index`, `explanation` and `latency_ms`; unanswered ones carry no key or explanation.
+
+**`DELETE /quiz/open/{quiz_id}`**
+
+Discard an unsaved quiz owned by the current user.
 
 **`DELETE /quiz/saved/{quiz_id}`**
 

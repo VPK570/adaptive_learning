@@ -721,3 +721,9 @@
     margin-left: 0;
   }
 }
+
+.questionText {
+  font: var(--text-headline-md);
+  line-height: 1.6;
+  margin-bottom: var(--space-8);
+}

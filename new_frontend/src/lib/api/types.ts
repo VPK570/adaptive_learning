@@ -136,10 +136,13 @@ export interface QuizQuestion {
   is_correct?: boolean;
   bloom_level?: number;
   q_index?: number;
+  /** Time on the question in ms (from showing it to answering), as recorded by the server. */
+  latency_ms?: number | null;
 }
 
 export interface GeneratedQuiz {
-  quiz_id: string;
+  /** Id of the stored draft; absent if the server could not store it (the quiz then cannot be resumed). */
+  quiz_id?: string | null;
   topic: string;
   adaptive: boolean;
   reason?: string;
@@ -161,6 +164,8 @@ export interface SaveQuizResponse {
   score: number;
   total: number;
   questions: QuizQuestion[];
+  /** Mean time per answered question in ms; null when no times were recorded. */
+  avg_latency_ms?: number | null;
   rewards?: RewardSummary | null;
 }
 
