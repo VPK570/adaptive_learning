@@ -9,7 +9,7 @@ Taxonomy levels. Four patent claims were drafted covering the existing
 architecture (two-collection multimodal RAG, automated uncited claim removal,
 multi-stage Socratic pipeline, and Bloom's-constrained exam generation).
 
-The professor (Dr. +91 94461 71877) identified two gaps in the current system:
+The supervising professor identified two gaps in the current system:
 
 1. **Bloom's Taxonomy classification** is a single black-box LLM call — no
    inspectable signals, no confidence scoring, no verification that the

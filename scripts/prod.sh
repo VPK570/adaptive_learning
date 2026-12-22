@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 FRONTEND_DIR="$PROJECT_DIR/new_frontend"
 CLOUDFLARED_LOG="/tmp/prod-cloudflared.log"
 FRONTEND_PID=""

@@ -19,6 +19,14 @@ else
     echo "backend/.env already exists, skipping"
 fi
 
+# ── Root .env -> backend/.env ──
+# docker compose reads ./.env for ${VAR} substitution (REDIS_PASSWORD, SURREAL_USER, TAG...),
+# so point it at the same file the backend uses.
+if [ ! -e "$PROJECT_DIR/.env" ]; then
+    ln -s backend/.env "$PROJECT_DIR/.env"
+    echo "Linked .env -> backend/.env (for docker compose)"
+fi
+
 # ── Python deps ──
 if [ -d "$PROJECT_DIR/backend/venv" ]; then
     echo "Python venv already exists, skipping"
@@ -39,7 +47,8 @@ fi
 
 echo ""
 echo "Setup complete. Next steps:"
-echo "  1. Edit backend/.env with your API keys"
-echo "  2. make docker-up    (Docker)"
-echo "     — or —"
-echo "  2. cd backend && uvicorn server:app --reload --port 8001  (local)"
+echo "  1. Edit backend/.env: set GEMINI_API_KEYS and OPENROUTER_API_KEYS"
+echo "  2. Local dev (3 terminals):  make dev-infra  |  make dev-backend  |  make dev-frontend"
+echo "     then open http://localhost:3000"
+echo "     — or full stack in Docker —"
+echo "  2. make docker-up, then open http://localhost"

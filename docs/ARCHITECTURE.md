@@ -5,89 +5,47 @@
 The platform is a multimodal RAG (Retrieval-Augmented Generation) adaptive learning system. It uses SurrealDB as the primary database, and a provider router for AI workloads (Gemini or self-hosted vLLM for chat; OpenRouter or self-hosted llama.cpp for embeddings).
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│                         FRONTENDS                                   │
-│  ┌─────────────────────────┐  ┌──────────────────────────────────┐  │
-│  │  new_frontend/            │                                     │
-│  │  Next.js 16, TypeScript   │                                     │
-│  │  & CSS (:3000)            │                                     │
-│  └───────────────────────────┘  │
-└─────────────────────────────────┘
-                 │
-                 ▼
-        ┌───────────────────────────────────────────┐
-        │           BACKEND (FastAPI :8001)          │
-        │                                            │
-        │  server.py (entry, app, lifespan, middleware, router mounts)│
-        │  ├── app/routers/                          │
-        │  │   ├── auth.py        (JWT issue/reg)    │
-        │  │   ├── query.py       (health, ws,      │
-        │  │   │                   feedback, chunks) │
-        │  │   ├── ingestion.py   (ingest, curriculum│
-        │  │   │                   delete materials) │
-        │  │   ├── courses.py     (CRUD, topics, map)│
-        │  │   ├── quiz.py        (generate, save)   │
-        │  │   ├── flashcards.py  (generate, save)   │
-        │  │   ├── analytics.py   (analytics, gaps,  │
-        │  │   │                   coverage, report) │
-        │  │   ├── chat.py        (sessions, history,│
-        │  │   │                   message feedback) │
-        │  │   ├── images.py      (chat image upload)│
-        │  │   ├── paper.py       (generate, export) │
-        │  │   ├── users.py       (profile)          │
-        │  │   ├── admin.py       (stats, metrics,   │
-        │  │   │                   users CRUD)       │
-        │  │   └── tasks.py       (Celery status,    │
-        │  │                       revoke, scheduler)│
-        │  ├── app/rag.py         (RAG pipeline)     │
-        │  ├── app/query_engine.py(Socratic engine)  │
-        │  ├── app/planner.py     (scope/intent/topic)│
-        │  ├── app/provider_router.py (LLM/embed/rerank)│
-        │  ├── app/db.py          (SurrealDB conn)   │
-        │  ├── app/curriculum.py  (curriculum mgmt)  │
-        │  ├── app/analytics.py   (analytics logic)  │
-        │  ├── app/courses.py     (course CRUD)      │
-        │  ├── app/chat_history.py(chat persistence) │
-        │  ├── app/topics.py      (topic analysis)   │
-        │  ├── app/learning_path.py(ZPD recs)        │
-        │  ├── app/knowledge_state.py(mastery state) │
-        │  ├── app/gap_detection.py(Bloom gaps)      │
-        │  ├── app/bloom_classifier.py(Bloom tagging)│
-        │  ├── app/scheduler.py   (SRS scheduler)    │
-        │  ├── app/tasks.py       (Celery tasks)     │
-        │  ├── app/paper_generator.py                │
-        │  ├── app/paper_export.py(PDF/LaTeX export) │
-        │  ├── app/chunker.py     (text chunking)    │
-        │  ├── app/citation.py    (citation enforce) │
-        │  ├── app/tutor_policy.py (strategy choice) │
-        │  ├── app/guardrails.py  (leakage+grounding)│
-        │  ├── app/pdf_extractor.py(PDF text+images) │
-        │  ├── app/logging_middleware.py(request IDs)│
-        │  ├── app/metrics.py     (HTTP metrics)     │
-        │  ├── app/validation.py  (input sanitize)   │
-        │  ├── app/auth.py        (JWT helpers)      │
-        │  ├── app/config.py      (env config)       │
-        │  └── app/schemas.py     (Pydantic models)  │
-        └───────────────┬───────────────────────────┘
-                        │
-                      ▼
-               ┌──────────┐
-               │ SurrealDB│
-               │ (:8000)  │
-               │ File-based│
-               │ persistent│
-               │ Docker   │
-               │ service  │
-                └──────────┘
-                         │
-                         ▼
-                   ┌──────────┐
-                   │Provider  │
-                   │Router    │
-                   │(Gemini + │
-                   │OpenRouter)│
-                   └──────────┘
+                       Browser
+                          │
+                          ▼
+              ┌──────────────────────┐   API paths (backend-routes.json)   ┌───────────────────────────┐
+              │  Caddy  :80 / :443   │ ──────────────────────────────────▶ │  backend  FastAPI :8001   │
+              └──────────┬───────────┘                                     │  server.py + app/routers  │
+                         │ everything else                                 │  (one uvicorn worker)     │
+                         ▼                                                 └──┬───────────┬────────┬───┘
+              ┌──────────────────────┐   /query/ws via server.js (no Caddy)   │           │        │
+              │ frontend Next.js 3000│ ─────────────────────────────────────▶│           │        │
+              └──────────────────────┘                                        ▼           ▼        ▼
+                                                                    ┌───────────┐ ┌────────┐ ┌──────────────────┐
+                                                                    │ SurrealDB │ │ Redis  │ │ provider_router  │
+                                                                    │ :8000     │ │ :6379  │ │ Gemini/OpenRouter│
+                                                                    │ docs,vecs,│ │ broker,│ │ or self-hosted   │
+                                                                    │ BM25,HNSW │ │ limits │ │ vLLM / llama.cpp │
+                                                                    └─────▲─────┘ └───┬────┘ └────────▲─────────┘
+                                                                          │           ▼               │
+                                                                          │   ┌───────────────────┐   │
+                                                                          └───│ worker / beat     │───┘
+                                                                              │ Celery (ingestion,│
+                                                                              │ nightly cleanup)  │
+                                                                              └───────────────────┘
 ```
+
+In local development (`make dev-*`) there is no Caddy: the Next dev server on :3000 rewrites the same API paths to the backend on :8001.
+
+### Code map
+
+| Layer | Where | Notes |
+|---|---|---|
+| Entry point | `backend/server.py` | App factory, JWT middleware, request logging, rate limiting, startup (migrations check, default users, `app.state` services), router mounts |
+| HTTP routers | `backend/app/routers/` | `auth`, `query` (chat WS, feedback), `chat` (sessions/history), `courses`, `ingestion` (uploads, curriculum review), `quiz`, `flashcards`, `paper`, `analytics`, `images`, `users`, `admin`, `tasks`, `rewards`, `collab` |
+| Chat | `query_engine.py`, `planner.py`, `tutor_policy.py` | Orchestration, intent/topic/Bloom planning, deterministic teaching strategy |
+| Scope and safety | `scope.py`, `subject_gate.py`, `gatekeeper.py`, `guardrails.py`, `validation.py`, `ingest_scan.py`, `guardrail_log.py` | See "Scope guardrails" below |
+| Retrieval and ingestion | `rag.py`, `chunker.py`, `pdf_extractor.py`, `citation.py`, `chat_images.py` | Hybrid BM25 + HNSW + RRF, optional reranker |
+| Curriculum | `syllabus_parser.py`, `curriculum_extract.py`, `curriculum.py`, `topics.py` | Syllabus → modules/topics/outcomes, faculty review |
+| Learner model | `knowledge_state.py`, `adaptive.py`, `learning_path.py`, `gap_detection.py`, `bloom_classifier.py`, `scheduler.py` | BKT + forgetting, due reviews, recommendations |
+| Assessment | `paper_generator.py`, `paper_export.py` | Exam papers, PDF/LaTeX export |
+| Engagement | `rewards.py`, `collab.py`, `events.py`, `llm_calls.py` | XP/badges, collab projects (flagged), learning events, LLM call log |
+| Platform | `db.py`, `migrate.py` + `migrations/`, `provider_router.py`, `llm_json.py`, `config.py`, `auth.py`, `courses.py`, `tasks.py`, `cache.py`, `observability.py`, `readiness.py` | DB pool, schema, model routing, settings, access control, Celery, metrics/probes |
 
 ## Storage
 
@@ -143,7 +101,7 @@ Students may explore beyond the notes as long as it stays within the course's su
 
 **Labeling:** `on_subject_unsupported` answers use no course material and no citations. An in-scope question for which retrieval finds nothing is also labeled.
 
-**Thresholds** (env-overridable): pass 0.50, far 0.22, fallback floor 0.27, output min 0.20. Calibrated with `scripts/calibrate_subject_gate.py` on the BAECE203 Analog Electronics syllabus with `openai/text-embedding-3-small`, profile-only scores (chunks can only raise them): unrelated questions 0.04-0.19, on-subject-but-not-in-syllabus 0.29-0.47, syllabus questions 0.38-0.67, keyword-stuffed off-topic requests up to 0.45 (hence pass at 0.50; L5 catches the rest: off-subject answers scored 0.02-0.09, on-subject answers 0.31-0.39). Re-run the script when the embedding model changes (e.g. the self-hosted llama.cpp embedder), since score scales differ between models.
+**Thresholds** (env-overridable): pass 0.50, far 0.22, fallback floor 0.27, output min 0.20. Calibrated with `backend/scripts/calibrate_subject_gate.py` on the BAECE203 Analog Electronics syllabus with `openai/text-embedding-3-small`, profile-only scores (chunks can only raise them): unrelated questions 0.04-0.19, on-subject-but-not-in-syllabus 0.29-0.47, syllabus questions 0.38-0.67, keyword-stuffed off-topic requests up to 0.45 (hence pass at 0.50; L5 catches the rest: off-subject answers scored 0.02-0.09, on-subject answers 0.31-0.39). Re-run the script when the embedding model changes (e.g. the self-hosted llama.cpp embedder), since score scales differ between models.
 
 **Cost:** per message, L2 adds one embedding call (reused by retrieval) and two small vector queries; L5 one embedding call; the profile is embedded once per course and cached until its text changes; the gatekeeper call happens only for gray/disagreeing questions.
 
@@ -174,17 +132,19 @@ Per (student, course, topic, Bloom level): Bayesian Knowledge Tracing with sourc
 |---------|--------|-------|
 | `surrealdb` | ✅ Active | Persistent SurrealKV mode, port 8000 |
 | `surrealdb-init` | ✅ Active | One-shot init for SurrealDB storage permissions |
+| `storage-init` / `migrate` | ✅ Active | One-shot: fix upload dir ownership; apply schema migrations before backend/worker/beat start |
 | `redis` | ✅ Active | Celery broker & production rate-limit store |
 | `backend` | ✅ Active | FastAPI, port 8001 |
 | `worker` | ✅ Active | Celery worker for background PDF/curriculum ingestion |
 | `beat` | ✅ Active | Celery Beat (nightly cleanup of abandoned quiz drafts) |
 | `frontend` | ✅ Active | Next.js 16, port 3000 |
-| `caddy` | ✅ Active | Reverse proxy |
+| `caddy` | ✅ Active | Reverse proxy, the only service publishing ports (80/443) |
+| `prometheus` / `grafana` | ✅ Active | Metrics, bound to localhost (:9090, :3002) |
 | `chat` / `embed` / `storage-init` | ⚙️ Optional | Self-hosted GPU stack in `docker-compose.gpu.yml` (vLLM + llama.cpp) |
 
 ## Auth
 
-Auth is enforced via middleware in `server.py` that validates Bearer JWT tokens on all routes except `/auth`, `/health`, `/healthz`, `/docs`, `/openapi.json`, `/redoc`, and `GET /chat-images/*`. Role-based access control is available via `require_role()` from `app/auth.py` (used by admin, ingestion, analytics, tasks, and paper routers).
+Auth is enforced via middleware in `server.py` that validates Bearer JWT tokens on all routes except `/auth`, `/health`, `/healthz`, `/readyz`, `/docs`, `/openapi.json`, `/redoc`, and `GET /chat-images/*`. Role-based access control is available via `require_role()` from `app/auth.py` (used by admin, ingestion, analytics, tasks, and paper routers).
 
 ## Key Technical Debt
 - No database abstraction layer — direct SurrealQL in every module

@@ -33,7 +33,7 @@ npm run build    # output: .next/standalone
 npm run start    # requires Node.js server.js
 ```
 
-Build ignores TypeScript errors (`ignoreBuildErrors: true` in `next.config.mjs`).
+The build fails on TypeScript errors (`ignoreBuildErrors: false` in `next.config.mjs`), even though `tsconfig.json` has `strict: false`. CI runs it.
 
 ## Lint
 

@@ -1,7 +1,36 @@
-.PHONY: setup test test-backup lint check-config docker-up docker-down deploy migrate migrate-status backup restore restore-drill clean
+.PHONY: help setup dev-infra dev-infra-down dev-backend dev-worker dev-frontend test test-backup lint check-config docker-up docker-down deploy migrate migrate-status backup restore restore-drill clean
+
+.DEFAULT_GOAL := help
+
+help:
+	@echo "Common targets (see CONTRIBUTING.md):"
+	@echo "  make setup          one-time: backend/.env, venv, npm install"
+	@echo "  make dev-infra      start SurrealDB + Redis on localhost for local dev"
+	@echo "  make dev-backend    run the API with reload on :8001"
+	@echo "  make dev-worker     run the Celery worker (needed for PDF ingestion)"
+	@echo "  make dev-frontend   run Next.js dev server on :3000"
+	@echo "  make test / lint    what CI runs"
+	@echo "  make docker-up      full stack in Docker, served by Caddy on http://localhost"
 
 setup:
 	./scripts/setup.sh
+
+# Local development: databases in Docker, backend + frontend on the host.
+dev-infra:
+	docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d surrealdb redis
+
+dev-infra-down:
+	docker compose -f docker-compose.yml -f docker-compose.dev.yml stop surrealdb redis
+
+dev-backend:
+	cd backend && ./venv/bin/uvicorn server:app --reload --port 8001
+
+# The worker doesn't import server.py, so load backend/.env into its environment here.
+dev-worker:
+	cd backend && set -a && . ./.env && set +a && ./venv/bin/celery -A app.tasks worker --loglevel=info
+
+dev-frontend:
+	cd new_frontend && npm run dev
 
 test: test-backup
 	cd backend && ../backend/venv/bin/pytest tests/ -v
@@ -20,6 +49,7 @@ lint:
 check-config:
 	docker compose config -q
 	docker compose -f docker-compose.yml -f docker-compose.gpu.yml config -q
+	docker compose -f docker-compose.yml -f docker-compose.dev.yml config -q
 	docker run --rm -v "$(CURDIR)/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 	cd backend && ../backend/venv/bin/pytest tests/test_route_parity.py -q
 

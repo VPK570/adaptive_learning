@@ -1,0 +1,16 @@
+# Local development override: publishes SurrealDB and Redis on localhost so a
+# backend run on the host (uvicorn --reload) can reach them. The base
+# docker-compose.yml only `expose`s them inside the Docker network.
+#
+#   make dev-infra          # = docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d surrealdb redis
+#
+# Bound to 127.0.0.1 only. Not for servers. Port taken? Set SURREAL_HOST_PORT /
+# REDIS_HOST_PORT (shell or .env) and match SURREAL_URL / REDIS_URL / CELERY_* in backend/.env.
+services:
+  surrealdb:
+    ports:
+      - "127.0.0.1:${SURREAL_HOST_PORT:-8000}:8000"
+
+  redis:
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
