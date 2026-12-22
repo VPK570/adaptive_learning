@@ -510,11 +510,33 @@ export interface PaperRequest {
 }
 
 export interface GeneratedPaper {
+  /** Id of the saved copy (#170); edits and export go through it. */
+  id?: string;
+  courseCode?: string;
   title: string;
   subtitle: string;
   durationMins: number;
   totalMarks: number;
   sections: PaperSection[];
+}
+
+/** A saved paper in the per-course list (#170). */
+export interface SavedPaperSummary {
+  paper_id: string;
+  course_code: string;
+  title: string;
+  total_marks: number;
+  duration_mins: number;
+  question_count: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+/** Fields of one question that can be hand-edited in the preview. */
+export interface PaperQuestionEdit {
+  question?: string;
+  marks?: number;
+  answer?: string;
 }
 
 export interface PaperSection {
@@ -530,6 +552,7 @@ export interface PaperQuestion {
   bloom: string[];
   options?: string[];
   answer?: string;
+  topic?: string;
 }
 
 // ── Rewards (#99) ──

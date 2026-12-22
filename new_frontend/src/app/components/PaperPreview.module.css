@@ -210,13 +210,102 @@
   padding-left: 28px;
 }
 
+.qActions {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.qActionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-DEFAULT);
+  color: var(--color-on-surface-variant);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.qActionBtn:hover:not(:disabled) {
+  background-color: var(--color-surface-container);
+  color: var(--color-on-background);
+}
+
+.qActionBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.questionBusy {
+  opacity: 0.7;
+}
+
+.qStatus {
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+  padding-left: 28px;
+}
+
+.editForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-left: 28px;
+}
+
+.editLabel {
+  font: var(--text-label-md);
+  color: var(--color-on-surface-variant);
+  text-transform: uppercase;
+}
+
+.editInput {
+  width: 100%;
+  font: var(--text-body-md);
+  color: var(--color-on-background);
+  background-color: var(--color-surface-container-lowest);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-DEFAULT);
+  padding: 8px 12px;
+  resize: vertical;
+}
+
+.editInput:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+.editMarks {
+  width: 96px;
+}
+
+.editError {
+  font: var(--text-body-sm);
+  color: var(--color-error);
+}
+
+.editActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.spin {
+  animation: previewSpin 0.8s linear infinite;
+}
+
+@keyframes previewSpin {
+  to { transform: rotate(360deg); }
+}
+
 @media print {
   :global(body) { background: white !important; }
   .actionBar { display: none; }
   .paperContainer { background: white; border: none; }
   .documentWrapper { padding: 0; background: white; }
   .document { background: white; color: black; box-shadow: none; min-height: auto; }
-  .actionBar, .secondaryBtn { display: none; }
+  .actionBar, .secondaryBtn, .qActions { display: none; }
   .paperTitle, .paperSubtitle, .paperMeta, .qText, .qNumber, .sectionHeading, .options, .answerItem { color: black; }
   @page { margin: 20mm; }
 }
