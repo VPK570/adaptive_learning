@@ -91,13 +91,22 @@ async def set_enrollments(student_email: str, course_codes: List[str], assigned_
     codes = list(dict.fromkeys(validate_course_code(c) for c in course_codes))
     if codes:
         existing = await db.query(
-            "SELECT course_code FROM course WHERE course_code IN $codes",
+            "SELECT course_code, owner_email FROM course WHERE course_code IN $codes",
             {"codes": codes},
         ) or []
         known = {r["course_code"] for r in existing}
         missing = [c for c in codes if c not in known]
         if missing:
             raise ValueError(f"Unknown course code(s): {', '.join(missing)}")
+        # Students join a course only once a faculty owns it. Enrolments made before the
+        # owner was removed are kept, so re-saving a student's list doesn't fail on them.
+        current = set(await get_enrolled_course_codes(student_email))
+        unowned = [r["course_code"] for r in existing
+                   if not r.get("owner_email") and r["course_code"] not in current]
+        if unowned:
+            raise ValueError(
+                f"Assign a faculty owner before enrolling students in: {', '.join(sorted(unowned))}"
+            )
     await db.query("DELETE enrollment WHERE student_id = $email", {"email": student_email})
     for code in codes:
         await db.query(

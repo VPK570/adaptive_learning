@@ -125,17 +125,24 @@ function AssignCoursesModal({ user, courses, onClose }: { user: AdminUser; cours
             )}
             <p className={styles.label} aria-live="polite">{selected.length} of {courses.length} selected</p>
             <div className={styles.courseList}>
-              {visible.map(c => (
-                <label key={c.course_code} className={styles.courseOption}>
-                  <input
-                    type="checkbox"
-                    checked={selected.includes(c.course_code)}
-                    onChange={() => toggle(c.course_code)}
-                  />
-                  <span className={styles.courseOptionName}>{c.course_name}</span>
-                  <span className={styles.userEmail}>{c.course_code}</span>
-                </label>
-              ))}
+              {visible.map(c => {
+                // Students can join a course only once a faculty owns it; existing enrolments stay removable.
+                const blocked = !c.owner_email && !selected.includes(c.course_code);
+                return (
+                  <label key={c.course_code} className={styles.courseOption} title={blocked ? 'Assign a faculty owner first' : undefined}>
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(c.course_code)}
+                      onChange={() => toggle(c.course_code)}
+                      disabled={blocked}
+                    />
+                    <span className={styles.courseOptionName}>{c.course_name}</span>
+                    <span className={styles.userEmail}>
+                      {c.course_code}{!c.owner_email && ' · No faculty yet'}
+                    </span>
+                  </label>
+                );
+              })}
               {visible.length === 0 && <p className={styles.label}>No courses match “{filter}”.</p>}
             </div>
           </>

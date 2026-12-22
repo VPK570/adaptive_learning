@@ -47,3 +47,25 @@ async def test_course_visibility_and_enrollment(surreal_db):
     assert [c["course_code"] for c in await get_visible_courses(student)] == ["C101"]
     await ensure_course_access(student, "C101")
     await ensure_course_access(admin, "C103")
+
+
+@pytest.mark.asyncio
+async def test_no_enrolment_until_course_has_faculty(surreal_db):
+    from app.db import get_db
+
+    await _create_user("own@test.com", hash_password("password123"), "faculty", name="Own")
+    await _create_user("stu@test.com", hash_password("password123"), "student", name="Stu")
+    await create_course("U101", "Unowned", "d")
+    await create_course("O101", "Owned", "d", owner_email="own@test.com")
+
+    with pytest.raises(ValueError, match="faculty owner"):
+        await set_enrollments("stu@test.com", ["U101"], assigned_by="a@test.com")
+
+    await set_enrollments("stu@test.com", ["O101"], assigned_by="a@test.com")
+    # Owner removed later: the existing enrolment survives a re-save of the list.
+    db = await get_db()
+    await db.query("UPDATE course SET owner_email = NONE WHERE course_code = 'O101'")
+    assert await set_enrollments("stu@test.com", ["O101"], assigned_by="a@test.com") == ["O101"]
+    assert await set_enrollments("stu@test.com", [], assigned_by="a@test.com") == []
+    with pytest.raises(ValueError):
+        await set_enrollments("stu@test.com", ["O101"], assigned_by="a@test.com")
