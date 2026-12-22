@@ -11,6 +11,11 @@ export interface ComboboxOption {
   label?: string;
   /** Secondary line under the label (e.g. "Unit 3 · Apply"). Also searched when filtering. */
   description?: string;
+  /**
+   * Heading this option is listed under (e.g. "Module 2: Kinematics"). Options sharing a group must
+   * be adjacent in `options`. Typing a group's name shows all of its options.
+   */
+  group?: string;
 }
 
 export interface ComboboxProps {
@@ -40,7 +45,7 @@ export interface ComboboxProps {
 
 type Item =
   | { kind: 'any'; value: ''; label: string }
-  | { kind: 'option'; value: string; label: string; description?: string }
+  | { kind: 'option'; value: string; label: string; description?: string; group?: string }
   | { kind: 'custom'; value: string; label: string };
 
 /**
@@ -88,8 +93,8 @@ export default function Combobox({
     if (anyOptionLabel && !q) list.push({ kind: 'any', value: '', label: anyOptionLabel });
     for (const o of options) {
       const lbl = o.label ?? o.value;
-      if (q && !lbl.toLowerCase().includes(q) && !(o.description ?? '').toLowerCase().includes(q)) continue;
-      list.push({ kind: 'option', value: o.value, label: lbl, description: o.description });
+      if (q && ![lbl, o.description ?? '', o.group ?? ''].some(t => t.toLowerCase().includes(q))) continue;
+      list.push({ kind: 'option', value: o.value, label: lbl, description: o.description, group: o.group });
     }
     const typed = (query ?? '').trim();
     if (allowCustom && typed && !options.some(o => (o.label ?? o.value).toLowerCase() === typed.toLowerCase())) {
@@ -103,8 +108,13 @@ export default function Combobox({
     setActive(-1);
     if (query !== null) {
       const typed = query.trim();
+      // Typing an option's exact label picks that option (its value), not free text.
+      const exact = typed
+        ? options.find(o => (o.label ?? o.value).toLowerCase() === typed.toLowerCase())
+        : undefined;
       if (!typed && anyOptionLabel !== undefined && anyOptionLabel !== false) onChange('');
       else if (!typed && allowCustom) onChange('');
+      else if (allowCustom && exact) { if (exact.value !== value) onChange(exact.value); }
       else if (allowCustom && typed !== value) onChange(typed);
       setQuery(null);
     }
@@ -204,6 +214,18 @@ export default function Combobox({
     inputRef.current?.focus();
   };
 
+  // Adjacent items sharing a group render under one heading; keyboard indices stay flat.
+  const runs = useMemo(() => {
+    const out: { group?: string; items: { item: Item; index: number }[] }[] = [];
+    items.forEach((item, index) => {
+      const group = item.kind === 'option' ? item.group : undefined;
+      const last = out[out.length - 1];
+      if (last && last.group === group && group !== undefined) last.items.push({ item, index });
+      else out.push({ group, items: [{ item, index }] });
+    });
+    return out;
+  }, [items]);
+
   const activeId = open && active >= 0 && items[active] ? `${inputId}-opt-${active}` : undefined;
   const showClear = !disabled && (value !== '' || (query ?? '') !== '');
 
@@ -259,30 +281,42 @@ export default function Combobox({
             {options.length === 0 ? emptyMessage : noMatchMessage}
           </li>
         )}
-        {open && items.map((item, i) => {
-          const selected = item.kind !== 'custom' && item.value === value && query === null;
-          return (
-            <li
-              key={`${item.kind}-${item.value}`}
-              id={`${inputId}-opt-${i}`}
-              data-index={i}
-              role="option"
-              aria-selected={selected}
-              className={`${styles.option} ${i === active ? styles.optionActive : ''} ${selected ? styles.optionSelected : ''}`}
-              onMouseDown={e => e.preventDefault()}
-              onMouseMove={() => { if (active !== i) setActive(i); }}
-              onClick={() => pick(item)}
-            >
-              <span className={styles.optionText}>
-                <span className={styles.optionLabel} title={item.label}>
-                  {item.kind === 'custom' ? <>Use &ldquo;{item.label}&rdquo;</> : item.label}
+        {open && runs.map(run => {
+          const rendered = run.items.map(({ item, index: i }) => {
+            const selected = item.kind !== 'custom' && item.value === value && query === null;
+            return (
+              <li
+                key={`${item.kind}-${item.value}`}
+                id={`${inputId}-opt-${i}`}
+                data-index={i}
+                role="option"
+                aria-selected={selected}
+                className={`${styles.option} ${i === active ? styles.optionActive : ''} ${selected ? styles.optionSelected : ''}`}
+                onMouseDown={e => e.preventDefault()}
+                onMouseMove={() => { if (active !== i) setActive(i); }}
+                onClick={() => pick(item)}
+              >
+                <span className={styles.optionText}>
+                  <span className={styles.optionLabel} title={item.label}>
+                    {item.kind === 'custom' ? <>Use &ldquo;{item.label}&rdquo;</> : item.label}
+                  </span>
+                  {item.kind === 'option' && item.description && (
+                    <span className={styles.optionDesc} title={item.description}>{item.description}</span>
+                  )}
+                  {item.kind === 'custom' && <span className={styles.optionDesc}>Custom topic</span>}
                 </span>
-                {item.kind === 'option' && item.description && (
-                  <span className={styles.optionDesc} title={item.description}>{item.description}</span>
-                )}
-                {item.kind === 'custom' && <span className={styles.optionDesc}>Custom topic</span>}
-              </span>
-              {selected && <Check size={16} className={styles.check} aria-hidden="true" />}
+                {selected && <Check size={16} className={styles.check} aria-hidden="true" />}
+              </li>
+            );
+          });
+          if (run.group === undefined) return rendered;
+          const headingId = `${inputId}-grp-${run.items[0].index}`;
+          return (
+            <li key={`group-${run.items[0].index}`} role="none" className={styles.groupItem}>
+              <ul role="group" aria-labelledby={headingId} className={styles.group}>
+                <li role="presentation" id={headingId} className={styles.groupLabel} title={run.group}>{run.group}</li>
+                {rendered}
+              </ul>
             </li>
           );
         })}

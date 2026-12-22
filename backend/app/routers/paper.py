@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.auth import require_role
-from app.courses import ensure_course_access
+from app.courses import course_topics_by_id, ensure_course_access
 from app.llm_calls import bind_llm_context
 from app.paper_export import paper_to_latex, paper_to_pdf
 from app.paper_generator import generate_paper
@@ -26,6 +26,18 @@ async def create_paper(
         for topic, marks in body.topic_distribution.items()
         if marks > 0
     }
+    # Curriculum picker ids: resolve to this course's topics (400 for any other id). Same-named
+    # topics from two modules get the module in their label so the prompt can tell them apart.
+    picked = await course_topics_by_id(course_code, [*body.topic_ids, *body.topic_id_distribution])
+    label_of = {t["id"]: t["label"] for t in picked}
+    for tid in body.topic_ids:
+        label = label_of.get(tid.strip())
+        if label and label not in sanitized_topics:
+            sanitized_topics.append(label)
+    for tid, marks in body.topic_id_distribution.items():
+        label = label_of.get(tid.strip())
+        if label and marks > 0:
+            topic_distribution[label] = max(0, min(1000, marks))
     difficulty_distribution = {
         sanitize_text(level, 20): max(0, min(100, pct))
         for level, pct in body.difficulty_distribution.items()

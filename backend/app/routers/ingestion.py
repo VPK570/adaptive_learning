@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from app.auth import require_role
 from app.config import settings
-from app.courses import ensure_course_access, invalidate_course_context, remove_file_within
+from app.courses import course_topic_by_id, ensure_course_access, invalidate_course_context, remove_file_within
 from app.db import get_db
 from app.pdf_extractor import PDFValidationError, validate_pdf_bytes
 from app.schemas import CurriculumDraftAction
@@ -43,10 +43,14 @@ async def ingest_pdf(
     file: Annotated[UploadFile, Form(description="PDF file to ingest")],
     course_code: Annotated[str, Form()] = "BAECE102",
     topic: Annotated[str, Form()] = "",
+    topic_id: Annotated[str, Form(max_length=100)] = "",
     user=Depends(require_role("faculty", "admin")),
 ):
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
+    if topic_id.strip():
+        # Tag from the curriculum picker: chunks store the topic name, resolved from this course only.
+        topic = (await course_topic_by_id(course_code, topic_id))["topic_name"]
     topic = sanitize_text(topic, MAX_TOPIC_LENGTH)
 
     content = await _read_valid_pdf(file)

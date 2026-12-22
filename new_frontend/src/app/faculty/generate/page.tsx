@@ -9,7 +9,8 @@ import AppShell from '@/app/components/AppShell';
 import FormField from '@/app/components/FormField';
 import CheckboxCard from '@/app/components/CheckboxCard';
 import RemovableSection from '@/app/components/RemovableSection';
-import MultiSelect, { type MultiSelectOption } from '@/app/components/MultiSelect';
+import MultiSelect from '@/app/components/MultiSelect';
+import { curriculumTopicOptions } from '@/lib/topics';
 import dynamic from 'next/dynamic';
 const PaperPreview = dynamic(() => import('@/app/components/PaperPreview'), { ssr: false });
 import BloomPill from '@/app/components/BloomPill';
@@ -108,34 +109,23 @@ export default function QuestionPaperGenerator() {
   const course = courses.find(c => c.course_code === effectiveCourse);
   const courseLabel = course ? `${course.course_code}: ${course.course_name}` : '';
 
-  const { data: rawTopics = [], isLoading: topicsLoading, isError: topicsError } = useQuery({
-    queryKey: ['topics', effectiveCourse],
-    queryFn: () => coursesApi.getStructuredTopics(effectiveCourse),
+  // Topics of the approved curriculum, grouped by module; values are topic ids (#166).
+  const { data: curriculum, isLoading: topicsLoading, isError: topicsError } = useQuery({
+    queryKey: ['curriculum', effectiveCourse],
+    queryFn: () => coursesApi.getCurriculum(effectiveCourse),
     enabled: !!effectiveCourse,
     staleTime: 30_000,
   });
 
-  const topicOptions = useMemo<MultiSelectOption[]>(() => {
-    const seen = new Set<string>();
-    const out: MultiSelectOption[] = [];
-    for (const t of rawTopics as { topic_name?: string; subtopics?: string[] }[]) {
-      const name = (t?.topic_name || '').trim();
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      out.push({
-        value: name,
-        label: name,
-        description: t.subtopics?.length ? t.subtopics.join(', ') : undefined,
-      });
-    }
-    return out;
-  }, [rawTopics]);
+  const topicOptions = useMemo(() => curriculumTopicOptions(curriculum), [curriculum]);
+  const topicNameById = useMemo(() => new Map(topicOptions.map(o => [o.value, o.label])), [topicOptions]);
+  const topicName = (id: string) => topicNameById.get(id) ?? id;
 
-  // Ignore stale selections that are not part of the current course's topics.
-  const activeTopics = useMemo(() => {
-    const valid = new Set(topicOptions.map(o => o.value));
-    return selectedTopics.filter(t => valid.has(t));
-  }, [selectedTopics, topicOptions]);
+  // Selected topic ids; ignore stale ones that are not part of the current course's curriculum.
+  const activeTopics = useMemo(
+    () => selectedTopics.filter(t => topicNameById.has(t)),
+    [selectedTopics, topicNameById],
+  );
 
   const handleCourseChange = (code: string) => {
     setCourseCode(code);
@@ -219,8 +209,8 @@ export default function QuestionPaperGenerator() {
         total_marks: totalMarks,
         duration_mins: durationNum,
         difficulty: 'Mixed',
-        topics: activeTopics,
-        topic_distribution: topicDistribution,
+        topic_ids: activeTopics,
+        topic_id_distribution: topicDistribution,
         difficulty_distribution: difficultyDist,
         sections: blueprint,
         bloom_levels: levels,
@@ -318,9 +308,9 @@ export default function QuestionPaperGenerator() {
     <span role="alert">Couldn&apos;t load topics for this course. Try again later.</span>
   ) : (
     <span>
-      No syllabus uploaded yet for {effectiveCourse}.{' '}
+      No approved curriculum yet for {effectiveCourse}.{' '}
       <Link href={`/faculty/course/${encodeURIComponent(effectiveCourse)}`} className={styles.inlineLink}>
-        Upload one on the course page
+        Upload and approve one on the course page
       </Link>{' '}
       (Curriculum tab) to pick topics. You can still generate a paper from all course materials.
     </span>
@@ -382,7 +372,7 @@ export default function QuestionPaperGenerator() {
                     value={activeTopics}
                     onChange={setSelectedTopics}
                     placeholder="All topics in the course"
-                    searchPlaceholder="Search topics…"
+                    searchPlaceholder="Search topics or modules…"
                     noResultsText="No topics match your search"
                     itemNoun="topics"
                     loading={topicsLoading}
@@ -404,7 +394,7 @@ export default function QuestionPaperGenerator() {
                       <ul className={styles.topicMarksList}>
                         {activeTopics.map(topic => (
                           <li key={topic} className={styles.topicMarksRow}>
-                            <span className={styles.topicName} title={topic}>{topic}</span>
+                            <span className={styles.topicName} title={topicName(topic)}>{topicName(topic)}</span>
                             <input
                               type="number"
                               min={0}
@@ -412,7 +402,7 @@ export default function QuestionPaperGenerator() {
                               inputMode="numeric"
                               placeholder="Auto"
                               className={styles.sectionInput}
-                              aria-label={`Marks for ${topic}`}
+                              aria-label={`Marks for ${topicName(topic)}`}
                               value={topicMarks[topic] ?? ''}
                               onChange={(e) => {
                                 const v = e.target.value;
@@ -423,7 +413,7 @@ export default function QuestionPaperGenerator() {
                               type="button"
                               className={styles.iconBtn}
                               onClick={() => removeTopic(topic)}
-                              aria-label={`Remove ${topic}`}
+                              aria-label={`Remove ${topicName(topic)}`}
                             >
                               <X size={16} />
                             </button>
