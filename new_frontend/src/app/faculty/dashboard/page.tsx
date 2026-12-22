@@ -9,11 +9,15 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { coursesApi } from '@/lib/api/courses';
 import type { Course } from '@/lib/api/types';
 import AddCourseModal from './AddCourseModal';
+import EditCourseModal from './EditCourseModal';
+import DeleteCourseDialog from './DeleteCourseDialog';
 import { Plus, Wand2 } from 'lucide-react';
 import styles from './Faculty.module.css';
 
 export default function FacultyDashboard() {
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editing, setEditing] = useState<Course | null>(null);
+  const [deleting, setDeleting] = useState<Course | null>(null);
   const queryClient = useQueryClient();
 
   const { data: courses = [], isLoading, isError, isFetching, refetch } = useQuery({
@@ -93,7 +97,13 @@ export default function FacultyDashboard() {
           ) : (
             <div className={styles.courseGrid}>
               {courseCards.map(course => (
-                <CourseCard key={course.code} course={course} variant="faculty" />
+                <CourseCard
+                  key={course.code}
+                  course={course}
+                  variant="faculty"
+                  onEdit={() => setEditing(courses.find(c => c.course_code === course.code) ?? null)}
+                  onDelete={() => setDeleting(courses.find(c => c.course_code === course.code) ?? null)}
+                />
               ))}
             </div>
           )}
@@ -104,6 +114,22 @@ export default function FacultyDashboard() {
         isOpen={showAddModal}
         onClose={() => setShowAddModal(false)}
         onSuccess={() => queryClient.invalidateQueries({ queryKey: ['courses'] })}
+      />
+      {editing && (
+        <EditCourseModal
+          course={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => queryClient.invalidateQueries({ queryKey: ['courses'] })}
+        />
+      )}
+      <DeleteCourseDialog
+        course={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={code => {
+          setDeleting(null);
+          queryClient.setQueryData<Course[]>(['courses', 'faculty'], old => old?.filter(c => c.course_code !== code));
+          void queryClient.invalidateQueries({ queryKey: ['courses'] });
+        }}
       />
     </AppShell>
   );

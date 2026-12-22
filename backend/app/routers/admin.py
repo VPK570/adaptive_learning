@@ -129,6 +129,38 @@ async def update_user(user_id: str, body: AdminUpdateUserRequest):
     return _serialize_user(existing[0])
 
 
+@router.delete("/admin/users/{user_id}")
+async def delete_user(user_id: str, current_user: dict = Depends(get_current_user_from_request)):
+    """Delete an account. Its enrolments go with it and courses it owned are left without an
+    owner (an admin can reassign them); its study records stay in the course analytics."""
+    db = await SurrealDBManager.get_db()
+    rows = await db.query("SELECT * FROM user WHERE user_id = $uid LIMIT 1", {"uid": user_id})
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    target = rows[0]
+    email = target.get("email", "")
+    if email == (current_user.get("email") or "").lower():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot delete your own account")
+    if target.get("role") == "admin":
+        admins = await db.query("SELECT count() AS n FROM user WHERE role = 'admin' GROUP ALL") or []
+        if (admins[0].get("n") if admins else 0) <= 1:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You cannot delete the last admin")
+
+    from app.cache import user_cache
+    unassigned = await db.query(
+        "UPDATE course SET owner_email = NONE WHERE owner_email = $email RETURN AFTER", {"email": email}
+    ) or []
+    await db.query("DELETE enrollment WHERE student_id = $email", {"email": email})
+    await db.query("DELETE user WHERE user_id = $uid", {"uid": user_id})
+    # after the write, so a request racing the delete can't re-cache the user
+    user_cache.invalidate()
+    return {
+        "status": "deleted",
+        "id": user_id,
+        "unassigned_courses": [c.get("course_code") for c in unassigned if c.get("course_code")],
+    }
+
+
 @router.get("/admin/users/{user_id}/courses")
 async def get_user_courses(user_id: str):
     db = await SurrealDBManager.get_db()

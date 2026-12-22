@@ -1,6 +1,7 @@
 import React from 'react';
 import Link from 'next/link';
-import { FileText, ArrowRight, UploadCloud, BarChart2, Wand2 } from 'lucide-react';
+import { FileText, ArrowRight, UploadCloud, BarChart2, Wand2, Pencil } from 'lucide-react';
+import { DeleteIconButton } from './ConfirmDialog';
 import styles from './CourseCard.module.css';
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -20,9 +21,12 @@ type StudentCourse = {
   color?: string;
 };
 
-export default function CourseCard({ course, variant = 'student' }: {
+export default function CourseCard({ course, variant = 'student', onEdit, onDelete }: {
   course: FacultyCourse | StudentCourse;
   variant?: 'faculty' | 'student';
+  /** Faculty only: show edit / delete buttons on the card. */
+  onEdit?: () => void;
+  onDelete?: () => void;
 }) {
   if (variant === 'faculty') {
     const c = course as FacultyCourse;
@@ -42,6 +46,16 @@ export default function CourseCard({ course, variant = 'student' }: {
               {plural(c.students ?? 0, 'student', 'students')} • {plural(c.docCount ?? 0, 'document', 'documents')}
             </p>
           </div>
+          {(onEdit || onDelete) && (
+            <div className={styles.cardTools}>
+              {onEdit && (
+                <button type="button" className={styles.toolBtn} onClick={onEdit} aria-label={`Edit ${c.code}`} title="Edit course">
+                  <Pencil size={16} aria-hidden="true" />
+                </button>
+              )}
+              {onDelete && <DeleteIconButton label={`Delete ${c.code}`} onClick={onDelete} />}
+            </div>
+          )}
         </div>
         <div className={styles.actions}>
           <Link href={`/faculty/course/${code}`} className={styles.ghostBtn}>

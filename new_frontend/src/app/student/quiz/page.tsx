@@ -7,6 +7,8 @@ import Link from 'next/link';
 import AppShell from '@/app/components/AppShell';
 import Combobox, { type ComboboxOption } from '@/app/components/Combobox';
 import Modal from '@/app/components/Modal';
+import ConfirmDialog, { DeleteIconButton } from '@/app/components/ConfirmDialog';
+import { useOptimisticDelete } from '@/lib/useOptimisticDelete';
 import { quizApi, type SavedQuizSummary } from '@/lib/api/quiz';
 import { coursesApi } from '@/lib/api/courses';
 import { analyticsApi } from '@/lib/api/analytics';
@@ -163,6 +165,19 @@ export default function QuizPage() {
     enabled: !!courseCode,
     staleTime: 30_000,
   });
+
+  const [quizToDelete, setQuizToDelete] = useState<SavedQuizSummary | null>(null);
+  const deleteQuiz = useOptimisticDelete<SavedQuizSummary>(
+    ['quiz-saved', courseCode],
+    quizApi.deleteSaved,
+    { success: 'Quiz deleted from your history.', error: 'Could not delete this quiz.' },
+  );
+  const confirmDeleteQuiz = () => {
+    if (!quizToDelete) return;
+    const id = quizToDelete.id;
+    setQuizToDelete(null);
+    void deleteQuiz(id);
+  };
 
   const inProgress = questions.length > 0 && !showResults;
 
@@ -527,9 +542,12 @@ export default function QuizPage() {
                           <div style={{ width: 40, height: 40, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container-high)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                             <BarChart3 size={20} style={{ color: 'var(--color-primary)' }} aria-hidden="true" />
                           </div>
-                          <span className={sqPct >= 70 ? styles.badgeScore : styles.badgeError}>
-                            SCORE: {sqPct}%
-                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <span className={sqPct >= 70 ? styles.badgeScore : styles.badgeError}>
+                              SCORE: {sqPct}%
+                            </span>
+                            <DeleteIconButton label={`Delete quiz: ${sq.topic}`} onClick={() => setQuizToDelete(sq)} />
+                          </div>
                         </div>
                         <h4 className={styles.historyTopic} title={sq.topic}>{sq.topic}</h4>
                         <p style={{ fontSize: 11, color: 'var(--color-on-surface-variant)', marginTop: 4 }}>
@@ -762,6 +780,18 @@ export default function QuizPage() {
       >
         <p>Your answers so far are recorded, but this quiz won&apos;t be scored or added to your history.</p>
       </Modal>
+
+      <ConfirmDialog
+        isOpen={!!quizToDelete}
+        onClose={() => setQuizToDelete(null)}
+        onConfirm={confirmDeleteQuiz}
+        title="Delete quiz?"
+      >
+        <p>
+          &ldquo;{quizToDelete?.topic}&rdquo; will be removed from your history and can&apos;t be retaken. Your
+          answers still count toward your progress.
+        </p>
+      </ConfirmDialog>
     </AppShell>
   );
 }

@@ -15,10 +15,12 @@ const MAX_DESCRIPTION = 500;
 const MAX_ICON = 10;
 const CODE_PATTERN = /^[A-Za-z0-9_-]+$/;
 
-export default function AddCourseModal({ isOpen, onClose, onSuccess }: {
+export default function AddCourseModal({ isOpen, onClose, onSuccess, owners }: {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  /** Admin only: faculty who can own the course. Shows an owner picker when given. */
+  owners?: { email: string; name: string }[];
 }) {
   const { showToast } = useToast();
   const formId = useId();
@@ -26,6 +28,8 @@ export default function AddCourseModal({ isOpen, onClose, onSuccess }: {
   const nameId = useId();
   const descId = useId();
   const iconId = useId();
+  const ownerId = useId();
+  const [ownerEmail, setOwnerEmail] = useState('');
   const [courseCode, setCourseCode] = useState('');
   const [courseName, setCourseName] = useState('');
   const [description, setDescription] = useState('');
@@ -50,6 +54,7 @@ export default function AddCourseModal({ isOpen, onClose, onSuccess }: {
     setCourseName('');
     setDescription('');
     setIcon('');
+    setOwnerEmail('');
     setError('');
     setTouched(false);
   };
@@ -74,6 +79,7 @@ export default function AddCourseModal({ isOpen, onClose, onSuccess }: {
         course_name: courseName.trim(),
         description: description.trim(),
         ...(icon.trim() ? { icon: icon.trim() } : {}),
+        ...(owners && ownerEmail ? { owner_email: ownerEmail } : {}),
       });
       showToast('Course created successfully!', 'success');
       reset();
@@ -168,6 +174,27 @@ export default function AddCourseModal({ isOpen, onClose, onSuccess }: {
           />
           <span className={styles.fieldHint}>An emoji shown next to the course. Leave blank for 📚.</span>
         </div>
+
+        {owners && (
+          <div className={fieldStyles.fieldWrapper}>
+            <label htmlFor={ownerId} className={fieldStyles.label}>Owner</label>
+            <select
+              id={ownerId}
+              className={fieldStyles.input}
+              value={ownerEmail}
+              onChange={e => setOwnerEmail(e.target.value)}
+              aria-describedby={`${ownerId}-hint`}
+            >
+              <option value="">Unassigned</option>
+              {owners.map(o => (
+                <option key={o.email} value={o.email}>{o.name} ({o.email})</option>
+              ))}
+            </select>
+            <span id={`${ownerId}-hint`} className={styles.fieldHint}>
+              The faculty member who manages its materials. You can change this later.
+            </span>
+          </div>
+        )}
       </form>
     </Modal>
   );
