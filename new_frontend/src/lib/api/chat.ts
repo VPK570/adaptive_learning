@@ -75,6 +75,8 @@ export const chatApi = {
       onMetadata: (meta: Record<string, unknown>) => void;
       onDone: (messageId?: string, rewards?: RewardSummary | null) => void;
       onCancel: () => void;
+      /** The server saved the stopped (partial) answer under this id. */
+      onStopped?: (messageId: string) => void;
       onError: (err: Error) => void;
     },
   ): { close: () => void; cancel: () => void } => {
@@ -111,6 +113,7 @@ export const chatApi = {
         else if (msg.type === 'replace') { callbacks.onReplace?.(msg.content); }
         else if (msg.type === 'metadata') { callbacks.onMetadata(msg); }
         else if (msg.type === 'done') { callbacks.onDone(msg.message_id, msg.rewards); }
+        else if (msg.type === 'stopped') { if (msg.message_id) callbacks.onStopped?.(msg.message_id); }
         else if (msg.type === 'error') {
           if (msg.code === 'busy' || msg.code === 'rate_limited') {
             // Limit errors leave the socket open: the running answer (if any) keeps streaming.

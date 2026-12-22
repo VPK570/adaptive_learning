@@ -305,6 +305,10 @@ export interface ChatMessage {
   verificationReason?: string;
   redacted?: boolean;
   helpful?: boolean | null;
+  /** Chat history (#165): what the answer showed live, stored with the assistant message. */
+  verification_reason?: string | null;
+  /** The student pressed Stop; this is the partial answer. */
+  stopped?: boolean;
 }
 
 // Structured Topics (from course_topic)

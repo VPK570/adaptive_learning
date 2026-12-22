@@ -38,8 +38,6 @@ type Msg = ApiChatMessage & {
   imageIds?: string[];
   /** Persisted on the server (has a real id that feedback/regenerate can use). */
   saved?: boolean;
-  /** The student pressed Stop; the partial answer is shown but was not saved. */
-  stopped?: boolean;
   /** Streaming failed; shown inline with a Retry button. */
   error?: string;
 };
@@ -100,6 +98,13 @@ function historyMessages(history: ApiChatMessage[]): Msg[] {
       imageIds: user ? user.images : undefined,
       helpful: h.helpful ?? null,
       saved: h.id != null,
+      ...(user ? {} : {
+        sources: (h.sources || []).map(s => ({ file: s.source_title || s.file, page: s.page, file_url: s.file_url })),
+        verified: h.verified ?? undefined,
+        verificationReason: h.verification_reason || undefined,
+        redacted: h.redacted || undefined,
+        stopped: h.stopped || undefined,
+      }),
     };
   });
 }
@@ -656,6 +661,11 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
             if (m.id !== assistantId) return [m];
             return m.text ? [{ ...m, stopped: true }] : [];
           }));
+        },
+        // The server kept the partial answer (#165): adopt its id so feedback and Regenerate use it.
+        onStopped: (messageId) => {
+          setMessages(prev => prev.map(m => (m.id === assistantId ? { ...m, id: messageId, saved: true } : m)));
+          refreshSessions();
         },
         onError: (err) => {
           if (finished) return;

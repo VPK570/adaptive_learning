@@ -162,7 +162,7 @@ async def query_ws(websocket: WebSocket):
     limiter = ws_limits.limiter
     query_queue: asyncio.Queue = asyncio.Queue(maxsize=1)
     last_query_data = None
-    active: dict = {"task": None, "cancel": None, "lease": None}
+    active: dict = {"task": None, "cancel": None, "lease": None, "stop": None}
     conn: dict = {"replaced": False, "recv_task": None}
 
     def drop_pending():
@@ -220,6 +220,10 @@ async def query_ws(websocket: WebSocket):
                 if t == "ping":
                     await websocket.send_json({"type": "pong"})
                 elif t == "cancel":
+                    # The student pressed Stop: the partial answer is kept (#165). Any other
+                    # cancel (superseded, disconnect, eviction) discards it.
+                    if active["stop"] is not None:
+                        active["stop"]["requested"] = True
                     cancel_active()
                 elif t == "regenerate":
                     if last_query_data is not None:
@@ -252,7 +256,7 @@ async def query_ws(websocket: WebSocket):
         finally:
             cancel_active()
 
-    async def generate(data: dict, cancel_event: asyncio.Event):
+    async def generate(data: dict, cancel_event: asyncio.Event, stop: dict):
         from app.chat_history import add_message, get_course_history
         from app.db import get_db
         engine = websocket.app.state.engine
@@ -303,9 +307,12 @@ async def query_ws(websocket: WebSocket):
                     full_response = chunk["content"]
 
             if cancel_event.is_set():
-                return  # a stale generation must not persist or report done
+                # A stale generation must not report done; only a Stop keeps its partial answer.
+                _save_stopped(stop, data, uid, full_response, metadata, image_ids, add_message, websocket)
+                return
             message_id = None
             turn: dict = {}
+            stop["saved"] = True  # the full turn is saved below; a late Stop must not add a copy
             if full_response:
                 try:
                     # Shielded: a cancel arriving now stops the reply, not the write, so the turn
@@ -318,6 +325,7 @@ async def query_ws(websocket: WebSocket):
             if not cancel_event.is_set():
                 await websocket.send_json({"type": "done", "message_id": message_id, "rewards": turn.get("rewards")})
         except asyncio.CancelledError:
+            _save_stopped(stop, data, uid, full_response, metadata, image_ids, add_message, websocket)
             raise
         except Exception:
             logger.exception("WS query failed")
@@ -333,15 +341,16 @@ async def query_ws(websocket: WebSocket):
         while True:
             data, lease = await query_queue.get()
             cancel_event = asyncio.Event()
-            task = asyncio.create_task(generate(data, cancel_event))
-            active["task"], active["cancel"], active["lease"] = task, cancel_event, lease
+            stop = {"requested": False, "saved": False}
+            task = asyncio.create_task(generate(data, cancel_event, stop))
+            active["task"], active["cancel"], active["lease"], active["stop"] = task, cancel_event, lease, stop
             # asyncio.wait never raises when the generation is cancelled, so the loop survives it.
             try:
                 await asyncio.wait([task])
             finally:
                 lease.release()
                 if active["task"] is task:
-                    active["task"], active["cancel"], active["lease"] = None, None, None
+                    active["task"], active["cancel"], active["lease"], active["stop"] = None, None, None, None
 
     recv_task = asyncio.create_task(receiver())
     run_task = asyncio.create_task(runner())
@@ -410,6 +419,44 @@ async def _shielded(coro):
     except asyncio.CancelledError:
         task.add_done_callback(_log_orphaned_write)  # nobody is left to see its result
         raise
+
+
+def _save_stopped(stop: dict, data: dict, uid: str, partial: str, metadata: dict, image_ids: list,
+                  add_message, websocket: WebSocket | None = None) -> None:
+    """Keep a stopped answer (#165): the question and the partial answer, flagged `stopped`.
+
+    Runs in the background (the generation is being cancelled) and at most once per generation.
+    No query_log, learning event or XP: the turn was not completed. Once saved, the client gets
+    ``{"type": "stopped", "message_id": ...}`` (if the socket is still open) so Regenerate can
+    remove the saved copy."""
+    if not stop.get("requested") or stop.get("saved") or not partial.strip():
+        return
+    stop["saved"] = True
+    async def save_and_notify():
+        message_id = await _persist_stopped_turn(data, uid, partial, metadata, image_ids, add_message)
+        if websocket is not None and message_id:
+            try:
+                await websocket.send_json({"type": "stopped", "message_id": message_id})
+            except Exception:
+                pass  # the socket is gone; the answer is saved all the same
+
+    task = asyncio.ensure_future(save_and_notify())
+    _background_writes.add(task)
+    task.add_done_callback(_background_writes.discard)
+    task.add_done_callback(_log_orphaned_write)
+
+
+async def _persist_stopped_turn(data: dict, uid: str, partial: str, metadata: dict, image_ids: list,
+                                add_message) -> str | None:
+    from app.chat_history import answer_meta
+
+    cc = data.get("course_code", "")
+    sid = data.get("session_id", "default")
+    topic = str(metadata.get("topic") or "general")[:200]
+    await add_message(cc, sid, "user", json.dumps({"text": data.get("question", ""), "images": image_ids}),
+                      user_id=uid, topic=topic)
+    return await add_message(cc, sid, "assistant", partial, user_id=uid, topic=topic,
+                             meta=answer_meta(metadata, stopped=True))
 
 
 async def _owned_image_paths(user: dict, data: dict) -> list[str]:
@@ -520,4 +567,6 @@ async def _persist_turn(data: dict, uid: str, full_response: str, metadata: dict
         return None  # don't put a failed generation into the conversation history
     user_content = json.dumps({"text": q, "images": image_ids})
     await add_message(cc, sid, "user", user_content, user_id=uid, topic=topic)
-    return await add_message(cc, sid, "assistant", full_response, user_id=uid, topic=topic)
+    from app.chat_history import answer_meta
+    return await add_message(cc, sid, "assistant", full_response, user_id=uid, topic=topic,
+                             meta=answer_meta(metadata))
