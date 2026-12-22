@@ -148,6 +148,8 @@ class AnswerQuestionRequest(BaseModel):
     quiz_id: str = Field(..., max_length=100)
     q_index: int = Field(..., ge=0, le=49)
     answer_index: int = Field(..., ge=0, le=9)
+    # ms from showing the question to answering it, measured by the client; the server clamps it
+    latency_ms: int | None = None
 
 
 class SaveQuizRequest(BaseModel):

@@ -11,6 +11,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
+import { normalizeMath } from '@/lib/math';
 import { openAuthenticatedFile } from '@/lib/api/client';
 import AppShell from '@/app/components/AppShell';
 import ProgressBar from '@/app/components/ProgressBar';
@@ -60,17 +61,6 @@ const CHIP_SUGGESTIONS = ['Explain further', 'Give a concrete example', 'Quiz me
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
 // strict:'ignore' keeps KaTeX quiet about e.g. unicode in maths; bad TeX renders as an inline error.
 const REHYPE_PLUGINS: React.ComponentProps<typeof ReactMarkdown>['rehypePlugins'] = [[rehypeKatex, { strict: 'ignore' }]];
-
-/** remark-math understands $…$ and $$…$$; rewrite the \(…\) and \[…\] forms models also emit.
- *  Code spans and fenced blocks are left untouched. */
-function normalizeMath(text: string) {
-  return text
-    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
-    .map((part, i) => (i % 2 === 1 ? part : part
-      .replace(/\\\[([\s\S]+?)\\\]/g, (_, m: string) => `\n$$\n${m.trim()}\n$$\n`)
-      .replace(/\\\(([\s\S]+?)\\\)/g, (_, m: string) => `$${m.trim()}$`)))
-    .join('');
-}
 
 const MARKDOWN_COMPONENTS = {
   a: (props: React.AnchorHTMLAttributes<HTMLAnchorElement>) => <a {...props} target="_blank" rel="noopener noreferrer" />,

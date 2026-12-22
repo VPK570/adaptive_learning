@@ -136,6 +136,8 @@ export interface QuizQuestion {
   is_correct?: boolean;
   bloom_level?: number;
   q_index?: number;
+  /** Time on the question in ms (from showing it to answering), as recorded by the server. */
+  latency_ms?: number | null;
 }
 
 export interface GeneratedQuiz {
@@ -161,6 +163,8 @@ export interface SaveQuizResponse {
   score: number;
   total: number;
   questions: QuizQuestion[];
+  /** Mean time per answered question in ms; null when no times were recorded. */
+  avg_latency_ms?: number | null;
   rewards?: RewardSummary | null;
 }
 

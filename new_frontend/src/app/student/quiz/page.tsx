@@ -9,10 +9,11 @@ import Combobox from '@/app/components/Combobox';
 import Modal from '@/app/components/Modal';
 import ConfirmDialog, { DeleteIconButton } from '@/app/components/ConfirmDialog';
 import { useOptimisticDelete } from '@/lib/useOptimisticDelete';
+import QuizText from '@/app/components/QuizText';
 import { quizApi, type SavedQuizSummary } from '@/lib/api/quiz';
 import { coursesApi } from '@/lib/api/courses';
 import { analyticsApi } from '@/lib/api/analytics';
-import { Library, CheckCircle, SlidersHorizontal, BarChart3, Timer, Check, Lightbulb, ArrowRight, Trophy, X, LogOut } from 'lucide-react';
+import { Library, CheckCircle, SlidersHorizontal, BarChart3, Timer, Check, Lightbulb, ArrowRight, Trophy, X, LogOut, History } from 'lucide-react';
 import type { GeneratedQuiz, QuizQuestion } from '@/lib/api/types';
 import { curriculumTopicOptions, findTopicOption } from '@/lib/topics';
 import { refreshRewards, resolveCourse, rewardsText } from '@/lib/rewards';
@@ -48,6 +49,46 @@ const ADAPTIVE_REASONS: Record<string, string> = {
 const unanswered = (qs: QuizQuestion[]): QuizQuestion[] =>
   qs.map(({ correct_index: _key, explanation: _why, ...rest }) => ({ ...rest, user_answer_index: -1, is_correct: false }));
 
+function formatLatency(ms: number | null): string {
+  if (ms == null) return '–';
+  const s = ms / 1000;
+  if (s < 10) return `${s.toFixed(1)}s`;
+  if (s < 60) return `${Math.round(s)}s`;
+  return `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, '0')}s`;
+}
+
+/** Mean time per answered question, from the times the server recorded. */
+function averageLatency(qs: QuizQuestion[]): number | null {
+  const times = qs
+    .filter(q => (q.user_answer_index ?? -1) >= 0 && typeof q.latency_ms === 'number')
+    .map(q => q.latency_ms as number);
+  return times.length ? Math.round(times.reduce((a, b) => a + b, 0) / times.length) : null;
+}
+
+/** One history row per quiz: retakes are grouped under the attempt they started from (newest first). */
+type QuizGroup = { key: string; latest: SavedQuizSummary; attempts: number; bestPct: number; best: SavedQuizSummary };
+
+function groupHistory(rows: SavedQuizSummary[]): QuizGroup[] {
+  const groups = new Map<string, QuizGroup>();
+  for (const row of rows) {
+    const key = row.root_id || row.id;
+    const pct = row.total ? Math.round((row.score / row.total) * 100) : 0;
+    const g = groups.get(key);
+    if (!g) {
+      groups.set(key, { key, latest: row, attempts: 1, bestPct: pct, best: row });
+    } else {
+      g.attempts += 1;
+      if (pct > g.bestPct) { g.bestPct = pct; g.best = row; }
+    }
+  }
+  return [...groups.values()];
+}
+
+const isTyping = (target: EventTarget | null) => {
+  const el = target as HTMLElement | null;
+  return !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName));
+};
+
 function readLastCourse(): string {
   try { return typeof window !== 'undefined' ? window.localStorage.getItem(LAST_COURSE_KEY) || '' : ''; } catch { return ''; }
 }
@@ -60,6 +101,8 @@ export default function QuizPage() {
   const searchParams = useSearchParams();
   const courseParam = searchParams.get('course') || '';
   const topicParam = (searchParams.get('topic') || '').slice(0, MAX_TOPIC_LENGTH);
+  // Set while a quiz runs, so a refresh can resume it.
+  const quizParam = searchParams.get('quiz') || '';
 
   // Topic and Bloom choices belong to one course; switching course drops them.
   const [topicChoice, setTopicChoice] = useState<{ course: string; topic: string } | null>(null);
@@ -77,6 +120,9 @@ export default function QuizPage() {
   const [saved, setSaved] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [quizId, setQuizId] = useState<string | null>(null);
+  // Course of the running quiz (a resumed quiz may belong to another course than the builder shows).
+  const [quizCourse, setQuizCourse] = useState('');
+  const [resuming, setResuming] = useState(false);
   // Topic and Bloom levels of the running quiz (may differ from the builder, e.g. adaptive picks).
   const [quizTopic, setQuizTopic] = useState('');
   const [quizBloomLevels, setQuizBloomLevels] = useState<number[]>([]);
@@ -91,6 +137,9 @@ export default function QuizPage() {
   const savingRef = useRef(false);
   const generateAbortRef = useRef<AbortController | null>(null);
   const questionHeadingRef = useRef<HTMLHeadingElement>(null);
+  // When the current question was shown, for the per-answer time sent to the server.
+  const questionShownAtRef = useRef(0);
+  const resumeTriedRef = useRef(false);
 
   const { data: courses = [], isLoading: coursesLoading } = useQuery({
     queryKey: ['courses'],
@@ -173,14 +222,24 @@ export default function QuizPage() {
 
   const inProgress = questions.length > 0 && !showResults;
 
+  // The latest unsaved quiz of this course, offered for resuming in the builder.
+  const { data: openQuiz } = useQuery({
+    queryKey: ['quiz-open', courseCode],
+    queryFn: () => quizApi.latestOpen(courseCode),
+    enabled: !!courseCode && !inProgress && !showResults,
+    staleTime: 10_000,
+  });
+
+  // The clock stops while an answer's explanation is on screen.
+  const timerRunning = inProgress && !answered;
   useEffect(() => {
-    if (inProgress) {
+    if (timerRunning) {
       timerRef.current = setInterval(() => setTimer((t) => t + 1), 1000);
     }
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [inProgress]);
+  }, [timerRunning]);
 
   // Warn before a refresh or tab close throws away a running quiz.
   useEffect(() => {
@@ -193,25 +252,89 @@ export default function QuizPage() {
   // Abort a pending generation if the student leaves the page.
   useEffect(() => () => generateAbortRef.current?.abort(), []);
 
-  // Move focus to the new question so keyboard and screen reader users follow along.
+  // Move focus to the new question so keyboard and screen reader users follow along,
+  // and start timing it.
   useEffect(() => {
-    if (inProgress) questionHeadingRef.current?.focus();
+    if (!inProgress) return;
+    questionShownAtRef.current = performance.now();
+    questionHeadingRef.current?.focus();
   }, [currentIndex, inProgress]);
 
-  const startQuiz = (data: { quiz_id: string; topic: string; questions: QuizQuestion[] }, levels: number[], reason: string | null) => {
+  // `meta` is passed when the quiz state set in the same event has not rendered yet (a resumed quiz).
+  const saveResults = async (
+    finished: QuizQuestion[],
+    meta?: { id: string; course: string; topic: string; levels: number[]; adaptive: boolean },
+  ) => {
+    const id = meta?.id ?? quizId;
+    const course = meta?.course ?? (quizCourse || courseCode);
+    if (!id || (!meta && saved) || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setSaveFailed(false);
+    try {
+      const res = await quizApi.save({
+        course_code: course, topic: meta?.topic ?? quizTopic, questions: finished,
+        bloom_levels: meta?.levels ?? quizBloomLevels, quiz_id: id, adaptive: meta?.adaptive ?? !!adaptiveReason,
+      });
+      // later retakes of these questions are graded against the saved copy
+      if (res.id) setQuizId(res.id);
+      // show the server's grading, not anything computed locally
+      if (res.questions?.length === finished.length) setQuestions(res.questions);
+      setSaved(true);
+      queryClient.invalidateQueries({ queryKey: ['quiz-saved', course] });
+      queryClient.invalidateQueries({ queryKey: ['quiz-open', course] });
+      queryClient.invalidateQueries({ queryKey: ['review-queue', course] });
+      void refreshRewards(queryClient);
+      const earned = rewardsText(res.rewards);
+      showToast(earned ? `Results saved. ${earned}` : 'Results saved. Your progress has been updated.', 'success');
+    } catch (e) {
+      setSaveFailed(true);
+      showToast(getErrorMessage(e, 'Failed to save your results.'), 'error');
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  // ?quiz=<id> while a quiz runs; removed when it ends.
+  const setQuizParam = (id: string | null, course?: string) => {
+    const params = new URLSearchParams(window.location.search);
+    if (id) params.set('quiz', id); else params.delete('quiz');
+    if (course) params.set('course', course);
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
+
+  const startQuiz = (
+    data: { quiz_id: string; topic: string; questions: QuizQuestion[] },
+    levels: number[],
+    reason: string | null,
+    resume?: { course: string; questions: QuizQuestion[] },
+  ) => {
+    const qs = resume ? resume.questions : unanswered(data.questions);
+    const next = resume ? qs.findIndex(item => (item.user_answer_index ?? -1) < 0) : 0;
+    const course = resume?.course || courseCode;
     setQuizId(data.quiz_id);
-    setQuestions(unanswered(data.questions));
+    setQuizCourse(course);
+    setQuestions(qs);
     setQuizTopic(data.topic);
     setQuizBloomLevels(levels);
     setAdaptiveReason(reason);
-    setCurrentIndex(0);
+    setCurrentIndex(next < 0 ? Math.max(0, qs.length - 1) : next);
     setSelectedOption(null);
     setAnswered(false);
     setAnswerPending(false);
     setShowResults(false);
     setSaved(false);
     setSaveFailed(false);
-    setTimer(0);
+    // A resumed quiz's clock continues from the time already spent on its answers.
+    setTimer(resume ? Math.round(qs.reduce((sum, item) => sum + (item.latency_ms || 0), 0) / 1000) : 0);
+    setQuizParam(resume && next < 0 ? null : data.quiz_id, course);
+    if (resume && next < 0) {
+      // Every question was answered before the refresh: go straight to the results.
+      setShowResults(true);
+      void saveResults(qs, { id: data.quiz_id, course, topic: data.topic, levels, adaptive: !!reason });
+    }
   };
 
   const startGenerated = (data: GeneratedQuiz, levels: number[]) => {
@@ -271,20 +394,69 @@ export default function QuizPage() {
 
   const cancelGenerate = () => generateAbortRef.current?.abort();
 
+  // Pick up a quiz left by a refresh: an unsaved first attempt continues where it stopped
+  // (answers so far are locked server-side); a retake has nothing stored and restarts.
+  const resumeQuiz = async (id: string) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setResuming(true);
+    try {
+      if (id.startsWith('quiz:')) {
+        const data = await quizApi.getSaved(id);
+        if (!data.questions?.length) throw new Error('This quiz has no questions.');
+        startQuiz({ quiz_id: data.quiz_id || id, topic: data.topic, questions: data.questions }, data.bloom_levels || [], null);
+      } else {
+        const data = await quizApi.getOpen(id);
+        if (!data.questions?.length) throw new Error('This quiz has no questions.');
+        try { window.localStorage.setItem(LAST_COURSE_KEY, data.course_code); } catch { /* storage may be blocked */ }
+        startQuiz(data, data.bloom_levels || [], data.adaptive ? (data.reason || 'adaptive') : null,
+          { course: data.course_code, questions: data.questions });
+      }
+    } catch (e) {
+      setQuizParam(null);
+      queryClient.invalidateQueries({ queryKey: ['quiz-open'] });
+      showToast(getErrorMessage(e, 'Could not resume that quiz. It may have been saved or discarded.'), 'error');
+    } finally {
+      busyRef.current = false;
+      setResuming(false);
+    }
+  };
+
+  // A refresh mid-quiz lands here with ?quiz=<id>.
+  useEffect(() => {
+    if (!quizParam || resumeTriedRef.current) return;
+    resumeTriedRef.current = true;
+    void resumeQuiz(quizParam);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quizParam]);
+
+  const discardOpenQuiz = async (id: string) => {
+    try {
+      await quizApi.discardOpen(id);
+    } catch (e) {
+      showToast(getErrorMessage(e, 'Could not discard the quiz.'), 'error');
+    } finally {
+      queryClient.invalidateQueries({ queryKey: ['quiz-open', courseCode] });
+    }
+  };
+
   // The answer key never reaches the client before an answer: the server grades and reveals it.
   const handleSelectOption = async (index: number) => {
     if (answered || answerPending || !quizId) return;
     const questionIndex = currentIndex;
+    const latency = Math.max(0, Math.round(performance.now() - questionShownAtRef.current));
     setSelectedOption(index);
     setAnswerPending(true);
     try {
-      const res = await quizApi.answer(quizId, questionIndex, index);
+      const res = await quizApi.answer(quizId, questionIndex, index, latency);
       setQuestions(prev => prev.map((item, i) => i === questionIndex ? {
         ...item,
         user_answer_index: res.user_answer_index,
         is_correct: res.is_correct,
         correct_index: res.correct_index,
         explanation: res.explanation,
+        // sent with the save; the server keeps the time it recorded first
+        latency_ms: latency,
       } : item));
       setSelectedOption(res.user_answer_index);
       setAnswered(true);
@@ -293,35 +465,6 @@ export default function QuizPage() {
       showToast(getErrorMessage(e, 'Could not check your answer. Please try again.'), 'error');
     } finally {
       setAnswerPending(false);
-    }
-  };
-
-  const saveResults = async (finished: QuizQuestion[]) => {
-    if (!quizId || saved || savingRef.current) return;
-    savingRef.current = true;
-    setSaving(true);
-    setSaveFailed(false);
-    try {
-      const res = await quizApi.save({
-        course_code: courseCode, topic: quizTopic, questions: finished, bloom_levels: quizBloomLevels,
-        quiz_id: quizId, adaptive: !!adaptiveReason,
-      });
-      // later retakes of these questions are graded against the saved copy
-      if (res.id) setQuizId(res.id);
-      // show the server's grading, not anything computed locally
-      if (res.questions?.length === finished.length) setQuestions(res.questions);
-      setSaved(true);
-      queryClient.invalidateQueries({ queryKey: ['quiz-saved', courseCode] });
-      queryClient.invalidateQueries({ queryKey: ['review-queue', courseCode] });
-      void refreshRewards(queryClient);
-      const earned = rewardsText(res.rewards);
-      showToast(earned ? `Results saved. ${earned}` : 'Results saved. Your progress has been updated.', 'success');
-    } catch (e) {
-      setSaveFailed(true);
-      showToast(getErrorMessage(e, 'Failed to save your results.'), 'error');
-    } finally {
-      savingRef.current = false;
-      setSaving(false);
     }
   };
 
@@ -334,6 +477,7 @@ export default function QuizPage() {
     } else if (!showResults) {
       setShowResults(true);
       if (timerRef.current) clearInterval(timerRef.current);
+      setQuizParam(null);
       void saveResults(questions);
     }
   };
@@ -346,6 +490,14 @@ export default function QuizPage() {
 
   const handleExitToBuilder = useCallback(() => {
     setConfirmExit(false);
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('quiz')) {
+      params.delete('quiz');
+      const qs = params.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    }
+    // an unsaved quiz left now is offered for resuming in the builder
+    queryClient.invalidateQueries({ queryKey: ['quiz-open'] });
     setQuestions([]);
     setQuizId(null);
     setAdaptiveReason(null);
@@ -355,7 +507,7 @@ export default function QuizPage() {
     setAnswered(false);
     setAnswerPending(false);
     setTimer(0);
-  }, []);
+  }, [router, pathname, queryClient]);
 
   // History rows carry no questions (they hold the answer key); load them from the server.
   const handleRetake = async (sq: SavedQuizSummary) => {
@@ -399,7 +551,25 @@ export default function QuizPage() {
   const correctCount = questions.filter((q) => q.is_correct).length;
   const scorePct = questions.length ? Math.round((correctCount / questions.length) * 100) : 0;
 
+  const avgLatency = averageLatency(questions);
+  const historyGroups = useMemo(() => groupHistory(savedQuizzes), [savedQuizzes]);
+
   const q = questions[currentIndex];
+
+  // Keys 1-9 pick the matching option (not while typing or while a dialog is open).
+  useEffect(() => {
+    if (!inProgress || answered || answerPending || confirmExit || !q) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.repeat || isTyping(e.target)) return;
+      const n = Number(e.key);
+      if (!Number.isInteger(n) || n < 1 || n > q.options.length) return;
+      e.preventDefault();
+      void handleSelectOption(n - 1);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   const bloomLabel = q ? BLOOM_LEVELS.find(b => b.level === q.bloom_level)?.label : undefined;
   const optionLetter = (i: number) => String.fromCharCode(65 + i);
 
@@ -412,6 +582,25 @@ export default function QuizPage() {
               <h1>AI Assessment Lab</h1>
               <p>Select a course to generate a specialized quiz tailored to your learning progress.</p>
             </section>
+
+            {openQuiz && openQuiz.answered < openQuiz.total && (
+              <div className={styles.glassCard} role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 'var(--space-4)', marginBottom: 'var(--space-6)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', minWidth: 0 }}>
+                  <History size={20} style={{ color: 'var(--color-primary)', flexShrink: 0 }} aria-hidden="true" />
+                  <p style={{ fontSize: 14, minWidth: 0, overflowWrap: 'anywhere' }}>
+                    You have an unfinished quiz on <strong>{openQuiz.topic}</strong> ({openQuiz.answered} of {openQuiz.total} answered).
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: 'var(--space-3)' }}>
+                  <button type="button" className={styles.ghostBtn} onClick={() => void discardOpenQuiz(openQuiz.quiz_id)} disabled={resuming}>
+                    Discard
+                  </button>
+                  <button type="button" className={styles.primaryBtn} onClick={() => void resumeQuiz(openQuiz.quiz_id)} disabled={resuming || loading || adaptiveLoading}>
+                    {resuming ? 'Resuming…' : 'Resume quiz'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <section className={styles.configGrid}>
               <div className={styles.glassCard}>
@@ -522,7 +711,7 @@ export default function QuizPage() {
               </div>
             </section>
 
-            {savedQuizzes.length > 0 && (
+            {historyGroups.length > 0 && (
               <section>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 'var(--space-6)' }}>
                   <div>
@@ -531,26 +720,34 @@ export default function QuizPage() {
                   </div>
                 </div>
                 <div className={styles.historyGrid}>
-                  {savedQuizzes.map((sq) => {
+                  {historyGroups.map(({ key, latest: sq, attempts, bestPct, best }) => {
                     const sqPct = sq.total ? Math.round((sq.score / sq.total) * 100) : 0;
                     const canRetake = sq.question_count !== 0;
                     return (
-                      <div key={sq.id} className={styles.historyCard}>
+                      <div key={key} className={styles.historyCard}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 'var(--space-4)' }}>
                           <div style={{ width: 40, height: 40, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container-high)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                             <BarChart3 size={20} style={{ color: 'var(--color-primary)' }} aria-hidden="true" />
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                             <span className={sqPct >= 70 ? styles.badgeScore : styles.badgeError}>
-                              SCORE: {sqPct}%
+                              {attempts > 1 ? 'LATEST' : 'SCORE'}: {sqPct}%
                             </span>
-                            <DeleteIconButton label={`Delete quiz: ${sq.topic}`} onClick={() => setQuizToDelete(sq)} />
+                            <DeleteIconButton
+                              label={attempts > 1 ? `Delete latest attempt: ${sq.topic}` : `Delete quiz: ${sq.topic}`}
+                              onClick={() => setQuizToDelete(sq)}
+                            />
                           </div>
                         </div>
                         <h4 className={styles.historyTopic} title={sq.topic}>{sq.topic}</h4>
                         <p style={{ fontSize: 11, color: 'var(--color-on-surface-variant)', marginTop: 4 }}>
-                          {sq.course_code} • {sq.score}/{sq.total} correct{sq.created_at ? ` • ${new Date(sq.created_at).toLocaleDateString()}` : ''}
+                          {sq.course_code} • {attempts > 1 ? 'Latest' : ''} {sq.score}/{sq.total} correct{sq.created_at ? ` • ${new Date(sq.created_at).toLocaleDateString()}` : ''}
                         </p>
+                        {attempts > 1 && (
+                          <p style={{ fontSize: 11, color: 'var(--color-on-surface-variant)', marginTop: 2 }}>
+                            {attempts} attempts • Best {bestPct}% ({best.score}/{best.total})
+                          </p>
+                        )}
                         <button
                           type="button"
                           className={styles.retakeBtn}
@@ -605,8 +802,8 @@ export default function QuizPage() {
                     </span>
                   </div>
                 )}
-                <h4 id="quiz-question" style={{ font: 'var(--text-headline-md)', marginBottom: 'var(--space-8)', lineHeight: 1.6, overflowWrap: 'anywhere' }}>{q.question}</h4>
-                <div role="group" aria-labelledby="quiz-question" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
+                <QuizText className={styles.questionText}>{q.question}</QuizText>
+                <div role="group" aria-label={`Answer options for question ${currentIndex + 1}`} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
                   {q.options.map((opt, idx) => {
                     const isSelected = selectedOption === idx;
                     const isCorrectOpt = answered && idx === q.correct_index;
@@ -625,12 +822,13 @@ export default function QuizPage() {
                         key={idx}
                         aria-disabled={locked}
                         aria-pressed={isSelected}
+                        aria-keyshortcuts={idx < 9 ? String(idx + 1) : undefined}
                         className={`${styles.optionBtn} ${locked ? styles.optionLocked : ''} ${stateClass}`}
                         onClick={() => { if (!locked) void handleSelectOption(idx); }}
                       >
                         <span className={styles.optionText}>
                           <span className={styles.optionLetter} aria-hidden="true">{optionLetter(idx)}</span>
-                          <span>{opt}</span>
+                          <QuizText inline>{opt}</QuizText>
                         </span>
                         <span className={styles.optionStatus}>
                           {isCorrectOpt && (
@@ -649,6 +847,12 @@ export default function QuizPage() {
                   })}
                 </div>
 
+                {!answered && q.options.length > 1 && (
+                  <p className={styles.fieldHint} style={{ marginTop: 'var(--space-3)' }}>
+                    Tip: press 1–{Math.min(q.options.length, 9)} to pick an answer.
+                  </p>
+                )}
+
                 <div aria-live="polite">
                   {answered && (
                     <div className={styles.feedbackArea}>
@@ -661,9 +865,9 @@ export default function QuizPage() {
                             {q.is_correct ? 'Correct' : 'Not quite'}
                           </p>
                           {!q.is_correct && q.correct_index != null && q.options[q.correct_index] != null && (
-                            <p className={styles.feedbackText}>Correct answer: {q.options[q.correct_index]}</p>
+                            <p className={styles.feedbackText}>Correct answer: <QuizText inline>{q.options[q.correct_index]}</QuizText></p>
                           )}
-                          {q.explanation && <p className={styles.feedbackText}>{q.explanation}</p>}
+                          {q.explanation && <QuizText className={styles.feedbackText}>{q.explanation}</QuizText>}
                         </div>
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--space-4)' }}>
@@ -708,7 +912,7 @@ export default function QuizPage() {
               </div>
               <div className={styles.glassCard} style={{ textAlign: 'center', borderBottom: '2px solid var(--color-tertiary)' }}>
                 <p style={{ fontSize: 12, color: 'var(--color-on-surface-variant)', textTransform: 'uppercase', fontWeight: 600 }}>Avg. Time per Question</p>
-                <p style={{ fontSize: 24, fontWeight: 700, marginTop: 'var(--space-2)' }}>{questions.length ? Math.round(timer / questions.length) : 0}s</p>
+                <p style={{ fontSize: 24, fontWeight: 700, marginTop: 'var(--space-2)' }}>{formatLatency(avgLatency)}</p>
               </div>
             </div>
 
@@ -728,19 +932,19 @@ export default function QuizPage() {
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <p style={{ fontSize: 14, fontWeight: 500, overflowWrap: 'anywhere' }}>
                           <span className={styles.srOnly}>{item.is_correct ? 'Correct. ' : 'Incorrect. '}</span>
-                          {idx + 1}. {item.question}
+                          {idx + 1}. <QuizText inline>{item.question}</QuizText>
                         </p>
                         <dl className={styles.reviewAnswers}>
                           <dt>Your answer</dt>
-                          <dd className={item.is_correct ? styles.reviewRight : styles.reviewWrong}>{picked ?? 'Not answered'}</dd>
+                          <dd className={item.is_correct ? styles.reviewRight : styles.reviewWrong}>{picked != null ? <QuizText inline>{picked}</QuizText> : 'Not answered'}</dd>
                           {!item.is_correct && right !== undefined && (
                             <>
                               <dt>Correct answer</dt>
-                              <dd className={styles.reviewRight}>{right}</dd>
+                              <dd className={styles.reviewRight}><QuizText inline>{right}</QuizText></dd>
                             </>
                           )}
                         </dl>
-                        {item.explanation && <p className={styles.reviewExplanation}>{item.explanation}</p>}
+                        {item.explanation && <QuizText className={styles.reviewExplanation}>{item.explanation}</QuizText>}
                       </div>
                     </li>
                   );
@@ -776,7 +980,7 @@ export default function QuizPage() {
           </>
         }
       >
-        <p>Your answers so far are recorded, but this quiz won&apos;t be scored or added to your history.</p>
+        <p>Your answers so far are kept. You can resume this quiz from the quiz page for the next 24 hours; it is scored and added to your history only when you finish it.</p>
       </Modal>
 
       <ConfirmDialog
