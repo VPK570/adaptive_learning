@@ -271,7 +271,7 @@ Patent targets: P1 type-aware leakage decomposition + differential redaction; P2
 
 ## 6. Source documents
 
-- `docs/DEVELOPMENT_ROADMAP.md` — full plan, 24-candidate review, 69 references.
+- `DEVELOPMENT_ROADMAP.md` — full plan, 24-candidate review, 69 references.
 - `docs/ARCHITECTURE.md`, `docs/API.md` — current system.
 - `RESEARCH_DIRECTIONS.pdf` — separate two-invention framing (Bloom-Evidence Safety Controller, Claim-Level Provenance Graph); reconcile before filing.
 - Vault (`../adaptive_learning_vault/`) — literature notes, last updated 2026-07; treat as archive, not current status.

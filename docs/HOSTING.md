@@ -36,7 +36,7 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
   page routed to the backend). `/admin` is split: `/admin/metrics|stats|users` go to the backend,
   `/admin/dashboard` and `/admin/profile` stay frontend pages.
 - `Caddyfile`: `SITE_ADDRESS=:80` (HTTP only); API paths → `{$BACKEND_UPSTREAM:backend:8001}` with
-  `flush_interval -1` (SSE); everything else → `{$FRONTEND_UPSTREAM:frontend:3000}`. `prod.sh` runs
+  `flush_interval -1` (SSE); everything else → `{$FRONTEND_UPSTREAM:frontend:3000}`. `scripts/prod.sh` runs
   this same file with local upstreams instead of generating its own.
 - Next.js rewrites via `API_PROXY_TARGET=http://backend:8001`.
 - API docs: Caddy answers 404 for `/docs`, `/redoc` and `/openapi.json`, whatever `ENV` is, and the

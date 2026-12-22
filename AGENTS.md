@@ -48,8 +48,8 @@ cd new_frontend && npm run lint         # functional — eslint.config.mjs (next
 # Docker (full stack)
 docker compose up -d
 
-# Just infra (for local backend dev)
-docker compose up -d surrealdb redis
+# Just infra for local backend dev (publishes 127.0.0.1:8000 + :6379 via docker-compose.dev.yml)
+make dev-infra                          # then make dev-backend / dev-worker / dev-frontend
 ```
 
 ## Gotchas
@@ -57,7 +57,8 @@ docker compose up -d surrealdb redis
 - **CI/CD:** `.github/workflows/ci.yml` (PRs + `main`: ruff, pytest against in-memory SurrealDB, eslint, Next build; then an `images` job that builds both images on PRs and, on `main` only after the checks pass, pushes them to GHCR tagged `sha-<short>`; a `promote` job then moves `latest` only if both images built). Server deploys via `make deploy` (pull + `up -d --no-build`); rollback with `TAG=sha-<short>`. Dependabot is configured. No pre-commit hooks.
 - **Backups:** `make backup` / `make restore BACKUP=...` / `make restore-drill` (`scripts/backup.sh`, `scripts/restore.sh`; runbook in `docs/HOSTING.md`). `make clean` deletes DB volumes and requires `CONFIRM=yes`.
 - **No formatter config** — no `.prettierrc`, no `.editorconfig`.
-- **`SPEC.md` deleted** — see `docs/API.md` for API ref, `docs/ARCHITECTURE.md` for system design.
+- **Docs map:** `README.md` (overview + quick start), `CONTRIBUTING.md` (human onboarding, common tasks), `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/HOSTING.md`, `docs/COLLAB_PORT.md`; `docs/research/` = research briefs/roadmap snapshots (may be stale, not a source of truth for code).
+- **Base compose doesn't publish SurrealDB/Redis ports** (only Caddy :80/:443). A host-run backend/worker needs `make dev-infra`. The Celery worker doesn't load `backend/.env` itself; `make dev-worker` sources it.
 - **`.env.example`** — matches actual `backend/.env` config. Never commit real `.env`.
 - **Backend tests** need running SurrealDB. `conftest.py` overrides to `test_ns`/`test_db`, stubs embedding calls, and forces in-memory rate limiting — no API keys or Redis needed.
 - **Frontend build enforces TS** (`next.config.mjs: ignoreBuildErrors: false`) even though `tsconfig.json` has `strict: false`.

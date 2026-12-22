@@ -2,8 +2,8 @@
 
 Compiled 2026-12-16. This document is a verbatim compilation of the two working briefs written for this project:
 
-- **Part I — Research Brief** (`docs/RESEARCH_BRIEF.md`): publication-oriented analysis of the deployed baseline and the proposed research contributions.
-- **Part II — Backend Brief** (`docs/BACKEND_BRIEF.md`): detailed walkthrough of the FastAPI backend — topology, lifecycles, data model, and an honest completeness assessment.
+- **Part I — Research Brief** (`RESEARCH_BRIEF.md`): publication-oriented analysis of the deployed baseline and the proposed research contributions.
+- **Part II — Backend Brief** (`BACKEND_BRIEF.md`): detailed walkthrough of the FastAPI backend — topology, lifecycles, data model, and an honest completeness assessment.
 
 Nothing has been abridged. The two source files remain the canonical standalone versions.
 
@@ -309,7 +309,7 @@ Patent targets: P1 type-aware leakage decomposition + differential redaction; P2
 
 ## 6. Source documents
 
-- `docs/DEVELOPMENT_ROADMAP.md` — full plan, 24-candidate review, 69 references.
+- `DEVELOPMENT_ROADMAP.md` — full plan, 24-candidate review, 69 references.
 - `docs/ARCHITECTURE.md`, `docs/API.md` — current system.
 - `RESEARCH_DIRECTIONS.pdf` — separate two-invention framing (Bloom-Evidence Safety Controller, Claim-Level Provenance Graph); reconcile before filing.
 - Vault (`../adaptive_learning_vault/`) — literature notes, last updated 2026-07; treat as archive, not current status.
@@ -318,7 +318,7 @@ Patent targets: P1 type-aware leakage decomposition + differential redaction; P2
 
 # Backend Brief — VBOOKLM Adaptive Learning Platform
 
-> Detailed walkthrough of the FastAPI backend: topology, request lifecycles, data model, and an honest completeness assessment. Companion to `docs/RESEARCH_BRIEF.md`.
+> Detailed walkthrough of the FastAPI backend: topology, request lifecycles, data model, and an honest completeness assessment. Companion to `RESEARCH_BRIEF.md`.
 
 ## 0. Snapshot
 
@@ -679,4 +679,4 @@ flowchart LR
 6. **Analytics heuristics**: weak topics = topic-name substring in question text; no per-topic Bloom analytics.
 7. **Security edges**: `/pdfs/*` requires login but not course access; `/chat-images/*` GET needs a short-lived signed URL (#116); login has no dedicated rate limit beyond 60/min/IP.
 8. **Operational**: single DB connection singleton; schema changes are manual `DEFINE`s; check-then-act mastery updates serialized only in quiz save; Celery tasks each block a worker process via a shared loop; no pagination on admin/log listings.
-9. **Research blockers**: no eval set, no annotation protocol, no leakage/equity instrumentation, no per-student forgetting parameters — the contributions in `docs/RESEARCH_BRIEF.md` have hooks but no implementation.
+9. **Research blockers**: no eval set, no annotation protocol, no leakage/equity instrumentation, no per-student forgetting parameters — the contributions in `RESEARCH_BRIEF.md` have hooks but no implementation.
