@@ -146,6 +146,24 @@ async def test_edit_question_is_persisted_and_used_by_export(surreal_db, api):
 
 
 @pytest.mark.asyncio
+async def test_edit_mcq_options_needs_exactly_four(surreal_db, api):
+    await _setup(surreal_db)
+    async with api() as ac:
+        pid = (await _generate(ac))["paper_id"]
+        url = f"/papers/{pid}/sections/0/questions/0"
+        for options in (["a", "b"], ["a", "b", "c"], ["a", "b", "c", "d", "e"], ["a", "b", "c", "d", "e", "f"]):
+            r = await ac.patch(url, json={"options": options}, headers=_headers(OWNER))
+            assert r.status_code == 422, (options, r.text)
+            assert "exactly 4 options" in r.text
+        stored = (await ac.get(f"/papers/{pid}", headers=_headers(OWNER))).json()
+        assert stored["paper"]["sections"][0] == PAPER["sections"][0]
+
+        r = await ac.patch(url, json={"options": ["Ohm", "Hooke", "Boyle", "Kirchhoff"]}, headers=_headers(OWNER))
+        assert r.status_code == 200, r.text
+        assert r.json()["paper"]["sections"][0]["questions"][0]["options"][3] == "Kirchhoff"
+
+
+@pytest.mark.asyncio
 async def test_regenerate_one_question_keeps_the_others(surreal_db, api):
     from app.paper_generator import client
 

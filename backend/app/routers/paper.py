@@ -265,6 +265,11 @@ async def edit_question(
         edit["options"] = [sanitize_text(o, _MAX_OPTION_LENGTH) for o in edit["options"]]
         if any(not o for o in edit["options"]):
             raise HTTPException(400, "Options cannot be empty.")
+        # A section's type never changes after generation, so checking it before the write is safe.
+        row = await _load_owned(paper_id, user)
+        section, _ = _question_at(row.get("paper") or {}, section_index, question_index)
+        if section.get("question_type") == "mcq" and len(edit["options"]) != 4:
+            raise HTTPException(422, "A multiple-choice question needs exactly 4 options.")
     if not edit:
         raise HTTPException(400, "Nothing to change.")
     return await _update_question(paper_id, user, section_index, question_index, lambda q: {**q, **edit})
