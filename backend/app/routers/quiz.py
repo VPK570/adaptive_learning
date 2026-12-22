@@ -468,10 +468,19 @@ async def latest_open_quiz(course: str = Query(...), user: dict = Depends(get_cu
 
 @router.get("/quiz/open/{quiz_id}")
 async def get_open_quiz(quiz_id: str, user: dict = Depends(get_current_user_from_request)):
-    """Load an unsaved quiz to resume it after a refresh. Owner only; no key for unanswered questions."""
+    """Load an unsaved quiz to resume it after a refresh. Owner only; no key for unanswered questions.
+
+    Drafts older than RESUME_WINDOW_HOURS are 404, matching GET /quiz/open, so an old URL cannot resume them.
+    """
     if _source_table(quiz_id) != "quiz_draft":
         raise HTTPException(404, "Quiz not found")
-    row = await _load_source_row(quiz_id, user.get("email", ""))
+    db = await get_db()
+    rows = await db.query(
+        "SELECT * FROM quiz_draft WHERE id = type::record($id) AND user_id = $uid "
+        "AND created_at > time::now() - <duration>$window LIMIT 1",
+        {"id": quiz_id, "uid": user.get("email", ""), "window": f"{RESUME_WINDOW_HOURS}h"},
+    ) or []
+    row = rows[0] if rows else None
     if row is None:
         raise HTTPException(404, "Quiz not found")
     await ensure_course_access(user, row.get("course_code") or "")

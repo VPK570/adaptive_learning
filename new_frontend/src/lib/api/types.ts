@@ -141,7 +141,8 @@ export interface QuizQuestion {
 }
 
 export interface GeneratedQuiz {
-  quiz_id: string;
+  /** Id of the stored draft; absent if the server could not store it (the quiz then cannot be resumed). */
+  quiz_id?: string | null;
   topic: string;
   adaptive: boolean;
   reason?: string;

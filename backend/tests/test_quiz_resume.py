@@ -1,6 +1,7 @@
 """#168: resuming an unsaved quiz, client answer timing, and retake grouping in the history."""
 import pytest
 
+from app.routers.quiz import RESUME_WINDOW_HOURS
 from tests.test_learning_data import COURSE, api_client, enroll, events, new_draft, questions, save_body
 
 
@@ -111,3 +112,18 @@ async def test_retake_latency_from_save_and_history_groups_retakes(surreal_db):
     assert roots[other] == other
     flags = {r["id"]: r["retake"] for r in listed}
     assert flags[first] is False and flags[retake["id"]] is True
+
+
+@pytest.mark.asyncio
+async def test_expired_draft_cannot_be_resumed(surreal_db):
+    await enroll()
+    qid = await new_draft()
+    await surreal_db.query(
+        "UPDATE type::record($id) SET created_at = time::now() - <duration>$age",
+        {"id": qid, "age": f"{RESUME_WINDOW_HOURS + 1}h"},
+    )
+    async with api_client() as ac:
+        listed = await ac.get("/quiz/open", params={"course": COURSE})
+        loaded = await ac.get(f"/quiz/open/{qid}")
+    assert listed.json() is None
+    assert loaded.status_code == 404

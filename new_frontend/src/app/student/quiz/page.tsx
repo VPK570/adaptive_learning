@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import axios from 'axios';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import AppShell from '@/app/components/AppShell';
@@ -306,7 +307,7 @@ export default function QuizPage() {
   };
 
   const startQuiz = (
-    data: { quiz_id: string; topic: string; questions: QuizQuestion[] },
+    data: { quiz_id?: string | null; topic: string; questions: QuizQuestion[] },
     levels: number[],
     reason: string | null,
     resume?: { course: string; questions: QuizQuestion[] },
@@ -314,7 +315,9 @@ export default function QuizPage() {
     const qs = resume ? resume.questions : unanswered(data.questions);
     const next = resume ? qs.findIndex(item => (item.user_answer_index ?? -1) < 0) : 0;
     const course = resume?.course || courseCode;
-    setQuizId(data.quiz_id);
+    // Only a real id goes into state and the URL; without one a refresh cannot resume, so no ?quiz=.
+    const id = typeof data.quiz_id === 'string' && data.quiz_id ? data.quiz_id : null;
+    setQuizId(id);
     setQuizCourse(course);
     setQuestions(qs);
     setQuizTopic(data.topic);
@@ -329,11 +332,11 @@ export default function QuizPage() {
     setSaveFailed(false);
     // A resumed quiz's clock continues from the time already spent on its answers.
     setTimer(resume ? Math.round(qs.reduce((sum, item) => sum + (item.latency_ms || 0), 0) / 1000) : 0);
-    setQuizParam(resume && next < 0 ? null : data.quiz_id, course);
-    if (resume && next < 0) {
+    setQuizParam(resume && next < 0 ? null : id, course);
+    if (resume && next < 0 && id) {
       // Every question was answered before the refresh: go straight to the results.
       setShowResults(true);
-      void saveResults(qs, { id: data.quiz_id, course, topic: data.topic, levels, adaptive: !!reason });
+      void saveResults(qs, { id, course, topic: data.topic, levels, adaptive: !!reason });
     }
   };
 
@@ -409,13 +412,18 @@ export default function QuizPage() {
         const data = await quizApi.getOpen(id);
         if (!data.questions?.length) throw new Error('This quiz has no questions.');
         try { window.localStorage.setItem(LAST_COURSE_KEY, data.course_code); } catch { /* storage may be blocked */ }
-        startQuiz(data, data.bloom_levels || [], data.adaptive ? (data.reason || 'adaptive') : null,
+        startQuiz({ ...data, quiz_id: data.quiz_id || id }, data.bloom_levels || [], data.adaptive ? (data.reason || 'adaptive') : null,
           { course: data.course_code, questions: data.questions });
       }
     } catch (e) {
       setQuizParam(null);
       queryClient.invalidateQueries({ queryKey: ['quiz-open'] });
-      showToast(getErrorMessage(e, 'Could not resume that quiz. It may have been saved or discarded.'), 'error');
+      // A 404 means the quiz was saved, discarded, or is past the resume window: back to the builder quietly.
+      if (axios.isAxiosError(e) && e.response?.status === 404) {
+        showToast('That quiz has expired or was already finished. Start a new one below.', 'info');
+      } else {
+        showToast(getErrorMessage(e, 'Could not resume that quiz. It may have been saved or discarded.'), 'error');
+      }
     } finally {
       busyRef.current = false;
       setResuming(false);
