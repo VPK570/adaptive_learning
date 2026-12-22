@@ -65,12 +65,13 @@ def build_paper_prompt(
     - MCQ sections need exactly four options and one correct answer.
     - Short and long answers need a concise model answer / marking points.
     - Do not repeat a question within the paper.
+    - Set "topic" on every question to the topic it tests.
     - Marks must add up to exactly {total_marks}.{bloom_instruction}{topic_dist}{difficulty_dist}
 
     Return JSON:
     {{"course_code":"...","total_marks":{total_marks},"duration_mins":{duration_mins},"sections":[
       {{"name":"Section A","question_type":"mcq","questions":[
-        {{"question":"...","options":["first option","second option","third option","fourth option"],"answer":"first option","marks":2,"taxonomy":"Remember","difficulty":"Easy"}}
+        {{"question":"...","options":["first option","second option","third option","fourth option"],"answer":"first option","marks":2,"taxonomy":"Remember","difficulty":"Easy","topic":"..."}}
       ]}}
     ]}}
     """
@@ -99,6 +100,7 @@ def build_paper_prompt(
                                     "marks": {"type": "integer"},
                                     "taxonomy": {"type": "string"},
                                     "difficulty": {"type": "string"},
+                                    "topic": {"type": "string"},
                                 },
                                 "required": ["question", "answer", "marks", "taxonomy"],
                             },
@@ -189,3 +191,96 @@ async def generate_paper(
             messages.append({"role": "assistant", "content": str(paper)})
             messages.append({"role": "user", "content": f"That paper violated the blueprint: {e}. Regenerate it exactly."})
     raise last_error or ValueError("Paper generation failed")
+
+
+def _question_schema() -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "question": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "string"}},
+            "answer": {"type": "string"},
+        },
+        "required": ["question", "answer"],
+    }
+
+
+def validate_question(question: dict, question_type: str) -> None:
+    if not isinstance(question, dict):
+        raise ValueError("Question response is not an object")
+    if not str(question.get("question", "")).strip():
+        raise ValueError("missing question text")
+    if not str(question.get("answer", "")).strip():
+        raise ValueError("missing answer key")
+    if question_type == "mcq":
+        options = question.get("options")
+        if not isinstance(options, list) or len(options) != 4:
+            raise ValueError("MCQ needs 4 options")
+
+
+async def generate_question(
+    course_code: str,
+    question_type: str,
+    marks: int,
+    taxonomy: str,
+    difficulty: str,
+    topic: str,
+    chunks: List[dict],
+    avoid: List[str],
+) -> dict:
+    """One replacement question for a saved paper (#170): same section type, marks, Bloom level,
+    difficulty and topic as the question it replaces, and different from the paper's others."""
+    context_text = "\n\n".join(
+        f"Source: {c.get('source_title', '')} (Page {c.get('page', '')})\nContent: {c.get('text', '')}" for c in chunks
+    )
+    avoid_text = "\n".join(f"- {q}" for q in avoid if q) or "- (none)"
+    kind = {"mcq": "multiple-choice", "short_answer": "short-answer", "long_answer": "long-answer"}.get(
+        question_type, question_type
+    )
+    mcq_rule = "\n    - Give exactly four options; the answer must be the text of the correct option." \
+        if question_type == "mcq" else "\n    - Give a concise model answer / marking points."
+    prompt = f"""
+    You are an expert academic examiner for the course {course_code}. Write ONE new {kind} question.
+
+    Marks: {marks}
+    Bloom's level: {taxonomy or "any"}
+    Difficulty: {difficulty or "Medium"}
+    Topic: {topic or "the full course"}
+
+    Use the following course material as the primary source:
+    {context_text}
+
+    The paper already has these questions; the new one must be different from all of them:
+{avoid_text}
+
+    Rules:
+    - The question must test the given topic at the given Bloom's level and suit {marks} marks.{mcq_rule}
+
+    Return JSON: {{"question":"...","options":[...],"answer":"..."}}
+    """
+    messages = [
+        {"role": "system", "content": "You are a helpful assistant that writes academic exam questions in JSON format."},
+        {"role": "user", "content": prompt},
+    ]
+    last_error: ValueError | None = None
+    for _ in range(2):
+        question = await client.chat_with_schema(messages, _question_schema(), purpose="paper")
+        try:
+            validate_question(question, question_type)
+        except ValueError as e:
+            last_error = e
+            messages.append({"role": "assistant", "content": str(question)})
+            messages.append({"role": "user", "content": f"That question was invalid: {e}. Write it again."})
+            continue
+        result = {
+            "question": str(question["question"]).strip(),
+            "answer": str(question["answer"]).strip(),
+            "marks": marks,
+            "taxonomy": taxonomy,
+            "difficulty": difficulty,
+            "topic": topic,
+        }
+        if question_type == "mcq":
+            result["options"] = [str(o) for o in question["options"]]
+        return result
+    raise last_error or ValueError("Question generation failed")

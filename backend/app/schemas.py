@@ -74,7 +74,18 @@ class PaperRequest(BaseModel):
 
 class PaperExportRequest(BaseModel):
     format: Literal["pdf", "latex"]
-    paper: dict
+    # A saved paper (#170) is exported from the stored, edited copy; ``paper`` is the legacy
+    # inline form.
+    paper_id: str | None = Field(None, max_length=64)
+    paper: dict | None = None
+
+
+class PaperQuestionEdit(BaseModel):
+    """Inline edit of one question of a saved paper (#170). Omitted fields stay as they are."""
+    question: str | None = Field(None, min_length=1, max_length=5000)
+    marks: int | None = Field(None, ge=1, le=50)
+    answer: str | None = Field(None, max_length=5000)
+    options: list[str] | None = Field(None, min_length=2, max_length=6)
 
 
 class CourseCreate(BaseModel):
