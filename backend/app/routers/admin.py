@@ -151,8 +151,9 @@ USER_SCOPED_TABLES = (
         "assessment_attempt",
     )),
     ("user_email", ("project_member", "notification")),
-    # projects the account owns; their project_member rows go with them (project_cascade_delete)
-    ("owner_email", ("project",)),
+    # projects the account owns; their project_member rows go with them (project_cascade_delete).
+    # Saved question papers are owner-only, so they'd otherwise pass to a re-registered email.
+    ("owner_email", ("project", "question_paper")),
 )
 
 

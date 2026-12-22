@@ -189,6 +189,7 @@ async def test_admin_delete_user_removes_user_keyed_rows(surreal_db, make_user, 
     CREATE assessment_attempt CONTENT { assessment_id: 'a1', student_id: $e, course_code: 'DEL101' };
     CREATE notification CONTENT { user_email: $e, kind: 'k', title: 't' };
     CREATE ingest_task CONTENT { task_id: $tid, owner_email: $e, course_code: 'DEL101', kind: 'k', status: 'SUCCESS' };
+    CREATE question_paper CONTENT { paper_id: $tid, course_code: 'DEL101', owner_email: $e, title: 't', paper: {} };
     """
     for email in (stu["email"], other["email"]):
         await surreal_db.query(seed, {"e": email, "img_id": f"img-{email}", "path": str(img), "tid": f"t-{email}"})
@@ -199,7 +200,7 @@ async def test_admin_delete_user_removes_user_keyed_rows(surreal_db, make_user, 
         "student_id": ("enrollment", "knowledge_state", "question_log", "learner_profile", "learning_event",
                        "assessment_attempt"),
         "user_email": ("project_member", "notification"),
-        "owner_email": ("project", "ingest_task"),
+        "owner_email": ("project", "ingest_task", "question_paper"),
     }
 
     async def count(email):
