@@ -69,6 +69,7 @@
   --text-body-md: 400 16px/1.5 var(--font-family);
 
   --text-label-md: 500 12px/1.0 var(--font-family);
+  --text-label-sm: 500 11px/1.3 var(--font-family);
   --tracking-label-md: 0.01em;
 
   --text-mono-md: 400 13px/1.5 var(--font-mono);
@@ -333,7 +334,7 @@ button {
   font-size: 14px;
   color: var(--color-text-primary);
   background-color: var(--color-input-bg);
-  border: 1px solid transparent;
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
   outline: none;
@@ -344,7 +345,7 @@ button {
 }
 
 .form-input:focus {
-  border-color: var(--color-border);
+  border-color: var(--color-primary);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 20%, transparent);
 }
 
@@ -479,4 +480,19 @@ button:disabled,
 
 .trust-badge svg {
   color: var(--color-text-muted);
+}
+
+/* Visible keyboard focus everywhere (mouse clicks don't trigger :focus-visible). */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

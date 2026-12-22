@@ -13,6 +13,7 @@ from app.auth import (
 )
 from app.courses import get_enrolled_course_codes, set_enrollments
 from app.db import SurrealDBManager
+from app.validation import validate_course_code
 
 router = APIRouter(dependencies=[Depends(require_role("admin"))])
 
@@ -152,6 +153,23 @@ async def assign_user_courses(
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return {"course_codes": codes}
+
+
+@router.delete("/admin/courses/{course_code}/owner")
+async def unassign_course_owner(course_code: str):
+    """Remove the owning faculty from a course (PUT /courses/{code} can only set an owner)."""
+    try:
+        course_code = validate_course_code(course_code)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    db = await SurrealDBManager.get_db()
+    res = await db.query(
+        "UPDATE course SET owner_email = NONE WHERE course_code = $code RETURN AFTER",
+        {"code": course_code},
+    )
+    if not res:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found")
+    return {"status": "success", "course_code": course_code, "owner_email": None}
 
 
 @router.get("/admin/metrics")

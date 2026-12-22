@@ -40,7 +40,7 @@
   transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
-.secondaryBtn:hover {
+.secondaryBtn:hover:not(:disabled) {
   background-color: var(--color-surface-container);
   color: var(--color-on-background);
 }
@@ -64,7 +64,7 @@
   transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
-.primaryBtn:hover {
+.primaryBtn:hover:not(:disabled) {
   background-color: var(--color-primary-hover);
 }
 

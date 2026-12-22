@@ -96,3 +96,8 @@
   font: var(--text-body-md);
   color: var(--color-secondary);
 }
+
+.trendDown .trendIcon,
+.trendDown .trendText {
+  color: var(--color-error);
+}

@@ -4,12 +4,12 @@ import styles from './AvatarOrInitials.module.css';
 
 export default function AvatarOrInitials({ name, avatarUrl, initials, role }: { name?: any, avatarUrl?: any, initials?: any, role?: any }) {
   const getInitials = (nameStr) => {
-    if (!nameStr) return '?';
-    const parts = nameStr.split(' ');
+    if (!nameStr || !nameStr.trim()) return '?';
+    const parts = nameStr.trim().split(/\s+/);
     if (parts.length >= 2) {
       return (parts[0][0] + parts[1][0]).toUpperCase();
     }
-    return nameStr.substring(0, 2).toUpperCase();
+    return parts[0].substring(0, 2).toUpperCase();
   };
 
   const displayInitials = initials || getInitials(name);

@@ -1,16 +1,22 @@
 "use client";
 
-import React, { useState, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
-import { Wand2, Settings, FileText, Loader } from 'lucide-react';
+import React, { useState, useCallback, useEffect, useId, useMemo, useRef } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { useQuery } from '@tanstack/react-query';
+import { Wand2, Settings, FileText, Loader, Plus, X } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import FormField from '@/app/components/FormField';
 import CheckboxCard from '@/app/components/CheckboxCard';
 import RemovableSection from '@/app/components/RemovableSection';
+import MultiSelect, { type MultiSelectOption } from '@/app/components/MultiSelect';
 import dynamic from 'next/dynamic';
 const PaperPreview = dynamic(() => import('@/app/components/PaperPreview'), { ssr: false });
 import BloomPill from '@/app/components/BloomPill';
-import { paperApi } from '@/lib/api/paper';
+import { useToast } from '@/app/components/ToastContext';
+import { paperApi, saveBlob } from '@/lib/api/paper';
+import { coursesApi } from '@/lib/api/courses';
+import { getErrorMessage } from '@/lib/errors';
 import type { GeneratedPaper, PaperSectionSpec } from '@/lib/api/types';
 import styles from './Generate.module.css';
 
@@ -19,11 +25,32 @@ const BLOOM_LEVEL_MAP: Record<string, number> = {
   Analyze: 4, Evaluate: 5, Create: 6,
 };
 
-const defaultSections = [
-  { id: 'sec-1', title: 'Section A', type: 'mcq' as const, questions: 10, marksPerQ: 2 },
-  { id: 'sec-2', title: 'Section B', type: 'short_answer' as const, questions: 6, marksPerQ: 5 },
-  { id: 'sec-3', title: 'Section C', type: 'long_answer' as const, questions: 5, marksPerQ: 10 },
+// Limits mirror backend/app/schemas.py (PaperRequest / PaperSectionSpec).
+const LIMITS = {
+  durationMin: 10,
+  durationMax: 360,
+  totalMarksMax: 500,
+  sectionsMax: 10,
+  perSectionMax: 50,
+  marksPerQMax: 50,
+};
+
+type QuestionType = 'mcq' | 'short_answer' | 'long_answer';
+type SectionDraft = { id: string; type: QuestionType; questions: number; marksPerQ: number };
+
+const defaultSections: SectionDraft[] = [
+  { id: 'sec-1', type: 'mcq', questions: 10, marksPerQ: 2 },
+  { id: 'sec-2', type: 'short_answer', questions: 6, marksPerQ: 5 },
+  { id: 'sec-3', type: 'long_answer', questions: 5, marksPerQ: 10 },
 ];
+
+const sectionTitle = (index: number) => `Section ${String.fromCharCode(65 + index)}`;
+
+const clampInt = (raw: string, min: number, max: number) => {
+  const n = parseInt(raw, 10);
+  if (Number.isNaN(n)) return min;
+  return Math.max(min, Math.min(max, n));
+};
 
 const breadcrumbs = [
   { label: 'Dashboard', href: '/faculty/dashboard' },
@@ -32,24 +59,109 @@ const breadcrumbs = [
 
 export default function QuestionPaperGenerator() {
   const router = useRouter();
-  const [step, setStep] = useState('configure');
-  const [courseName, setCourseName] = useState('CS401: Advanced Data Structures');
+  const searchParams = useSearchParams();
+  const { showToast } = useToast();
+  const courseSelectId = useId();
+
+  const [step, setStep] = useState<'configure' | 'preview'>('configure');
+  const [courseCode, setCourseCode] = useState(() => (searchParams.get('course') || '').toUpperCase());
   const [duration, setDuration] = useState('180');
-  const [topicsInput, setTopicsInput] = useState('');
-  const [topicWeightsInput, setTopicWeightsInput] = useState('');
+  const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
+  const [topicMarks, setTopicMarks] = useState<Record<string, string>>({});
   const [difficultyDist, setDifficultyDist] = useState({ easy: 30, medium: 50, hard: 20 });
-  const [bloomLevels, setBloomLevels] = useState({
+  const [bloomLevels, setBloomLevels] = useState<Record<string, boolean>>({
     Remember: true, Understand: true, Apply: true,
     Analyze: false, Evaluate: false, Create: false,
   });
-  const [sections, setSections] = useState(defaultSections);
+  const [sections, setSections] = useState<SectionDraft[]>(defaultSections);
   const [paper, setPaper] = useState<GeneratedPaper | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
   const [exporting, setExporting] = useState('');
   const [error, setError] = useState('');
+  const [showErrors, setShowErrors] = useState(false);
 
-  const totalMarks = sections.reduce((sum, section) => sum + section.questions * section.marksPerQ, 0);
+  const inFlight = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const nextSectionId = useRef(defaultSections.length + 1);
 
+  // Abort any in-flight generation if the user leaves the page.
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  useEffect(() => {
+    if (!generating) return;
+    const started = Date.now();
+    const t = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(t);
+  }, [generating]);
+
+  const { data: courses = [], isLoading: coursesLoading, isError: coursesError, refetch: refetchCourses } = useQuery({
+    queryKey: ['courses', 'faculty'],
+    queryFn: ({ signal }) => coursesApi.list(signal),
+    staleTime: 30_000,
+  });
+
+  // Only accept a course the faculty actually owns; auto-pick when there is exactly one.
+  const effectiveCourse = courses.some(c => c.course_code === courseCode)
+    ? courseCode
+    : courses.length === 1 ? courses[0].course_code : '';
+  const course = courses.find(c => c.course_code === effectiveCourse);
+  const courseLabel = course ? `${course.course_code}: ${course.course_name}` : '';
+
+  const { data: rawTopics = [], isLoading: topicsLoading, isError: topicsError } = useQuery({
+    queryKey: ['topics', effectiveCourse],
+    queryFn: () => coursesApi.getStructuredTopics(effectiveCourse),
+    enabled: !!effectiveCourse,
+    staleTime: 30_000,
+  });
+
+  const topicOptions = useMemo<MultiSelectOption[]>(() => {
+    const seen = new Set<string>();
+    const out: MultiSelectOption[] = [];
+    for (const t of rawTopics as { topic_name?: string; subtopics?: string[] }[]) {
+      const name = (t?.topic_name || '').trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      out.push({
+        value: name,
+        label: name,
+        description: t.subtopics?.length ? t.subtopics.join(', ') : undefined,
+      });
+    }
+    return out;
+  }, [rawTopics]);
+
+  // Ignore stale selections that are not part of the current course's topics.
+  const activeTopics = useMemo(() => {
+    const valid = new Set(topicOptions.map(o => o.value));
+    return selectedTopics.filter(t => valid.has(t));
+  }, [selectedTopics, topicOptions]);
+
+  const handleCourseChange = (code: string) => {
+    setCourseCode(code);
+    setSelectedTopics([]);
+    setTopicMarks({});
+  };
+
+  // ── Derived validation ──────────────────────────────────────────
+  const totalMarks = sections.reduce((sum, s) => sum + s.questions * s.marksPerQ, 0);
+  const durationNum = Number(duration);
+  const durationValid = Number.isInteger(durationNum) && durationNum >= LIMITS.durationMin && durationNum <= LIMITS.durationMax;
+  const difficultySum = difficultyDist.easy + difficultyDist.medium + difficultyDist.hard;
+  const selectedBloom = Object.entries(bloomLevels).filter(([, v]) => v).map(([level]) => level);
+  const allocated = activeTopics.reduce((sum, t) => sum + (parseInt(topicMarks[t], 10) || 0), 0);
+
+  const errors: string[] = [];
+  if (!effectiveCourse) errors.push('Select a course.');
+  if (!durationValid) errors.push(`Duration must be a whole number between ${LIMITS.durationMin} and ${LIMITS.durationMax} minutes.`);
+  if (difficultySum !== 100) errors.push(`Difficulty split must add up to 100% (currently ${difficultySum}%).`);
+  if (selectedBloom.length === 0) errors.push("Select at least one Bloom's level.");
+  if (sections.length === 0) errors.push('Add at least one section.');
+  if (totalMarks > LIMITS.totalMarksMax) errors.push(`Total marks cannot exceed ${LIMITS.totalMarksMax} (currently ${totalMarks}).`);
+  if (allocated > totalMarks) errors.push(`Topic marks (${allocated}) exceed the paper total (${totalMarks}).`);
+  const canGenerate = errors.length === 0;
+
+  // ── Handlers ────────────────────────────────────────────────────
   const toggleBloom = (level: string) => {
     setBloomLevels(prev => ({ ...prev, [level]: !prev[level] }));
   };
@@ -58,86 +170,107 @@ export default function QuestionPaperGenerator() {
     setSections(prev => prev.filter(s => s.id !== id));
   };
 
-  const updateSection = (id: string, patch: Partial<typeof defaultSections[number]>) => {
+  const addSection = () => {
+    setSections(prev => prev.length >= LIMITS.sectionsMax ? prev : [
+      ...prev,
+      { id: `sec-${nextSectionId.current++}`, type: 'short_answer', questions: 5, marksPerQ: 5 },
+    ]);
+  };
+
+  const updateSection = (id: string, patch: Partial<SectionDraft>) => {
     setSections(prev => prev.map(s => s.id === id ? { ...s, ...patch } : s));
   };
 
   const setDifficulty = (level: 'easy' | 'medium' | 'hard', value: string) => {
-    setDifficultyDist(prev => ({ ...prev, [level]: Math.max(0, Math.min(100, parseInt(value) || 0)) }));
+    setDifficultyDist(prev => ({ ...prev, [level]: clampInt(value, 0, 100) }));
+  };
+
+  const removeTopic = (topic: string) => {
+    setSelectedTopics(prev => prev.filter(t => t !== topic));
   };
 
   const handleGenerate = useCallback(async () => {
+    if (inFlight.current) return;
+    if (!canGenerate) {
+      setShowErrors(true);
+      return;
+    }
+    inFlight.current = true;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setGenerating(true);
+    setElapsed(0);
     setError('');
     try {
-      const selectedLevels = Object.entries(bloomLevels)
-        .filter(([, v]) => v)
-        .map(([level]) => BLOOM_LEVEL_MAP[level])
-        .filter((v): v is number => v !== undefined);
-      const topics = topicsInput.split(',').map(t => t.trim()).filter(Boolean);
-      const topicEntries: [string, number][] = [];
-      for (const part of topicWeightsInput.split(',')) {
-        const [topic, marks] = part.split(':');
-        const weight = parseInt(marks) || 0;
-        if (topic?.trim() && weight > 0) topicEntries.push([topic.trim(), weight]);
+      const levels = selectedBloom.map(level => BLOOM_LEVEL_MAP[level]).filter((v): v is number => v !== undefined);
+      const topicDistribution: Record<string, number> = {};
+      for (const t of activeTopics) {
+        const m = parseInt(topicMarks[t], 10);
+        if (m > 0) topicDistribution[t] = m;
       }
-      const topicDistribution = Object.fromEntries(topicEntries);
-      const blueprint: PaperSectionSpec[] = sections.map(section => ({
-        name: section.title,
+      const blueprint: PaperSectionSpec[] = sections.map((section, i) => ({
+        name: sectionTitle(i),
         question_type: section.type,
         count: section.questions,
         marks_per_question: section.marksPerQ,
       }));
       const result = await paperApi.generate({
-        course_code: courseName.split(':')[0].trim(),
+        course_code: effectiveCourse,
         total_marks: totalMarks,
-        duration_mins: parseInt(duration) || 180,
+        duration_mins: durationNum,
         difficulty: 'Mixed',
-        topics,
+        topics: activeTopics,
         topic_distribution: topicDistribution,
         difficulty_distribution: difficultyDist,
         sections: blueprint,
-        bloom_levels: selectedLevels.length > 0 ? selectedLevels : undefined,
-      });
+        bloom_levels: levels,
+      }, controller.signal);
       setPaper(result);
       setStep('preview');
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || e?.message || 'Failed to generate paper');
+    } catch (e) {
+      if (!controller.signal.aborted) setError(getErrorMessage(e, 'Failed to generate paper. Please try again.'));
     } finally {
+      inFlight.current = false;
+      abortRef.current = null;
       setGenerating(false);
     }
-  }, [courseName, duration, totalMarks, topicsInput, topicWeightsInput, difficultyDist, sections, bloomLevels]);
+  }, [canGenerate, selectedBloom, activeTopics, topicMarks, sections, effectiveCourse, totalMarks, durationNum, difficultyDist]);
+
+  const cancelGenerate = () => {
+    abortRef.current?.abort();
+    showToast('Paper generation cancelled.', 'info');
+  };
 
   const handleExport = useCallback(async (format: 'pdf' | 'latex') => {
-    if (!paper) return;
+    if (!paper || exporting) return;
     setExporting(format);
     try {
       const blob = await paperApi.export(paper, format);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${courseName.split(':')[0].trim()}-question-paper.${format === 'pdf' ? 'pdf' : 'tex'}`;
-      link.click();
-      URL.revokeObjectURL(url);
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || 'Export failed');
+      saveBlob(blob, `${paper.title || effectiveCourse || 'paper'}-question-paper.${format === 'pdf' ? 'pdf' : 'tex'}`);
+    } catch (e) {
+      showToast(getErrorMessage(e, 'Export failed. Please try again.'), 'error');
     } finally {
       setExporting('');
     }
-  }, [paper, courseName]);
+  }, [paper, exporting, effectiveCourse, showToast]);
+
+  const goBack = () => {
+    if (typeof window !== 'undefined' && window.history.length > 1) router.back();
+    else router.push('/faculty/dashboard');
+  };
 
   if (step === 'preview' && paper) {
     return (
       <AppShell
         navRole="faculty"
-        activeNavKey="courses"
+        activeNavKey="generate"
         topBarVariant="breadcrumbBack"
         breadcrumbs={[...breadcrumbs, { label: 'Preview' }]}
         onBack={() => setStep('configure')}
       >
         <div className={styles.previewLayout}>
           <PaperPreview
-            courseTitle={courseName}
+            courseTitle={courseLabel || paper.title}
             paper={paper}
             onExport={handleExport}
             exporting={exporting}
@@ -147,13 +280,59 @@ export default function QuestionPaperGenerator() {
     );
   }
 
+  // ── Course field ────────────────────────────────────────────────
+  let courseField: React.ReactNode;
+  if (coursesLoading) {
+    courseField = <p className={styles.fieldHint}>Loading your courses…</p>;
+  } else if (coursesError) {
+    courseField = (
+      <p className={styles.fieldError} role="alert">
+        Couldn&apos;t load your courses.{' '}
+        <button type="button" className={styles.linkBtn} onClick={() => refetchCourses()}>Retry</button>
+      </p>
+    );
+  } else if (courses.length === 0) {
+    courseField = (
+      <div className={styles.emptyBox}>
+        You don&apos;t have any courses yet. <Link href="/faculty/dashboard" className={styles.inlineLink}>Create a course</Link> first.
+      </div>
+    );
+  } else {
+    courseField = (
+      <select
+        id={courseSelectId}
+        className={styles.courseSelect}
+        value={effectiveCourse}
+        onChange={(e) => handleCourseChange(e.target.value)}
+        aria-invalid={showErrors && !effectiveCourse ? true : undefined}
+      >
+        <option value="" disabled>Select a course…</option>
+        {courses.map(c => (
+          <option key={c.course_code} value={c.course_code}>{c.course_code}: {c.course_name}</option>
+        ))}
+      </select>
+    );
+  }
+
+  const topicsEmptyState = topicsError ? (
+    <span role="alert">Couldn&apos;t load topics for this course. Try again later.</span>
+  ) : (
+    <span>
+      No syllabus uploaded yet for {effectiveCourse}.{' '}
+      <Link href={`/faculty/course/${encodeURIComponent(effectiveCourse)}`} className={styles.inlineLink}>
+        Upload one on the course page
+      </Link>{' '}
+      (Curriculum tab) to pick topics. You can still generate a paper from all course materials.
+    </span>
+  );
+
   return (
     <AppShell
       navRole="faculty"
-      activeNavKey="courses"
+      activeNavKey="generate"
       topBarVariant="breadcrumbBack"
       breadcrumbs={breadcrumbs}
-      onBack={() => router.back()}
+      onBack={goBack}
     >
       <div className={styles.container}>
         <header className={styles.header}>
@@ -161,6 +340,11 @@ export default function QuestionPaperGenerator() {
             <h1 className={styles.pageTitle}>Question Paper Generator</h1>
             <p className={styles.pageSubtitle}>Configure the blueprint and let AI generate a paper from your course materials.</p>
           </div>
+          {paper && (
+            <button type="button" className={styles.linkBtn} onClick={() => setStep('preview')}>
+              View last generated paper
+            </button>
+          )}
         </header>
 
         <div className={styles.formLayout}>
@@ -170,21 +354,106 @@ export default function QuestionPaperGenerator() {
                 <Settings size={18} />
                 Paper Configuration
               </h2>
-              <div className={styles.fieldGrid}>
-                <FormField label="Course" value={courseName} onChange={(e) => setCourseName(e.target.value)} />
-                <FormField label="Duration (mins)" type="number" value={duration} onChange={(e) => setDuration(e.target.value)} min="30" max="360" />
-                <FormField label="Topics (comma separated)" value={topicsInput} onChange={(e) => setTopicsInput(e.target.value)} placeholder="Counters, Flip-flops" />
+              <div className={styles.fieldGridTwo}>
+                <div className={styles.field}>
+                  <label htmlFor={courseSelectId} className={styles.fieldLabel}>Course</label>
+                  {courseField}
+                </div>
+                <div className={styles.field}>
+                  <FormField
+                    label="Duration (mins)"
+                    type="number"
+                    value={duration}
+                    onChange={(e) => setDuration(e.target.value)}
+                    min={LIMITS.durationMin}
+                    max={LIMITS.durationMax}
+                  />
+                  {!durationValid && (
+                    <p className={styles.fieldError}>Enter {LIMITS.durationMin}–{LIMITS.durationMax} minutes.</p>
+                  )}
+                </div>
               </div>
-              <FormField label="Topic marks distribution (Topic: marks, ...)" value={topicWeightsInput} onChange={(e) => setTopicWeightsInput(e.target.value)} placeholder="Counters: 40, Flip-flops: 60" />
+
+              {effectiveCourse && (
+                <div className={styles.topicBlock}>
+                  <MultiSelect
+                    label="Topics (optional)"
+                    options={topicOptions}
+                    value={activeTopics}
+                    onChange={setSelectedTopics}
+                    placeholder="All topics in the course"
+                    searchPlaceholder="Search topics…"
+                    noResultsText="No topics match your search"
+                    itemNoun="topics"
+                    loading={topicsLoading}
+                    emptyState={topicsEmptyState}
+                    hint="Leave empty to cover the whole course."
+                  />
+
+                  {activeTopics.length > 0 && (
+                    <div className={styles.topicMarks}>
+                      <div className={styles.topicMarksHeader}>
+                        <span className={styles.fieldLabel}>Marks per topic (optional)</span>
+                        <span
+                          className={`${styles.allocation} ${allocated > totalMarks ? styles.allocationOver : allocated === totalMarks ? styles.allocationDone : ''}`}
+                          aria-live="polite"
+                        >
+                          Allocated {allocated} / {totalMarks} marks
+                        </span>
+                      </div>
+                      <ul className={styles.topicMarksList}>
+                        {activeTopics.map(topic => (
+                          <li key={topic} className={styles.topicMarksRow}>
+                            <span className={styles.topicName} title={topic}>{topic}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={LIMITS.totalMarksMax}
+                              inputMode="numeric"
+                              placeholder="Auto"
+                              className={styles.sectionInput}
+                              aria-label={`Marks for ${topic}`}
+                              value={topicMarks[topic] ?? ''}
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                setTopicMarks(prev => ({ ...prev, [topic]: v === '' ? '' : String(clampInt(v, 0, LIMITS.totalMarksMax)) }));
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className={styles.iconBtn}
+                              onClick={() => removeTopic(topic)}
+                              aria-label={`Remove ${topic}`}
+                            >
+                              <X size={16} />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                      {allocated > totalMarks && (
+                        <p className={styles.fieldError}>Topic marks exceed the paper total by {allocated - totalMarks}.</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
 
             <section className={styles.formSection}>
-              <h2 className={styles.sectionTitle}>Difficulty Distribution</h2>
+              <div className={styles.sectionHeader}>
+                <h2 className={styles.sectionTitle}>Difficulty Distribution</h2>
+                <span className={`${styles.allocation} ${difficultySum === 100 ? styles.allocationDone : styles.allocationOver}`} aria-live="polite">
+                  Total {difficultySum}%
+                </span>
+              </div>
               <div className={styles.fieldGrid}>
                 <FormField label="Easy %" type="number" value={difficultyDist.easy} onChange={(e) => setDifficulty('easy', e.target.value)} min="0" max="100" />
                 <FormField label="Medium %" type="number" value={difficultyDist.medium} onChange={(e) => setDifficulty('medium', e.target.value)} min="0" max="100" />
                 <FormField label="Hard %" type="number" value={difficultyDist.hard} onChange={(e) => setDifficulty('hard', e.target.value)} min="0" max="100" />
               </div>
+              {difficultySum !== 100 && (
+                <p className={styles.fieldError}>Easy, medium and hard must add up to 100%.</p>
+              )}
             </section>
 
             <section className={styles.formSection}>
@@ -201,60 +470,103 @@ export default function QuestionPaperGenerator() {
                   />
                 ))}
               </div>
+              {selectedBloom.length === 0 && (
+                <p className={styles.fieldError}>Select at least one level.</p>
+              )}
             </section>
 
             <section className={styles.formSection}>
               <div className={styles.sectionHeader}>
                 <h2 className={styles.sectionTitle}><FileText size={18} /> Mark Allocation</h2>
+                <button
+                  type="button"
+                  className={styles.addSectionBtn}
+                  onClick={addSection}
+                  disabled={sections.length >= LIMITS.sectionsMax}
+                >
+                  <Plus size={16} /> Add section
+                </button>
               </div>
               <div className={styles.sectionsList}>
-                {sections.map(section => (
-                  <RemovableSection key={section.id} title={section.title} onRemove={() => removeSection(section.id)}>
-                    <div className={styles.sectionConfig}>
-                      <select
-                        aria-label={`${section.title} question type`}
-                        className={styles.sectionSelect}
-                        value={section.type}
-                        onChange={(e) => updateSection(section.id, { type: e.target.value as typeof section.type })}
-                      >
-                        <option value="mcq">MCQ</option>
-                        <option value="short_answer">Short answer</option>
-                        <option value="long_answer">Long answer</option>
-                      </select>
-                      <label className={styles.sectionControl}>
-                        Questions
-                        <input
-                          type="number"
-                          min="1"
-                          max="50"
-                          className={styles.sectionInput}
-                          value={section.questions}
-                          onChange={(e) => updateSection(section.id, { questions: Math.max(1, parseInt(e.target.value) || 1) })}
-                        />
-                      </label>
-                      <label className={styles.sectionControl}>
-                        Marks each
-                        <input
-                          type="number"
-                          min="1"
-                          max="50"
-                          className={styles.sectionInput}
-                          value={section.marksPerQ}
-                          onChange={(e) => updateSection(section.id, { marksPerQ: Math.max(1, parseInt(e.target.value) || 1) })}
-                        />
-                      </label>
-                      <span className={styles.sectionMeta}>{section.questions * section.marksPerQ} marks</span>
-                    </div>
-                  </RemovableSection>
-                ))}
+                {sections.length === 0 && (
+                  <p className={styles.fieldHint}>No sections. Use &ldquo;Add section&rdquo; to build the paper.</p>
+                )}
+                {sections.map((section, index) => {
+                  const title = sectionTitle(index);
+                  return (
+                    <RemovableSection key={section.id} title={title} onRemove={() => removeSection(section.id)}>
+                      <div className={styles.sectionConfig}>
+                        <label className={styles.sectionControl}>
+                          Type
+                          <select
+                            className={styles.sectionSelect}
+                            value={section.type}
+                            onChange={(e) => updateSection(section.id, { type: e.target.value as QuestionType })}
+                          >
+                            <option value="mcq">MCQ</option>
+                            <option value="short_answer">Short answer</option>
+                            <option value="long_answer">Long answer</option>
+                          </select>
+                        </label>
+                        <label className={styles.sectionControl}>
+                          Questions
+                          <input
+                            type="number"
+                            min="1"
+                            max={LIMITS.perSectionMax}
+                            className={styles.sectionInput}
+                            value={section.questions}
+                            onChange={(e) => updateSection(section.id, { questions: clampInt(e.target.value, 1, LIMITS.perSectionMax) })}
+                          />
+                        </label>
+                        <label className={styles.sectionControl}>
+                          Marks each
+                          <input
+                            type="number"
+                            min="1"
+                            max={LIMITS.marksPerQMax}
+                            className={styles.sectionInput}
+                            value={section.marksPerQ}
+                            onChange={(e) => updateSection(section.id, { marksPerQ: clampInt(e.target.value, 1, LIMITS.marksPerQMax) })}
+                          />
+                        </label>
+                        <span className={styles.sectionMeta}>{section.questions * section.marksPerQ} marks</span>
+                      </div>
+                    </RemovableSection>
+                  );
+                })}
               </div>
+              {totalMarks > LIMITS.totalMarksMax && (
+                <p className={styles.fieldError}>Total marks ({totalMarks}) exceed the {LIMITS.totalMarksMax}-mark limit.</p>
+              )}
             </section>
 
-            <button className={styles.generateBtn} onClick={handleGenerate} disabled={generating || sections.length === 0}>
+            {showErrors && !canGenerate && (
+              <ul className={styles.errorList} role="alert">
+                {errors.map(msg => <li key={msg}>{msg}</li>)}
+              </ul>
+            )}
+
+            <button
+              type="button"
+              className={styles.generateBtn}
+              onClick={handleGenerate}
+              disabled={generating || coursesLoading || courses.length === 0}
+              aria-busy={generating}
+            >
               {generating ? <Loader size={18} className={styles.spin} /> : <Wand2 size={18} />}
               {generating ? 'Generating...' : 'Generate Question Paper'}
             </button>
-            {error && <p className={styles.error}>{error}</p>}
+            {generating && (
+              <div className={styles.progress} role="status" aria-live="polite">
+                <span>
+                  Writing {sections.length} section{sections.length === 1 ? '' : 's'}… {elapsed}s elapsed.
+                  {elapsed >= 20 && ' Long papers can take a few minutes.'}
+                </span>
+                <button type="button" className={styles.linkBtn} onClick={cancelGenerate}>Cancel</button>
+              </div>
+            )}
+            {error && <p className={styles.error} role="alert">{error}</p>}
           </div>
 
           <div className={styles.previewPanel}>
@@ -262,11 +574,11 @@ export default function QuestionPaperGenerator() {
               <h3 className={styles.summaryTitle}>Paper Summary</h3>
               <div className={styles.summaryRow}>
                 <span className={styles.summaryLabel}>Course</span>
-                <span className={styles.summaryValue}>{courseName}</span>
+                <span className={styles.summaryValue}>{courseLabel || '—'}</span>
               </div>
               <div className={styles.summaryRow}>
                 <span className={styles.summaryLabel}>Duration</span>
-                <span className={styles.summaryValue}>{duration} mins</span>
+                <span className={styles.summaryValue}>{durationValid ? `${durationNum} mins` : '—'}</span>
               </div>
               <div className={styles.summaryRow}>
                 <span className={styles.summaryLabel}>Total Marks</span>
@@ -275,6 +587,10 @@ export default function QuestionPaperGenerator() {
               <div className={styles.summaryRow}>
                 <span className={styles.summaryLabel}>Sections</span>
                 <span className={styles.summaryValue}>{sections.length}</span>
+              </div>
+              <div className={styles.summaryRow}>
+                <span className={styles.summaryLabel}>Topics</span>
+                <span className={styles.summaryValue}>{activeTopics.length ? activeTopics.length : 'All'}</span>
               </div>
               <div className={styles.summaryRow}>
                 <span className={styles.summaryLabel}>Difficulty</span>
@@ -286,9 +602,9 @@ export default function QuestionPaperGenerator() {
               <div className={styles.summaryRow}>
                 <span className={styles.summaryLabel}>Bloom Levels</span>
                 <div className={styles.bloomPills}>
-                  {Object.entries(bloomLevels).filter(([, v]) => v).map(([level]) => (
-                    <BloomPill key={level} tier={level} />
-                  ))}
+                  {selectedBloom.length === 0
+                    ? <span className={styles.summaryValue}>None</span>
+                    : selectedBloom.map(level => <BloomPill key={level} tier={level} />)}
                 </div>
               </div>
             </div>

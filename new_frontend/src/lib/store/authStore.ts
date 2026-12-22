@@ -12,8 +12,12 @@ interface AuthState {
   token: string | null;
   user: User | null;
   isAuthenticated: boolean;
+  /** True once the persisted session has been read from localStorage. */
+  hasHydrated: boolean;
+  setHasHydrated: (v: boolean) => void;
   login: (email: string, password: string) => Promise<void>;
-  logout: () => void;
+  /** `reason: 'expired'` sends the user back to login with a notice and a return path. */
+  logout: (reason?: 'expired') => void;
 }
 
 export const useAuthStore = create<AuthState>()(
@@ -22,6 +26,8 @@ export const useAuthStore = create<AuthState>()(
       token: null,
       user: null,
       isAuthenticated: false,
+      hasHydrated: false,
+      setHasHydrated: (v: boolean) => set({ hasHydrated: v }),
 
       login: async (email: string, password: string) => {
         const res = await authApi.login(email, password);
@@ -34,8 +40,17 @@ export const useAuthStore = create<AuthState>()(
         });
       },
 
-      logout: () => {
+      logout: (reason?: 'expired') => {
         set({ token: null, user: null, isAuthenticated: false });
+        if (reason === 'expired') {
+          const here = window.location.pathname + window.location.search;
+          if (window.location.pathname === '/') return;
+          // Full reload on purpose: drops every cached query from the old session.
+          // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+          window.location.href = `/?expired=1&redirect=${encodeURIComponent(here)}`;
+          return;
+        }
+        // eslint-disable-next-line @next/next/no-location-assign-relative-destination
         window.location.href = '/';
       },
 
@@ -48,6 +63,9 @@ export const useAuthStore = create<AuthState>()(
         ...(persisted as object),
         isAuthenticated: !!((persisted as Record<string, unknown>)?.token),
       }),
+      onRehydrateStorage: () => (state) => {
+        state?.setHasHydrated(true);
+      },
     }
   )
 );

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from 'react';
-import Sidebar from './Sidebar';
+import Sidebar, { SIDEBAR_ID } from './Sidebar';
 import TopBar from './TopBar';
 import styles from './AppShell.module.css';
 import { useAuthStore } from '@/lib/store/authStore';
@@ -56,6 +56,8 @@ export default function AppShell({
         <TopBar 
           variant={topBarVariant}
           onMenuClick={() => setIsMobileMenuOpen(true)}
+          menuOpen={isMobileMenuOpen}
+          menuControlsId={SIDEBAR_ID}
           user={activeUser}
           tabs={tabs}
           activeTab={activeTab}

@@ -41,3 +41,32 @@ export function announceBadges(showToast: Toast, badges: NewBadge[] | undefined)
   const text = badgeText(badges);
   if (text) showToast(text, 'success');
 }
+
+type Invalidator = { invalidateQueries: (filters: { queryKey: readonly unknown[] }) => Promise<unknown> };
+
+/**
+ * Refetch everything that shows XP, streaks or progress after the student earns
+ * rewards (quiz answer, flashcard review, tutor question). Pass the client from
+ * `useQueryClient()`. Fire-and-forget: callers don't need to await it.
+ */
+export function refreshRewards(queryClient: Invalidator) {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['rewards'] }),
+    queryClient.invalidateQueries({ queryKey: ['my-stats'] }),
+    queryClient.invalidateQueries({ queryKey: ['analytics'] }),
+  ]);
+}
+
+/** The label every course picker on the rewards screens uses: "CS101 · Data Structures". */
+export function courseOptionLabel(course: { course_code: string; course_name?: string | null }) {
+  return course.course_name ? `${course.course_code} · ${course.course_name}` : course.course_code;
+}
+
+/**
+ * Keep a remembered course choice only if the student is still enrolled in it;
+ * otherwise fall back to the first course.
+ */
+export function resolveCourse(picked: string, courses: { course_code: string }[]) {
+  if (picked && courses.some(c => c.course_code === picked)) return picked;
+  return courses[0]?.course_code ?? '';
+}

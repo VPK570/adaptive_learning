@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -126,6 +127,67 @@ async def clear_history(
     user_email = user.get("email", "")
     await ensure_course_access(user, course_code)
     await clear_course_history(course_code, session_id, user_id=user_email or None)
+    return {"status": "success"}
+
+
+_RECORD_ID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
+
+
+async def delete_exchange(message_id: str, user_email: str) -> bool:
+    """Delete an assistant message and the user question that produced it.
+
+    Used by "Regenerate": the client removes the old answer before re-asking, so
+    the history (and the LLM context built from it) doesn't hold duplicate Q&A.
+    """
+    raw_id = message_id.split(":", 1)[1] if ":" in message_id else message_id
+    # Record ids are generated alphanumerics; anything else can't exist and would only
+    # make type::record() raise (a 500) instead of a clean 404.
+    if not _RECORD_ID_RE.fullmatch(raw_id):
+        return False
+    db = await get_db()
+    rows = await db.query(
+        "SELECT course_code, session_id, timestamp FROM type::record('chat_message', $id) "
+        "WHERE user_id = $uid AND message_role = 'assistant'",
+        {"id": raw_id, "uid": user_email},
+    ) or []
+    if not rows:
+        return False
+    msg = rows[0]
+    scope = {"code": msg.get("course_code"), "sid": msg.get("session_id"), "uid": user_email,
+             "ts": msg.get("timestamp")}
+    # The question belongs to this answer only if it comes after the previous answer in the
+    # session; otherwise (a missing row) we'd delete an older, unrelated question.
+    before = await db.query(
+        "SELECT timestamp FROM chat_message WHERE course_code = $code AND session_id = $sid "
+        "AND user_id = $uid AND message_role = 'assistant' AND timestamp < $ts "
+        "ORDER BY timestamp DESC LIMIT 1",
+        scope,
+    ) or []
+    floor = " AND timestamp > $floor" if before else ""
+    prev = await db.query(
+        "SELECT id, timestamp FROM chat_message WHERE course_code = $code AND session_id = $sid "
+        f"AND user_id = $uid AND message_role = 'user' AND timestamp <= $ts{floor} "
+        "ORDER BY timestamp DESC LIMIT 1",
+        {**scope, "floor": before[0]["timestamp"]} if before else scope,
+    ) or []
+    await db.query("DELETE type::record('chat_message', $id)", {"id": raw_id})
+    if prev:
+        prev_id = str(prev[0]["id"])
+        prev_raw = prev_id.split(":", 1)[1] if ":" in prev_id else prev_id
+        await db.query("DELETE type::record('chat_message', $id)", {"id": prev_raw})
+    return True
+
+
+@router.delete("/chat/message/{message_id}")
+async def delete_message(
+    message_id: str,
+    user: dict = Depends(get_current_user_from_request),
+):
+    user_email = user.get("email", "")
+    if not user_email:
+        raise HTTPException(401, "Not authenticated")
+    if not await delete_exchange(message_id, user_email):
+        raise HTTPException(404, "Message not found")
     return {"status": "success"}
 
 

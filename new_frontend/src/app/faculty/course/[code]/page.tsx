@@ -1,44 +1,75 @@
 "use client";
 
-import React, { useState, useCallback, use } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRouter } from 'next/navigation';
+import React, { useState, useCallback, useEffect, useRef, use } from 'react';
 import Link from 'next/link';
-import { FileText, Trash2, ShieldAlert } from 'lucide-react';
+import axios from 'axios';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { FileText, Trash2, RotateCcw, X, BookOpen, ClipboardCheck, ShieldAlert } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import Dropzone from '@/app/components/Dropzone';
 import Badge from '@/app/components/Badge';
 import Modal from '@/app/components/Modal';
 import CurriculumView from '@/app/components/CurriculumView';
 import { useToast } from '@/app/components/ToastContext';
-import { ingestionApi } from '@/lib/api/ingestion';
+import { ingestionApi, MAX_UPLOAD_BYTES, type IngestTaskProgress } from '@/lib/api/ingestion';
 import { coursesApi } from '@/lib/api/courses';
-import { BookOpen, ClipboardCheck } from 'lucide-react';
+import type { DocumentFlagReason } from '@/lib/api/types';
+import { getErrorMessage } from '@/lib/errors';
 import GuardrailLogPanel from './GuardrailLogPanel';
 import styles from './UploadMaterials.module.css';
 
+type UploadKind = 'material' | 'curriculum';
+type UploadStatus = 'uploading' | 'processing' | 'done' | 'error';
+type Tab = 'materials' | 'curriculum' | 'guardrails';
+
 interface UploadFile {
-  id: number;
+  id: string;
   name: string;
-  status: 'uploading' | 'processing' | 'error';
   size: string;
+  kind: UploadKind;
+  /** Topic tag sent with the upload ('' = auto-detect). Snapshot taken at drop time. */
+  topic: string;
+  file: File;
+  batch: number;
+  status: UploadStatus;
   progress: number;
   taskId?: string;
   stage?: string;
   error?: string;
+  /** True when the server may still be processing and only status checks failed; retry resumes checking. */
+  pollLost?: boolean;
+  duplicate?: boolean;
+  /** Curriculum only: send as PUT (replace the course's existing curriculum). */
+  replace?: boolean;
+  /** Curriculum only: POST answered 409 because the course already has one. */
+  conflict?: boolean;
 }
 
-interface TaskProgress {
-  stage?: string;
-  percent?: number;
-  message?: string;
-  images_done?: number;
-  images_total?: number;
+interface TopicAnalysis {
+  topics: { topic_name: string; chunk_count: number; coverage_pct: number; page_min: number; page_max: number; depth: string }[];
+  module_coverage: { module: string; topics_total: number; topics_covered: number; coverage_pct: number }[];
+  extra_topics: { name: string; page_range: number[]; description: string }[];
+  total_chunks: number;
+  uncategorized_chunks: number;
 }
+
+interface FileAnalysis {
+  key: string;
+  fileName: string;
+  analysis: TopicAnalysis;
+}
+
+const POLL_INTERVAL_MS = 2_000;
+const MAX_POLL_BACKOFF_MS = 30_000;
+/** Consecutive failed status checks before we stop and offer a retry. */
+const MAX_POLL_ERRORS = 6;
+const PROCESSING_TIMEOUT_MS = 15 * 60_000;
+const SLOW_QUEUE_MS = 2 * 60_000;
+const MAX_UPLOAD_MB = Math.round(MAX_UPLOAD_BYTES / (1024 * 1024));
 
 // The backend sends a human-readable `message` with each stage; the switch is
 // only a fallback for workers that predate it.
-function progressLabel(p: TaskProgress): string {
+function progressLabel(p: IngestTaskProgress): string {
   if (p.message) return p.message;
   switch (p.stage) {
     case 'extracting': return 'Extracting…';
@@ -50,40 +81,87 @@ function progressLabel(p: TaskProgress): string {
   }
 }
 
-const POLL_INTERVAL_MS = 2000;
-// Transient network errors are tolerated; this many in a row ends tracking.
-const MAX_POLL_ERRORS = 3;
-
-interface TopicAnalysis {
-  topics: { topic_name: string; chunk_count: number; coverage_pct: number; page_min: number; page_max: number; depth: string }[];
-  module_coverage: { module: string; topics_total: number; topics_covered: number; coverage_pct: number }[];
-  extra_topics: { name: string; page_range: number[]; description: string }[];
-  total_chunks: number;
-  uncategorized_chunks: number;
+function formatMb(bytes: number) {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function rejectReason(file: File): string | null {
+  const isPdfName = file.name.toLowerCase().endsWith('.pdf');
+  const isPdfType = !file.type || file.type === 'application/pdf' || file.type === 'application/x-pdf';
+  if (!isPdfName || !isPdfType) return 'not a PDF';
+  if (file.size === 0) return 'file is empty';
+  if (file.size > MAX_UPLOAD_BYTES) return `${formatMb(file.size)}, limit is ${MAX_UPLOAD_MB} MB`;
+  return null;
+}
+
+function newId() {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function analysisStorageKey(courseCode: string) {
+  return `topic-analysis:${courseCode}`;
+}
+
+function loadAnalyses(courseCode: string): FileAnalysis[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.sessionStorage.getItem(analysisStorageKey(courseCode));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Wall-clock time; only called from event handlers and timers. */
+const now = () => Date.now();
+
+const isActive = (f: UploadFile) => f.status === 'uploading' || f.status === 'processing';
+
 export default function UploadMaterials({ params }: { params: Promise<{ code: string }> }) {
-  const router = useRouter();
   const { code: courseCode } = use(params);
-  const [uploadingFiles, setUploadingFiles] = useState<UploadFile[]>([]);
-  const [batchTotal, setBatchTotal] = useState(0);
-  const [batchDone, setBatchDone] = useState(0);
+  const [items, setItems] = useState<UploadFile[]>([]);
   const [deletingFilename, setDeletingFilename] = useState<string | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'materials' | 'curriculum' | 'guardrails'>('materials');
+  const [pendingDelete, setPendingDelete] = useState<{ name: string; kind: UploadKind } | null>(null);
+  const [activeTab, setActiveTab] = useState<Tab>('materials');
   const [selectedTopic, setSelectedTopic] = useState('');
-  const [topicAnalysis, setTopicAnalysis] = useState<TopicAnalysis | null>(null);
-  const [analysisDocId, setAnalysisDocId] = useState<number | null>(null);
+  // RoleGate renders this page only after client hydration, so reading sessionStorage here is safe.
+  const [analyses, setAnalyses] = useState<FileAnalysis[]>(() => loadAnalyses(courseCode));
+  const [shownAnalysisKey, setShownAnalysisKey] = useState<string | null>(null);
   // A course holds one curriculum; a second upload asks before replacing it.
-  const [pendingReplace, setPendingReplace] = useState<File | null>(null);
+  const [pendingReplace, setPendingReplace] = useState<UploadFile | null>(null);
+
+  // Authoritative, synchronously readable copy of `items` (handlers and timers read it).
+  const itemsRef = useRef<UploadFile[]>([]);
+  const batchRef = useRef(0);
+  const [currentBatch, setCurrentBatch] = useState(0);
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const pollMeta = useRef(new Map<string, { errors: number; startedAt: number }>());
+  const mounted = useRef(true);
 
   const queryClient = useQueryClient();
   const { showToast } = useToast();
 
-  const { data: course, isLoading, isError: courseError, refetch: refetchCourse } = useQuery({
+  useEffect(() => {
+    mounted.current = true;
+    const pending = timers.current;
+    return () => {
+      mounted.current = false;
+      pending.forEach(clearTimeout);
+      pending.clear();
+    };
+  }, []);
+
+  const { data: course, isError: courseError, error: courseErr, refetch: refetchCourse } = useQuery({
     queryKey: ['course', courseCode],
     queryFn: () => coursesApi.get(courseCode),
     staleTime: 30_000,
+    retry: (count, err) => {
+      const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+      return status !== 404 && status !== 403 && count < 2;
+    },
   });
 
   const { data: topics = [], isError: topicsError, refetch: refetchTopics } = useQuery({
@@ -100,26 +178,282 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
 
   const { data: draft } = useQuery({
     queryKey: ['curriculumDraft', courseCode],
-    queryFn: () => ingestionApi.getCurriculumDraft(courseCode).catch((err: any) => {
-      if (err?.response?.status === 404) return null;
+    queryFn: () => ingestionApi.getCurriculumDraft(courseCode).catch((err: unknown) => {
+      if (axios.isAxiosError(err) && err.response?.status === 404) return null;
       throw err;
     }),
     staleTime: 10_000,
   });
 
-  const { data: stats, isError: statsError, refetch: refetchStats } = useQuery({
+  const { data: stats, isLoading: statsLoading, isError: statsError, refetch: refetchStats } = useQuery({
     queryKey: ['stats', courseCode],
     queryFn: () => coursesApi.getStats(courseCode),
     staleTime: 30_000,
   });
 
+  // Topic names are what the backend stores on chunks, so they double as option values; drop duplicates.
+  const topicOptions: string[] = Array.from(
+    new Set<string>(topics.map((t: { topic_name?: string }) => t.topic_name).filter(Boolean)),
+  );
+  const topicValue = topicOptions.includes(selectedTopic) ? selectedTopic : '';
+
+  const commit = (fn: (prev: UploadFile[]) => UploadFile[]) => {
+    itemsRef.current = fn(itemsRef.current);
+    setItems(itemsRef.current);
+  };
+  const patch = (id: string, p: Partial<UploadFile>) =>
+    commit(prev => prev.map(f => (f.id === id ? { ...f, ...p } : f)));
+
+  const announceBatch = () => {
+    const batchItems = itemsRef.current.filter(f => f.batch === batchRef.current);
+    if (batchItems.length === 0 || batchItems.some(isActive)) return;
+    const done = batchItems.filter(f => f.status === 'done');
+    // A 409 conflict opens the replace dialog; no failure toast on top of it.
+    const failed = batchItems.filter(f => f.status === 'error' && !f.conflict);
+    const duplicates = done.filter(f => f.duplicate);
+    const processed = done.length - duplicates.length;
+
+    if (failed.length === 0) {
+      if (processed > 0 && done.some(f => f.kind === 'curriculum' && !f.duplicate)) {
+        showToast('Curriculum extracted: review the draft before it goes live', 'success');
+      } else if (processed > 0) {
+        showToast(
+          processed === 1 && done.length === 1
+            ? `"${done[0].name}" uploaded and processed`
+            : `${processed} file${processed === 1 ? '' : 's'} uploaded and processed`,
+          'success',
+        );
+      }
+    } else if (failed.length === 1 && batchItems.length === 1) {
+      showToast(`"${failed[0].name}" failed: ${failed[0].error}`, 'error');
+    } else {
+      showToast(`${failed.length} of ${batchItems.length} files failed. See the upload list for details.`, 'error');
+    }
+    if (duplicates.length > 0) {
+      showToast(
+        duplicates.length === 1
+          ? `"${duplicates[0].name}" was already uploaded, so it was skipped`
+          : `${duplicates.length} files were already uploaded, so they were skipped`,
+        'info',
+      );
+    }
+    // Finished files now show in the document list; keep only failures (for retry/dismiss).
+    commit(prev => prev.filter(f => f.status !== 'done'));
+  };
+
+  const settle = (id: string, p: Partial<UploadFile>) => {
+    timers.current.delete(id);
+    pollMeta.current.delete(id);
+    patch(id, p);
+    announceBatch();
+  };
+
+  const recordAnalysis = (fileName: string, analysis: TopicAnalysis) => {
+    const key = newId();
+    setAnalyses(prev => {
+      const next = [...prev.filter(a => a.fileName !== fileName), { key, fileName, analysis }];
+      try {
+        window.sessionStorage.setItem(analysisStorageKey(courseCode), JSON.stringify(next));
+      } catch {
+        // Storage full or disabled: results still show for this page view.
+      }
+      return next;
+    });
+    setShownAnalysisKey(key);
+  };
+
+  const schedulePoll = (id: string, taskId: string, delay: number) => {
+    if (!mounted.current) return;
+    const t = setTimeout(() => {
+      timers.current.delete(id);
+      void pollOnce(id, taskId);
+    }, delay);
+    timers.current.set(id, t);
+  };
+
+  async function pollOnce(id: string, taskId: string) {
+    if (!mounted.current) return;
+    const meta = pollMeta.current.get(id) ?? { errors: 0, startedAt: now() };
+    pollMeta.current.set(id, meta);
+
+    let result;
+    try {
+      result = await ingestionApi.pollTask(taskId);
+    } catch (err) {
+      if (!mounted.current) return;
+      if (axios.isAxiosError(err) && err.response?.status === 404) {
+        settle(id, { status: 'error', pollLost: false, error: 'Processing task not found. Retry to upload the file again.' });
+        return;
+      }
+      meta.errors += 1;
+      if (meta.errors >= MAX_POLL_ERRORS) {
+        settle(id, {
+          status: 'error',
+          pollLost: true,
+          error: `Couldn't check processing status (${getErrorMessage(err)}). The file may still be processing; retry to check again.`,
+        });
+        return;
+      }
+      patch(id, { stage: 'Connection problem, retrying…' });
+      schedulePoll(id, taskId, Math.min(POLL_INTERVAL_MS * 2 ** meta.errors, MAX_POLL_BACKOFF_MS));
+      return;
+    }
+    if (!mounted.current) return;
+    meta.errors = 0;
+
+    if (result.status === 'SUCCESS') {
+      const item = itemsRef.current.find(f => f.id === id);
+      const res = result.result ?? {};
+      if (item && res.topic_analysis) recordAnalysis(item.name, res.topic_analysis as TopicAnalysis);
+      queryClient.invalidateQueries({ queryKey: ['stats', courseCode] });
+      queryClient.invalidateQueries({ queryKey: ['topics', courseCode] });
+      queryClient.invalidateQueries({ queryKey: ['course', courseCode] });
+      if (item?.kind === 'curriculum') {
+        queryClient.invalidateQueries({ queryKey: ['curriculum', courseCode] });
+        queryClient.invalidateQueries({ queryKey: ['curriculumDraft', courseCode] });
+      }
+      settle(id, { status: 'done', progress: 100, stage: 'Done', duplicate: res.status === 'already_ingested' });
+      return;
+    }
+    if (result.status === 'FAILURE' || result.status === 'REVOKED' || result.status === 'EXPIRED') {
+      settle(id, {
+        status: 'error',
+        pollLost: false,
+        error: result.error || (result.status === 'REVOKED' ? 'Processing was cancelled.' : 'Processing failed on the server.'),
+      });
+      return;
+    }
+
+    const elapsed = now() - meta.startedAt;
+    if (elapsed > PROCESSING_TIMEOUT_MS) {
+      settle(id, {
+        status: 'error',
+        pollLost: true,
+        error: 'Still not finished after 15 minutes. The background worker may be offline; check back later or retry.',
+      });
+      return;
+    }
+    if (result.progress) {
+      patch(id, { progress: result.progress.percent ?? 0, stage: progressLabel(result.progress) });
+    } else if (result.status === 'PENDING' && elapsed > SLOW_QUEUE_MS) {
+      patch(id, { stage: 'Still queued. The background worker may be busy or offline.' });
+    }
+    schedulePoll(id, taskId, POLL_INTERVAL_MS);
+  }
+
+  const nextBatch = () => {
+    if (!itemsRef.current.some(isActive)) {
+      batchRef.current += 1;
+      setCurrentBatch(batchRef.current);
+    }
+    return batchRef.current;
+  };
+
+  const startUpload = (item: UploadFile) => {
+    const { id, file, kind, topic } = item;
+    const call = kind === 'material'
+      ? ingestionApi.ingestPdf
+      : item.replace ? ingestionApi.replaceCurriculum : ingestionApi.uploadCurriculum;
+    call(file, courseCode, topic, pct => {
+      if (mounted.current) patch(id, { progress: pct });
+    })
+      .then(data => {
+        if (!mounted.current) return;
+        patch(id, { status: 'processing', progress: 0, stage: 'Queued…', taskId: data.task_id });
+        pollMeta.current.set(id, { errors: 0, startedAt: now() });
+        schedulePoll(id, data.task_id, POLL_INTERVAL_MS);
+      })
+      .catch(err => {
+        if (!mounted.current) return;
+        if (kind === 'curriculum' && !item.replace && axios.isAxiosError(err) && err.response?.status === 409) {
+          // POST answers 409 when the course already has a curriculum: ask before replacing.
+          const conflicted: UploadFile = { ...item, status: 'error', conflict: true, error: 'This course already has a curriculum.' };
+          setPendingReplace(conflicted);
+          settle(id, conflicted);
+          return;
+        }
+        settle(id, { status: 'error', pollLost: false, error: getErrorMessage(err, 'Upload failed.') });
+      });
+  };
+
+  const handleFiles = (files: File[], kind: UploadKind) => {
+    const accepted: File[] = [];
+    const rejected: string[] = [];
+    for (const f of files) {
+      const reason = rejectReason(f);
+      if (reason) rejected.push(`${f.name} (${reason})`);
+      else accepted.push(f);
+    }
+    if (rejected.length > 0) {
+      showToast(
+        `Skipped ${rejected.length === 1 ? rejected[0] : `${rejected.length} files: ${rejected.join(', ')}`}. Only PDF files up to ${MAX_UPLOAD_MB} MB can be uploaded.`,
+        'error',
+      );
+    }
+    if (accepted.length === 0) return;
+    // One curriculum per course: only the first file is used.
+    if (kind === 'curriculum' && accepted.length > 1) {
+      showToast(`A course has one curriculum, so only "${accepted[0].name}" was uploaded.`, 'info');
+      accepted.splice(1);
+    }
+
+    const batch = nextBatch();
+    const topic = kind === 'material' ? topicValue : '';
+    const entries: UploadFile[] = accepted.map(file => ({
+      id: newId(),
+      name: file.name,
+      size: formatMb(file.size),
+      kind,
+      topic,
+      file,
+      batch,
+      status: 'uploading',
+      progress: 0,
+    }));
+    commit(prev => [...prev, ...entries]);
+    entries.forEach(startUpload);
+  };
+
+  const retryItem = (item: UploadFile) => {
+    if (item.conflict) {
+      setPendingReplace(item);
+      return;
+    }
+    const batch = nextBatch();
+    if (item.pollLost && item.taskId) {
+      patch(item.id, { status: 'processing', error: undefined, pollLost: false, stage: 'Checking status…', batch });
+      pollMeta.current.set(item.id, { errors: 0, startedAt: now() });
+      schedulePoll(item.id, item.taskId, 0);
+    } else {
+      const reset: UploadFile = { ...item, status: 'uploading', progress: 0, error: undefined, stage: undefined, taskId: undefined, batch };
+      patch(item.id, reset);
+      startUpload(reset);
+    }
+  };
+
+  const dismissItem = (id: string) => commit(prev => prev.filter(f => f.id !== id));
+
+  const confirmReplace = () => {
+    if (!pendingReplace) return;
+    const item = pendingReplace;
+    setPendingReplace(null);
+    const batch = nextBatch();
+    const reset: UploadFile = {
+      ...item, status: 'uploading', progress: 0, error: undefined, stage: undefined, taskId: undefined,
+      conflict: false, replace: true, batch,
+    };
+    if (itemsRef.current.some(f => f.id === item.id)) patch(item.id, reset);
+    else commit(prev => [...prev, reset]);
+    startUpload(reset);
+  };
+
   const handleDeleteDoc = useCallback(async () => {
     if (!pendingDelete) return;
-    const name = pendingDelete;
+    const { name, kind } = pendingDelete;
     setPendingDelete(null);
     setDeletingFilename(name);
     try {
-      if (activeTab === 'materials') {
+      if (kind === 'material') {
         await ingestionApi.deleteMaterial(courseCode, name);
       } else {
         await ingestionApi.deleteCurriculum(courseCode, name);
@@ -129,130 +463,25 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       queryClient.invalidateQueries({ queryKey: ['curriculum', courseCode] });
       queryClient.invalidateQueries({ queryKey: ['curriculumDraft', courseCode] });
       showToast('Document deleted', 'success');
-    } catch {
-      showToast('Failed to delete document', 'error');
+    } catch (err) {
+      showToast(getErrorMessage(err, 'Failed to delete document'), 'error');
     } finally {
       setDeletingFilename(null);
     }
-  }, [pendingDelete, courseCode, activeTab, queryClient, showToast]);
+  }, [pendingDelete, courseCode, queryClient, showToast]);
 
-  const updateFile = useCallback((fileId: number, patch: Partial<UploadFile>) => {
-    setUploadingFiles(prev => prev.map(f => (f.id === fileId ? { ...f, ...patch } : f)));
-  }, []);
-
-  const failFile = useCallback((fileId: number, error: string) => {
-    setBatchDone(n => n + 1);
-    updateFile(fileId, { status: 'error', progress: 0, stage: undefined, error });
-  }, [updateFile]);
-
-  // Poll one ingestion task until it reaches a terminal state.
-  const trackTask = useCallback((fileId: number, taskId: string, onSuccess?: (result: Record<string, any>) => void) => {
-    updateFile(fileId, { status: 'processing', progress: 0, stage: 'Queued…', taskId });
-    let settled = false;
-    let errors = 0;
-    const finish = () => { settled = true; clearInterval(poll); };
-    const poll = setInterval(async () => {
-      if (settled) return;
-      let result;
+  const removeAnalysis = (key: string) => {
+    setAnalyses(prev => {
+      const next = prev.filter(a => a.key !== key);
       try {
-        result = await ingestionApi.pollTask(taskId);
-        errors = 0;
-      } catch (err: any) {
-        if (settled) return;
-        errors += 1;
-        if (err?.response?.status === 404 || errors >= MAX_POLL_ERRORS) {
-          finish();
-          failFile(fileId, err?.response?.status === 404 ? 'Task not found' : 'Lost contact with the server');
-        }
-        return;
+        window.sessionStorage.setItem(analysisStorageKey(courseCode), JSON.stringify(next));
+      } catch {
+        // ignore
       }
-      if (settled) return;
-      if (result.progress) {
-        updateFile(fileId, { progress: result.progress.percent ?? 0, stage: progressLabel(result.progress) });
-      }
-      if (result.status === 'SUCCESS') {
-        finish();
-        setBatchDone(n => n + 1);
-        if (result.result?.status === 'already_ingested') {
-          showToast('Already uploaded: no changes', 'info');
-        }
-        onSuccess?.(result.result ?? {});
-        queryClient.invalidateQueries({ queryKey: ['stats', courseCode] });
-        queryClient.invalidateQueries({ queryKey: ['topics', courseCode] });
-        setUploadingFiles(prev => prev.filter(f => f.id !== fileId));
-      } else if (result.status === 'FAILURE' || result.status === 'REVOKED' || result.status === 'EXPIRED') {
-        finish();
-        failFile(fileId, result.error || (result.status === 'REVOKED' ? 'Cancelled' : 'Processing failed'));
-      }
-    }, POLL_INTERVAL_MS);
-  }, [courseCode, queryClient, showToast, updateFile, failFile]);
-
-  const startUploads = useCallback((
-    newFiles: File[],
-    upload: typeof ingestionApi.ingestPdf,
-    onSuccess?: (fileId: number, result: Record<string, any>) => void,
-  ) => {
-    setBatchTotal(prev => prev + newFiles.length);
-    newFiles.forEach(file => {
-      const fileId = Date.now() + Math.random();
-      const entry: UploadFile = {
-        id: fileId,
-        name: file.name,
-        status: 'uploading',
-        size: `${(file.size / (1024 * 1024)).toFixed(1)} MB`,
-        progress: 0,
-      };
-      setUploadingFiles(prev => [...prev, entry]);
-
-      upload(file, courseCode, selectedTopic, pct => updateFile(fileId, { progress: pct }))
-        .then((data: { task_id: string; status: string }) => {
-          trackTask(fileId, data.task_id, onSuccess && (result => onSuccess(fileId, result)));
-        })
-        .catch((err: any) => {
-          failFile(fileId, err?.response?.data?.detail || 'Upload failed');
-        });
+      return next;
     });
-  }, [courseCode, selectedTopic, trackTask, updateFile, failFile]);
-
-  const handleDrop = useCallback((newFiles: File[]) => {
-    startUploads(newFiles, ingestionApi.ingestPdf, (fileId, result) => {
-      if (result.topic_analysis) {
-        setTopicAnalysis(result.topic_analysis);
-        setAnalysisDocId(fileId);
-      }
-    });
-  }, [startUploads]);
-
-  const onCurriculumIngested = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: ['curriculumDraft', courseCode] });
-    showToast('Curriculum extracted: review the draft before it goes live', 'success');
-  }, [courseCode, queryClient, showToast]);
-
-  // POST answers 409 when the course already has a curriculum: ask before replacing.
-  const uploadOrAskReplace = useCallback<typeof ingestionApi.uploadCurriculum>(
-    (file, code, topic, onProgress) =>
-      ingestionApi.uploadCurriculum(file, code, topic, onProgress).catch((err: any) => {
-        if (err?.response?.status === 409) {
-          setPendingReplace(file);
-          err.response.data = { detail: 'This course already has a curriculum' };
-        }
-        throw err;
-      }),
-    [],
-  );
-
-  const handleCurriculumDrop = useCallback((newFiles: File[]) => {
-    // One curriculum per course: only the first file is used.
-    startUploads(newFiles.slice(0, 1), uploadOrAskReplace, onCurriculumIngested);
-  }, [startUploads, uploadOrAskReplace, onCurriculumIngested]);
-
-  const confirmReplace = useCallback(() => {
-    if (!pendingReplace) return;
-    const file = pendingReplace;
-    setPendingReplace(null);
-    setUploadingFiles(prev => prev.filter(f => !(f.status === 'error' && f.name === file.name)));
-    startUploads([file], ingestionApi.replaceCurriculum, onCurriculumIngested);
-  }, [pendingReplace, startUploads, onCurriculumIngested]);
+    setShownAnalysisKey(null);
+  };
 
   const tabs = [
     { key: 'materials', label: 'Materials' },
@@ -260,20 +489,80 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     { key: 'guardrails', label: 'Guardrail log' },
   ];
 
-  const statusVariant: Record<string, 'solid' | 'pulse'> = {
-    uploading: 'pulse', processing: 'pulse', error: 'solid',
-  };
-  const statusColor: Record<string, string> = {
-    uploading: 'primary', processing: 'primary', error: 'error',
-  };
-  const statusLabel: Record<string, string> = {
-    uploading: 'Uploading', processing: 'Processing...', error: 'Failed',
+  const statusColor: Record<UploadStatus, string> = {
+    uploading: 'primary', processing: 'primary', done: 'secondary', error: 'error',
   };
 
-  const batchPercent = batchTotal > 0
-    ? Math.min(100, Math.round((batchDone * 100 + uploadingFiles.reduce((sum, f) => sum + (f.progress || 0), 0)) / batchTotal))
+  const batchItems = items.filter(f => f.batch === currentBatch);
+  const batchActive = batchItems.some(isActive);
+  const batchFinished = batchItems.filter(f => !isActive(f)).length;
+  const batchFailed = batchItems.filter(f => f.status === 'error').length;
+  const batchPercent = batchItems.length > 0
+    ? Math.min(100, Math.round(batchItems.reduce((sum, f) => sum + (isActive(f) ? f.progress || 0 : 100), 0) / batchItems.length))
     : 0;
-  const batchFailed = uploadingFiles.filter(f => f.status === 'error').length;
+
+  const shownAnalysis = analyses.find(a => a.key === shownAnalysisKey) ?? analyses[analyses.length - 1];
+  const topicAnalysis = shownAnalysis?.analysis;
+
+  const courseStatus = axios.isAxiosError(courseErr) ? courseErr.response?.status : undefined;
+  if (courseError && (courseStatus === 404 || courseStatus === 403)) {
+    return (
+      <AppShell navRole="faculty" activeNavKey="courses">
+        <div className={styles.container}>
+          <header className={styles.header}>
+            <h1 className={styles.pageTitle}>Course not found</h1>
+            <p className={styles.pageSubtitle}>
+              {courseStatus === 404
+                ? `There is no course with the code ${courseCode}.`
+                : `You don't have access to ${courseCode}.`}
+            </p>
+          </header>
+          <Link href="/faculty/dashboard" className={styles.linkBtn}>Back to dashboard</Link>
+        </div>
+      </AppShell>
+    );
+  }
+
+  const courseLabel = course?.course_name ? `${courseCode} (${course.course_name})` : courseCode;
+
+  const renderDocRow = (
+    doc: { name: string; flagged?: boolean; flag_reasons?: DocumentFlagReason[] },
+    i: number,
+    kind: UploadKind,
+  ) => (
+    <div key={`${doc.name}-${i}`} className={styles.docItem}>
+      <div className={styles.docIcon}>
+        <FileText size={20} />
+      </div>
+      <div className={styles.docInfo}>
+        <span className={styles.docName} title={doc.name}>{doc.name}</span>
+        {doc.flagged && (
+          <div className={styles.flagWarning}>
+            <ShieldAlert size={16} />
+            {kind === 'material' ? (
+              <span>
+                Contains instruction-like text
+                {doc.flag_reasons?.[0]?.page ? ` (e.g. page ${doc.flag_reasons[0].page})` : ''}.
+                It is still used, but the tutor treats it as data only. Review the file.
+              </span>
+            ) : (
+              <span>Contains instruction-like text. Still used as data only; review the file.</span>
+            )}
+          </div>
+        )}
+      </div>
+      <button
+        type="button"
+        className={styles.deleteBtn}
+        onClick={() => setPendingDelete({ name: doc.name, kind })}
+        disabled={deletingFilename === doc.name}
+        aria-label={`Delete ${doc.name}`}
+        title={`Delete ${doc.name}`}
+      >
+        <Trash2 size={16} />
+      </button>
+    </div>
+  );
 
   return (
     <AppShell
@@ -282,7 +571,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       topBarVariant="tabs"
       tabs={tabs}
       activeTab={activeTab}
-      onTabChange={(tab: string) => setActiveTab(tab as 'materials' | 'curriculum' | 'guardrails')}
+      onTabChange={(tab: string) => setActiveTab(tab as Tab)}
     >
       <div className={styles.container}>
         <header className={styles.header}>
@@ -291,10 +580,11 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
           </h1>
           <p className={styles.pageSubtitle}>
             {activeTab === 'materials'
-              ? `Upload PDF reading materials for ${courseCode}. Files are automatically processed and indexed for the AI knowledge base.`
+              ? `Upload PDF reading materials for ${courseLabel}. Files are automatically processed and indexed for the AI knowledge base.`
               : activeTab === 'curriculum'
-                ? `Upload the curriculum/syllabus PDF for ${courseCode}. Topics will be extracted and used for scope detection and analytics.`
-                : `Questions the AI tutor refused or answered beyond the course materials in ${courseCode}.`}
+                ? `Upload the curriculum/syllabus PDF for ${courseLabel}. Topics will be extracted and used for scope detection and analytics.`
+                : `Questions the AI tutor refused or answered beyond the course materials in ${courseLabel}.`}
+            {activeTab !== 'guardrails' && ` PDF only, up to ${MAX_UPLOAD_MB} MB per file.`}
           </p>
         </header>
 
@@ -303,65 +593,97 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
         ) : (
         <div className={styles.layout}>
           <div className={styles.leftPanel}>
-            {topics.length > 0 ? (
-              <div className={styles.topicFilter}>
-                <label className={styles.topicLabel}>
-                  Topic:
-                </label>
-                <select
-                  className={styles.topicSelect}
-                  value={selectedTopic}
-                  onChange={e => setSelectedTopic(e.target.value)}
-                >
-                  <option value="">-- Auto-detect / General --</option>
-                  {topics.map(t => (
-                    <option key={t.topic_name} value={t.topic_name}>{t.topic_name}</option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <div className={styles.topicHint}>
-                Upload a curriculum PDF to enable topic tagging for materials.
-              </div>
+            {activeTab === 'materials' && (
+              topicOptions.length > 0 ? (
+                <div className={styles.topicFilter}>
+                  <label htmlFor="upload-topic" className={styles.topicLabel}>
+                    Tag the next upload with a topic
+                  </label>
+                  <select
+                    id="upload-topic"
+                    aria-describedby="upload-topic-help"
+                    className={styles.topicSelect}
+                    value={topicValue}
+                    title={topicValue || 'Auto-detect (recommended)'}
+                    onChange={e => setSelectedTopic(e.target.value)}
+                  >
+                    <option value="">Auto-detect (recommended)</option>
+                    {topicOptions.map(name => (
+                      <option key={name} value={name} title={name}>{name}</option>
+                    ))}
+                  </select>
+                  <p id="upload-topic-help" className={styles.topicHelp}>
+                    Applies to every file in the next drop. To tag files differently, upload them one topic at a time.
+                  </p>
+                </div>
+              ) : (
+                <div className={styles.topicHint}>
+                  Topics are detected automatically. To tag materials by topic, first{' '}
+                  <button type="button" className={styles.inlineLink} onClick={() => setActiveTab('curriculum')}>
+                    upload and approve a curriculum
+                  </button>.
+                </div>
+              )
             )}
-            <Dropzone onDrop={activeTab === 'materials' ? handleDrop : handleCurriculumDrop} />
+            <Dropzone
+              accept=".pdf,application/pdf"
+              maxSizeMB={MAX_UPLOAD_MB}
+              multiple={activeTab === 'materials'}
+              onDrop={(files: File[]) => handleFiles(files, activeTab === 'materials' ? 'material' : 'curriculum')}
+            />
 
-            {uploadingFiles.length > 0 && (
-              <div className={styles.uploadQueue}>
-                {batchTotal > 0 && (
-                  <div style={{ marginBottom: 'var(--space-3)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', font: 'var(--text-label-md)', color: 'var(--color-on-surface-variant)', marginBottom: 4 }}>
-                      <span>
-                        Batch: {batchDone}/{batchTotal} done · {batchPercent}%
-                        {batchFailed > 0 ? ` (+${batchFailed} failed)` : ''}
-                      </span>
-                    </div>
+            {items.length > 0 && (
+              <div className={styles.uploadQueue} aria-live="polite">
+                {batchActive && batchItems.length > 1 && (
+                  <div className={styles.batchSummary}>
+                    <span className={styles.batchLabel}>
+                      {batchFinished}/{batchItems.length} finished · {batchPercent}%
+                      {batchFailed > 0 ? ` (${batchFailed} failed)` : ''}
+                    </span>
                     <div className={styles.queueProgress}>
                       <div className={styles.queueProgressFill} style={{ width: `${batchPercent}%` }} />
                     </div>
                   </div>
                 )}
-                <h3 className={styles.sectionTitle}>Upload Queue ({uploadingFiles.length})</h3>
-                {uploadingFiles.map(f => (
+                <h3 className={styles.sectionTitle}>Upload Queue ({items.length})</h3>
+                {items.map(f => (
                   <div key={f.id} className={styles.queueItem}>
-                    <FileText size={24} style={{ color: 'var(--color-on-surface-variant)' }} />
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                        <span className={styles.queueItemName}>{f.name}</span>
+                    <FileText size={24} className={styles.queueIcon} />
+                    <div className={styles.queueBody}>
+                      <div className={styles.queueRow}>
+                        <span className={styles.queueItemName} title={f.name}>{f.name}</span>
                         <span className={styles.queueItemSize}>{f.size}</span>
                       </div>
-                      <div className={styles.queueProgress}>
-                        <div className={styles.queueProgressFill} style={{ width: `${f.progress}%` }} />
-                      </div>
-                      {f.status === 'error' && f.error ? (
-                        <span className={styles.queueItemSize} role="alert" style={{ display: 'block', marginTop: 2, color: 'var(--color-error)' }}>{f.error}</span>
-                      ) : f.stage && (
-                        <span className={styles.queueItemSize} style={{ display: 'block', marginTop: 2 }}>{f.stage}</span>
+                      <span className={styles.queueItemMeta} title={f.topic || undefined}>
+                        {f.kind === 'curriculum' ? 'Curriculum' : f.topic ? `Topic: ${f.topic}` : 'Topic: auto-detect'}
+                      </span>
+                      {f.status !== 'error' && (
+                        <div className={styles.queueProgress}>
+                          <div className={styles.queueProgressFill} style={{ width: `${f.progress}%` }} />
+                        </div>
+                      )}
+                      {f.status === 'error' ? (
+                        <span className={styles.queueError} role="alert">{f.error || 'Upload failed.'}</span>
+                      ) : (
+                        <span className={styles.queueItemMeta}>
+                          {f.status === 'uploading' ? 'Uploading…' : f.stage}
+                        </span>
                       )}
                     </div>
-                    <Badge variant={statusVariant[f.status]} color={statusColor[f.status]}>
-                      {f.status === 'error' ? statusLabel[f.status] : `${f.progress}%`}
-                    </Badge>
+                    {f.status === 'error' ? (
+                      <div className={styles.queueActions}>
+                        <button type="button" className={styles.iconBtn} onClick={() => retryItem(f)} aria-label={`Retry ${f.name}`} title="Retry">
+                          <RotateCcw size={16} />
+                        </button>
+                        <button type="button" className={styles.iconBtn} onClick={() => dismissItem(f.id)} aria-label={`Dismiss ${f.name}`} title="Dismiss">
+                          <X size={16} />
+                        </button>
+                      </div>
+                    ) : (
+                      <Badge variant={f.status === 'done' ? 'solid' : 'pulse'} color={statusColor[f.status]}>
+                        {f.status === 'done' ? 'Done' : `${f.progress}%`}
+                      </Badge>
+                    )}
                   </div>
                 ))}
               </div>
@@ -372,11 +694,11 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
             <h3 className={styles.sectionTitle}>
               {activeTab === 'materials' ? 'Course Materials' : 'Curriculum Files'}
             </h3>
-            {isLoading ? (
+            {statsLoading && (
               <div className={styles.loadingContainer}>
                 <div className={styles.spinner} />
               </div>
-            ) : null}
+            )}
             {courseError || topicsError || statsError ? (
               <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', color: 'var(--color-error)', padding: 'var(--space-3) 0' }}>
                 <span>Some course data could not be loaded.</span>
@@ -394,59 +716,64 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
               </div>
             ) : null}
 
-            {activeTab === 'materials' && (
+            {activeTab === 'materials' && !statsLoading && (
               <>
                 <div className={styles.docList}>
                   {stats?.documents?.length > 0 ? (
-                    stats.documents.map((doc, i) => (
-                      <div key={i} className={styles.docItem}>
-                        <div className={styles.docIcon}>
-                          <FileText size={20} />
-                        </div>
-                        <div className={styles.docInfo}>
-                          <span className={styles.docName}>{doc.name}</span>
-                          {doc.flagged && (
-                            <div className={styles.flagWarning}>
-                              <ShieldAlert size={16} />
-                              <span>
-                                Contains instruction-like text
-                                {doc.flag_reasons?.[0]?.page ? ` (e.g. page ${doc.flag_reasons[0].page})` : ''}.
-                                It is still used, but the tutor treats it as data only. Review the file.
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                        <button
-                          className={styles.deleteBtn}
-                          onClick={() => setPendingDelete(doc.name)}
-                          disabled={deletingFilename === doc.name}
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
-                    ))
+                    stats.documents.map((doc, i) => renderDocRow(doc, i, 'material'))
                   ) : (
                     <div className={styles.emptyDocs}>
-                      <p style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)', textAlign: 'center' }}>
-                        No materials uploaded yet.
-                      </p>
+                      <p className={styles.emptyText}>No materials uploaded yet.</p>
                     </div>
                   )}
                 </div>
-                {topicAnalysis && analysisDocId && (
+                {topicAnalysis && shownAnalysis && (
                   <div style={{ marginTop: 'var(--space-6)' }}>
-                    <h3 className={styles.sectionTitle}>Topic Analysis</h3>
+                    <div className={styles.analysisHeader}>
+                      <h3 className={styles.sectionTitle} style={{ marginBottom: 0, minWidth: 0 }}>
+                        Topic Analysis
+                      </h3>
+                      <button
+                        type="button"
+                        className={styles.iconBtn}
+                        onClick={() => removeAnalysis(shownAnalysis.key)}
+                        aria-label={`Hide analysis for ${shownAnalysis.fileName}`}
+                        title="Hide this analysis"
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+                    {analyses.length > 1 ? (
+                      <div className={styles.topicFilter}>
+                        <label htmlFor="analysis-file" className={styles.topicLabel}>File</label>
+                        <select
+                          id="analysis-file"
+                          className={styles.topicSelect}
+                          value={shownAnalysis.key}
+                          title={shownAnalysis.fileName}
+                          onChange={e => setShownAnalysisKey(e.target.value)}
+                        >
+                          {analyses.map(a => (
+                            <option key={a.key} value={a.key}>{a.fileName}</option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <p className={styles.analysisFile} title={shownAnalysis.fileName}>
+                        For {shownAnalysis.fileName}
+                      </p>
+                    )}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
                       {topicAnalysis.topics.map((t, i) => (
                         <div key={i} className={styles.topicCard}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-2)', marginBottom: 4 }}>
                             <span className={styles.topicName}>{t.topic_name}</span>
-                            <span style={{ font: 'var(--text-body-sm)', color: 'var(--color-on-surface-variant)' }}>{t.coverage_pct}%</span>
+                            <span style={{ font: 'var(--text-body-sm)', color: 'var(--color-on-surface-variant)', flexShrink: 0 }}>{t.coverage_pct}%</span>
                           </div>
                           <div style={{ height: 8, background: 'var(--color-surface-container-high)', borderRadius: 4, overflow: 'hidden', marginBottom: 4 }}>
                             <div style={{ height: '100%', width: `${Math.min(t.coverage_pct, 100)}%`, background: 'var(--color-primary)', borderRadius: 4, transition: 'width 0.3s' }} />
                           </div>
-                          <div style={{ display: 'flex', gap: 'var(--space-3)', font: 'var(--text-body-sm)', color: 'var(--color-on-surface-variant)' }}>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-3)', font: 'var(--text-body-sm)', color: 'var(--color-on-surface-variant)' }}>
                             <span>p.{t.page_min}-{t.page_max}</span>
                             <span>{t.depth}</span>
                             <span>{t.chunk_count} chunks</span>
@@ -458,9 +785,9 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                       <div style={{ marginTop: 'var(--space-4)' }}>
                         <h4 style={{ font: 'var(--text-label-md)', marginBottom: 'var(--space-2)' }}>Module Coverage</h4>
                         {topicAnalysis.module_coverage.map((m, i) => (
-                          <div key={i} style={{ display: 'flex', justifyContent: 'space-between', font: 'var(--text-body-sm)', padding: 'var(--space-1) 0' }}>
-                            <span>{m.module}</span>
-                            <span>{m.topics_covered}/{m.topics_total} topics ({m.coverage_pct}%)</span>
+                          <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 'var(--space-3)', font: 'var(--text-body-sm)', padding: 'var(--space-1) 0' }}>
+                            <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{m.module}</span>
+                            <span style={{ flexShrink: 0 }}>{m.topics_covered}/{m.topics_total} topics ({m.coverage_pct}%)</span>
                           </div>
                         ))}
                       </div>
@@ -470,7 +797,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                         <h4 style={{ font: 'var(--text-label-md)', marginBottom: 'var(--space-2)' }}>Extra Topics Found</h4>
                         {topicAnalysis.extra_topics.map((e, i) => (
                           <div key={i} style={{ font: 'var(--text-body-sm)', padding: 'var(--space-1) 0' }}>
-                            {e.name} (p.{e.page_range[0]}-{e.page_range[1]})
+                            {e.name}{e.page_range?.length >= 2 ? ` (p.${e.page_range[0]}-${e.page_range[1]})` : ''}
                           </div>
                         ))}
                       </div>
@@ -480,37 +807,19 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
               </>
             )}
 
-            {activeTab === 'curriculum' && (
+            {activeTab === 'curriculum' && !statsLoading && (
               <>
-                {stats?.curriculum_docs?.length > 0 && (
-                  <div className={styles.docList} style={{ marginBottom: 'var(--space-6)' }}>
-                    {stats.curriculum_docs.map((doc, i) => (
-                      <div key={i} className={styles.docItem}>
-                        <div className={styles.docIcon}>
-                          <FileText size={20} />
-                        </div>
-                        <div className={styles.docInfo}>
-                          <span className={styles.docName}>{doc.name}</span>
-                          {doc.flagged && (
-                            <div className={styles.flagWarning}>
-                              <ShieldAlert size={16} />
-                              <span>Contains instruction-like text. Still used as data only; review the file.</span>
-                            </div>
-                          )}
-                        </div>
-                        <button
-                          className={styles.deleteBtn}
-                          onClick={() => setPendingDelete(doc.name)}
-                          disabled={deletingFilename === doc.name}
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <div className={styles.docList} style={{ flex: 'none' }}>
+                  {stats?.curriculum_docs?.length > 0 ? (
+                    stats.curriculum_docs.map((doc, i) => renderDocRow(doc, i, 'curriculum'))
+                  ) : (
+                    <p className={styles.emptyText} style={{ padding: 'var(--space-4) 0' }}>
+                      No curriculum uploaded yet.
+                    </p>
+                  )}
+                </div>
                 {draft && (
-                  <div className={styles.topicCard} style={{ marginBottom: 'var(--space-4)', borderColor: 'var(--color-primary)' }}>
+                  <div className={styles.topicCard} style={{ marginTop: 'var(--space-4)', borderColor: 'var(--color-primary)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-2)', flexWrap: 'wrap' }}>
                       <span className={styles.topicName}>
                         <ClipboardCheck size={16} style={{ marginRight: 6, verticalAlign: 'middle' }} />
@@ -533,7 +842,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
                   {curriculum?.has_curriculum ? (
                     <CurriculumView curriculum={curriculum} />
                   ) : (
-                    <p style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)', textAlign: 'center', padding: 'var(--space-4)' }}>
+                    <p className={styles.emptyText} style={{ padding: 'var(--space-4)' }}>
                       No approved curriculum yet. Upload the syllabus, then review and approve the extracted draft.
                     </p>
                   )}
@@ -551,8 +860,8 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
         title="Replace curriculum"
         footer={
           <>
-            <button className={styles.modalCancel} onClick={() => setPendingReplace(null)}>Cancel</button>
-            <button className={styles.modalConfirm} onClick={confirmReplace}>Replace</button>
+            <button type="button" className={styles.modalCancel} onClick={() => setPendingReplace(null)}>Cancel</button>
+            <button type="button" className={styles.modalConfirm} onClick={confirmReplace}>Replace</button>
           </>
         }
       >
@@ -568,13 +877,13 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
         title="Delete document"
         footer={
           <>
-            <button className={styles.modalCancel} onClick={() => setPendingDelete(null)}>Cancel</button>
-            <button className={styles.modalConfirm} onClick={handleDeleteDoc}>Delete</button>
+            <button type="button" className={styles.modalCancel} onClick={() => setPendingDelete(null)}>Cancel</button>
+            <button type="button" className={styles.modalConfirm} onClick={handleDeleteDoc}>Delete</button>
           </>
         }
       >
         <p className={styles.modalText}>
-          Delete &ldquo;{pendingDelete}&rdquo;? This will remove all related chunks and embeddings.
+          Delete &ldquo;{pendingDelete?.name}&rdquo;? This will remove all related chunks and embeddings.
         </p>
       </Modal>
     </AppShell>

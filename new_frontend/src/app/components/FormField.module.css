@@ -30,3 +30,22 @@
 .input::placeholder {
   color: var(--color-outline);
 }
+
+.input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.input.invalid {
+  border-color: var(--color-error);
+}
+
+.hint {
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.error {
+  font: var(--text-body-sm);
+  color: var(--color-error);
+}

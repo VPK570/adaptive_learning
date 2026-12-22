@@ -1,47 +1,49 @@
 "use client";
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import AppShell from './AppShell';
 import FormField from './FormField';
 import { usersApi } from '@/lib/api/users';
-import type { User } from '@/lib/api/types';
+import { useAuthStore } from '@/lib/store/authStore';
+import { getErrorMessage } from '@/lib/errors';
 import { useToast } from './ToastContext';
 import styles from './ProfileView.module.css';
 
+const MAX_NAME_LENGTH = 100;
+
 export default function ProfileView({ role, title }: { role: 'student' | 'faculty' | 'admin'; title: string }) {
-  const [profile, setProfile] = useState<User | null>(null);
-  const [name, setName] = useState('');
-  const [saving, setSaving] = useState(false);
+  // null = untouched, so the field shows the loaded value until the user edits it.
+  const [draftName, setDraftName] = useState<string | null>(null);
   const { showToast } = useToast();
+  const queryClient = useQueryClient();
 
-  const [loadError, setLoadError] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0);
+  const { data: profile, isLoading, isError, error, refetch, isFetching } = useQuery({
+    queryKey: ['users', 'me'],
+    queryFn: () => usersApi.getMe(),
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    usersApi.getMe()
-      .then(p => {
-        if (cancelled) return;
-        setProfile(p);
-        setName(p.name);
-      })
-      .catch(() => {
-        if (!cancelled) setLoadError(true);
-      });
-    return () => { cancelled = true; };
-  }, [reloadKey]);
+  const name = draftName ?? profile?.name ?? '';
+  const trimmed = name.trim();
+  const unchanged = !!profile && trimmed === (profile.name ?? '').trim();
 
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      const updated = await usersApi.updateMe({ name });
-      setProfile(updated);
+  const saveMutation = useMutation({
+    mutationFn: (newName: string) => usersApi.updateMe({ name: newName }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['users', 'me'], updated);
+      setDraftName(null);
+      // Keep the top bar / greeting in sync without a re-login.
+      const current = useAuthStore.getState().user;
+      if (current) useAuthStore.setState({ user: { ...current, name: updated.name } });
       showToast('Profile updated', 'success');
-    } catch {
-      showToast('Failed to update profile', 'error');
-    } finally {
-      setSaving(false);
-    }
+    },
+    onError: (err) => showToast(getErrorMessage(err, 'Failed to update profile'), 'error'),
+  });
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!trimmed || unchanged || saveMutation.isPending) return;
+    saveMutation.mutate(trimmed);
   };
 
   return (
@@ -53,28 +55,42 @@ export default function ProfileView({ role, title }: { role: 'student' | 'facult
         </header>
 
         {profile ? (
-          <div className={styles.card}>
+          <form className={styles.card} onSubmit={handleSubmit} noValidate>
             <div className={styles.readRow}>
               <span className={styles.label}>Email</span>
               <span className={styles.value}>{profile.email}</span>
             </div>
             <div className={styles.readRow}>
               <span className={styles.label}>Role</span>
-              <span className={styles.value}>{profile.role}</span>
+              <span className={`${styles.value} ${styles.capitalize}`}>{profile.role}</span>
             </div>
-            <FormField label="Display Name" value={name} onChange={e => setName(e.target.value)} />
-            <button className={styles.saveBtn} onClick={handleSave} disabled={saving}>
-              {saving ? 'Saving...' : 'Save Changes'}
+            <FormField
+              label="Display Name"
+              name="name"
+              autoComplete="name"
+              value={name}
+              maxLength={MAX_NAME_LENGTH}
+              onChange={e => setDraftName(e.target.value)}
+              error={draftName !== null && !trimmed ? 'Name can’t be empty.' : undefined}
+            />
+            <button
+              type="submit"
+              className={styles.saveBtn}
+              disabled={saveMutation.isPending || !trimmed || unchanged}
+            >
+              {saveMutation.isPending ? 'Saving...' : 'Save Changes'}
+            </button>
+          </form>
+        ) : isError ? (
+          <div className={styles.card} role="alert">
+            <p className={styles.loading}>{getErrorMessage(error, 'Couldn’t load your profile.')}</p>
+            <button type="button" className={styles.saveBtn} onClick={() => refetch()} disabled={isFetching}>
+              {isFetching ? 'Retrying...' : 'Retry'}
             </button>
           </div>
-        ) : loadError ? (
-          <div className={styles.card} role="alert">
-            <p className={styles.loading}>Could not load your profile.</p>
-            <button className={styles.saveBtn} onClick={() => { setLoadError(false); setReloadKey(k => k + 1); }}>Retry</button>
-          </div>
-        ) : (
-          <p className={styles.loading}>Loading profile...</p>
-        )}
+        ) : isLoading ? (
+          <p className={styles.loading} role="status">Loading profile...</p>
+        ) : null}
       </div>
     </AppShell>
   );

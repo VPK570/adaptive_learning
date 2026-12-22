@@ -156,10 +156,9 @@ async def get_curriculum_draft(
 ):
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
-    draft = await request.app.state.curriculum.get_draft(course_code)
-    if not draft:
-        raise HTTPException(404, "No pending curriculum draft for this course")
-    return draft
+    # No pending draft is the normal state: answer 200 with null rather than a 404 the
+    # browser logs as a failed request on every course-page load.
+    return await request.app.state.curriculum.get_draft(course_code) or None
 
 
 async def _draft_course(request: Request, draft_id: str, user: dict) -> str:

@@ -284,6 +284,11 @@ async def query_ws(websocket: WebSocket):
             ):
                 if cancel_event.is_set():
                     break
+                if chunk["type"] == "error":
+                    # Generation failed: the client shows the error with Retry. Nothing is saved
+                    # (no query_log, chat messages, learning event or XP) and no `done` follows.
+                    await websocket.send_json(chunk)
+                    return
                 if chunk["type"] == "metadata":
                     metadata = chunk
                     final_text = chunk.pop("final_text", None)
@@ -319,7 +324,8 @@ async def query_ws(websocket: WebSocket):
             if not cancel_event.is_set():
                 try:
                     await websocket.send_json(
-                        {"type": "error", "content": "Something went wrong answering that. Please try again."})
+                        {"type": "error", "code": "internal", "retryable": True,
+                         "content": "Something went wrong answering that. Please try again."})
                 except Exception:
                     pass
 

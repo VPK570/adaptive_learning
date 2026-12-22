@@ -12,7 +12,22 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
+  gap: var(--space-3) var(--space-4);
+  flex-wrap: wrap;
+}
+
+.picker {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pickerLabel {
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+  white-space: nowrap;
 }
 
 .title {
@@ -21,12 +36,24 @@
 }
 
 .select {
-  max-width: 160px;
+  width: 240px;
+  max-width: 100%;
+  min-width: 0;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select:disabled {
+  opacity: 1;
+  cursor: default;
 }
 
 .body {
   display: grid;
-  grid-template-columns: minmax(200px, 2fr) auto minmax(140px, 1fr) auto;
+  grid-template-columns: minmax(0, 2fr) auto minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-6);
 }
@@ -115,16 +142,59 @@
   color: var(--color-primary-hover);
 }
 
+.inlineLink {
+  font: var(--text-body-sm);
+  color: var(--color-primary);
+}
+
+.inlineLink:hover {
+  color: var(--color-primary-hover);
+}
+
+.errorBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  font: var(--text-body-md);
+  color: var(--color-on-surface-variant);
+}
+
+.retryBtn {
+  font: var(--text-label-lg);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-DEFAULT);
+  border: 1px solid var(--color-outline);
+  background: transparent;
+  color: var(--color-on-background);
+  cursor: pointer;
+}
+
+.retryBtn:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
 .skeleton {
   height: 64px;
   border-radius: var(--radius-md);
   background: var(--color-surface-container);
-  opacity: 0.5;
+  animation: rewardsPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes rewardsPulse {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 0.25; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
 }
 
 @media (max-width: 900px) {
   .body {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 }
 

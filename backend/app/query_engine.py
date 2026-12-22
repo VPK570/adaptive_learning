@@ -30,6 +30,14 @@ from app.validation import has_injection_signal, sanitize_student_query
 logger = logging.getLogger(__name__)
 
 GENERIC_FAILURE = "Sorry, I couldn't generate an answer right now. Please try again in a moment."
+GENERATION_FAILED = "generation_failed"
+
+
+def generation_failed_event() -> dict:
+    """The stream event for a failed generation (provider error, empty reply). It is the same
+    `error` frame the chat socket uses for its other failures, marked retryable."""
+    return {"type": "error", "code": GENERATION_FAILED, "retryable": True, "content": GENERIC_FAILURE}
+
 EXAM_REFUSAL = (
     "It sounds like you're in an exam or test right now, so I can't help with it. "
     "Good luck! Come back afterwards and I'll gladly go through the topic with you."
@@ -463,9 +471,9 @@ class QueryEngine:
         if llm_call_id:
             trace["llm_call_id"] = llm_call_id
         if failed:
-            msg = GENERIC_FAILURE if not full_response else "\n\n" + GENERIC_FAILURE
-            yield {"type": "content", "content": msg}
-            yield _meta(chunks, [], {"error": "generation_failed"}, True, "")
+            # Not an answer: an error frame the client shows with Retry. Nothing is persisted,
+            # rewarded or logged as a learning event for it (no metadata frame follows).
+            yield generation_failed_event()
             return
 
         # 5a. L5 subject drift: an answer that left the subject is replaced by the refusal.

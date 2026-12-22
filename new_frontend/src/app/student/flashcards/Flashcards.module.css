@@ -56,7 +56,8 @@
   gap: var(--space-2);
 }
 
-.formRow label {
+.formRow label,
+.fieldLabel {
   font: var(--text-label-md);
   color: var(--color-on-surface-variant);
   text-transform: uppercase;
@@ -82,12 +83,72 @@
 .errorText {
   color: var(--color-error);
   font: var(--text-body-sm);
-  margin: 0;
+  margin: calc(-1 * var(--space-6)) 0 0;
+  min-height: 1.4em;
+  overflow-wrap: anywhere;
+}
+
+.linkBtn {
+  align-self: center;
+  margin-top: calc(-1 * var(--space-6));
+  background: none;
+  border: none;
+  color: var(--color-on-surface-variant);
+  font: var(--text-label-md);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.exitBtn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-on-surface-variant);
+  font: var(--text-label-md);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.exitBtn:hover {
+  color: var(--color-on-surface);
+}
+
+.secondaryBtn {
+  width: 100%;
+  padding: var(--space-4);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-DEFAULT);
+  color: var(--color-on-surface-variant);
+  font: var(--text-body-md);
+  font-weight: 700;
+  background: none;
+  cursor: pointer;
+}
+
+.secondaryBtn:hover {
+  border-color: var(--color-outline);
+  color: var(--color-on-surface);
+}
+
+.textBtn {
+  background: none;
+  border: none;
+  color: var(--color-on-surface-variant);
+  font: var(--text-body-md);
+  cursor: pointer;
+}
+
+.textBtn:hover {
+  color: var(--color-on-surface);
 }
 
 .historyTopic {
   font: var(--text-label-lg);
   margin: 4px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .historyCode {
@@ -142,7 +203,11 @@
   background: transparent;
 }
 
-.counterBtn:hover {
+.counterBtn:disabled {
+  cursor: not-allowed;
+}
+
+.counterBtn:hover:not(:disabled) {
   background-color: var(--color-surface-container-highest);
 }
 
@@ -165,7 +230,7 @@
   border: none;
 }
 
-.genBtn:hover {
+.genBtn:hover:not(:disabled) {
   opacity: 0.9;
 }
 
@@ -179,12 +244,7 @@
   border: 1px solid var(--color-outline-variant);
   border-radius: var(--radius-lg);
   padding: var(--space-4);
-  cursor: pointer;
-  transition: border-color var(--transition-fast);
-}
-
-.historyCard:hover {
-  border-color: var(--color-primary);
+  min-width: 0;
 }
 
 .historyCardCode {
@@ -233,8 +293,14 @@
 .flashcard3d {
   perspective: 1000px;
   width: 100%;
-  height: 400px;
+  height: clamp(300px, 55vh, 440px);
   cursor: pointer;
+  border-radius: var(--radius-lg);
+}
+
+.flashcard3d:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 4px;
 }
 
 .flashcardInner {
@@ -253,14 +319,25 @@
 .cardBack {
   position: absolute;
   inset: 0;
+  -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
   border-radius: var(--radius-lg);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
   padding: var(--space-10);
   text-align: center;
+  /* Long questions/answers scroll instead of being clipped. */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* margin:auto centres short content but lets long content start at the top (flex centring clips it). */
+.cardFace {
+  margin: auto 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
 }
 
 .cardFront {
@@ -274,7 +351,6 @@
   border: 1px solid var(--color-primary);
   transform: rotateY(180deg);
   box-shadow: 0 25px 50px -12px var(--color-shadow);
-  overflow-y: auto;
 }
 
 .cardLabel {
@@ -289,6 +365,20 @@
   font: var(--text-headline-sm);
   color: var(--color-on-surface);
   line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.keyHint {
+  opacity: 0.6;
+  font: var(--text-label-md);
+}
+
+.shortcutHint {
+  margin: calc(-1 * var(--space-6)) 0 0;
+  text-align: center;
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
 }
 
 .actionButtons {
@@ -315,6 +405,10 @@
   justify-content: center;
   gap: var(--space-2);
   transition: opacity var(--transition-fast);
+}
+
+.actionBtn {
+  cursor: pointer;
 }
 
 .actionBtn:hover {
@@ -420,5 +514,20 @@
 @media (max-width: 640px) {
   .configGrid {
     grid-template-columns: 1fr !important;
+  }
+
+  .configPanel {
+    padding: var(--space-6);
+  }
+
+  .cardFront,
+  .cardBack {
+    padding: var(--space-6);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flashcardInner {
+    transition: none;
   }
 }

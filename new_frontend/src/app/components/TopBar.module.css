@@ -17,6 +17,7 @@
   align-items: center;
   gap: var(--space-4);
   flex: 1;
+  min-width: 0;
 }
 
 .menuBtn {
@@ -71,9 +72,11 @@
   display: flex;
   align-items: center;
   gap: var(--space-4);
+  min-width: 0;
 }
 
 .backBtn {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -125,6 +128,11 @@
 @media (max-width: 1024px) {
   .menuBtn {
     display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    margin-left: -10px;
   }
 }
 

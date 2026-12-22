@@ -13,6 +13,7 @@ import {
   Library,
   Lightbulb,
   MessagesSquare,
+  TrendingDown,
   TrendingUp,
   Users,
 } from 'lucide-react';
@@ -43,7 +44,8 @@ export default function StatTile({
   caption = undefined, 
   trend = undefined, 
   accent = 'primary',
-  iconPosition = 'left' // 'left' or 'right'
+  iconPosition = 'left', // 'left' or 'right'
+  trendDirection = undefined,
 }: {
   iconName: string;
   value: string | number;
@@ -52,8 +54,14 @@ export default function StatTile({
   trend?: string;
   accent?: string;
   iconPosition?: string;
+  /** Defaults to reading the sign of `trend` ("-12%" is down). */
+  trendDirection?: 'up' | 'down';
 }) {
   const Icon = ICONS[iconName as keyof typeof ICONS] || HelpCircle;
+  const trendDown = trendDirection
+    ? trendDirection === 'down'
+    : /^\s*[-\u2212\u2013]/.test(trend ?? '');
+  const TrendIcon = trendDown ? TrendingDown : TrendingUp;
 
   return (
     <div className={`${styles.statTile} ${styles[accent]}`}>
@@ -61,12 +69,12 @@ export default function StatTile({
       <div className={styles.glow} />
       
       <div className={`${styles.header} ${iconPosition === 'right' ? styles.headerReverse : ''}`}>
-        <div className={styles.iconWrapper}>
+        <div className={styles.iconWrapper} aria-hidden="true">
           <Icon size={24} />
         </div>
-        {(caption || trend) && (
+        {caption && (
           <div className={styles.meta}>
-            {caption && <span className={styles.caption}>{caption}</span>}
+            <span className={styles.caption}>{caption}</span>
           </div>
         )}
       </div>
@@ -77,8 +85,8 @@ export default function StatTile({
       </div>
 
       {trend && (
-        <div className={styles.trendRow}>
-          <TrendingUp size={14} className={styles.trendIcon} />
+        <div className={`${styles.trendRow} ${trendDown ? styles.trendDown : ''}`}>
+          <TrendIcon size={14} className={styles.trendIcon} aria-hidden="true" />
           <span className={styles.trendText}>{trend}</span>
         </div>
       )}

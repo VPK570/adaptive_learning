@@ -112,6 +112,7 @@ async def list_saved_flashcards(course: str = Query(...), user: dict = Depends(g
         "SELECT * FROM flashcard_set WHERE course_code = $cc AND user_id = $uid ORDER BY created_at DESC",
         {"cc": course_code, "uid": user["email"]},
     )
+    last_studied = await _last_reviewed_by_set(user["email"], course_code)
     return [
         {
             "id": str(r["id"]),
@@ -121,10 +122,23 @@ async def list_saved_flashcards(course: str = Query(...), user: dict = Depends(g
             "times_studied": r.get("times_studied") or 0,
             "best_recall": r.get("best_recall"),
             "last_recall": r.get("last_recall"),
+            "last_studied_at": last_studied.get(str(r["id"])),
             "created_at": str(r.get("created_at")) if r.get("created_at") else None,
         }
         for r in (rows or [])
     ]
+
+
+async def _last_reviewed_by_set(user_email: str, course_code: str) -> dict[str, str]:
+    """Set id -> time of its latest card review. `times_studied` only counts finished sessions
+    (/record), so this is what marks a set studied as soon as one card was reviewed."""
+    db = await get_db()
+    rows = await db.query(
+        "SELECT payload.set_id AS set_id, time::max(timestamp) AS last FROM learning_event "
+        "WHERE student_id = $uid AND course_code = $cc AND event_type = 'flashcard_reviewed' GROUP BY set_id",
+        {"uid": user_email, "cc": course_code},
+    ) or []
+    return {str(r["set_id"]): str(r["last"]) for r in rows if r.get("set_id") and r.get("last")}
 
 
 async def _load_set(set_id: str, user_email: str) -> dict:

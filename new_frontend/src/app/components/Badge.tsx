@@ -1,6 +1,5 @@
 import React from 'react';
 import styles from './Badge.module.css';
-import { MemoryStick } from 'lucide-react'; // Placeholder for 'memory' icon if needed in pulse
 
 export default function Badge({ 
   variant = 'solid', 
@@ -13,9 +12,9 @@ export default function Badge({
   const badgeClass = `${styles.badge} ${styles[variant]} ${styles[color]}`;
 
   return (
-    <div className={badgeClass}>
+    <span className={badgeClass}>
       {Icon && <Icon size={14} className={styles.icon} />}
       <span className={styles.label}>{children}</span>
-    </div>
+    </span>
   );
 }

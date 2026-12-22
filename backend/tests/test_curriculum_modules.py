@@ -350,7 +350,7 @@ async def test_draft_approve_then_reject_keeps_live_tree(surreal_db, tmp_path, a
         r = await ac.post("/curriculum/reject", json={"draft_id": new_id}, headers=_headers(FACULTY))
         assert r.status_code == 200
         r = await ac.get("/curriculum/draft", params={"course_code": COURSE}, headers=_headers(FACULTY))
-        assert r.status_code == 404
+        assert r.status_code == 200 and r.json() is None
         r = await ac.get(f"/courses/{COURSE}/curriculum", headers=_headers(STUDENT))
         assert r.json() == live_before
         # Rejected/approved drafts cannot be approved again.

@@ -384,6 +384,8 @@ async def list_saved_quizzes(course: str = Query(...), user: dict = Depends(get_
         "SELECT * FROM quiz WHERE course_code = $cc AND user_id = $uid ORDER BY created_at DESC",
         {"cc": course_code, "uid": user["email"]},
     )
+    # Never send stored questions here: they hold the answer key, and a retake reuses the same
+    # questions, so exposing them would defeat server-side grading. Retake loads from the server.
     return [
         {
             "id": str(r["id"]),
@@ -391,12 +393,30 @@ async def list_saved_quizzes(course: str = Query(...), user: dict = Depends(get_
             "topic": r.get("topic"),
             "score": r.get("score"),
             "total": r.get("total"),
-            "questions": r.get("questions"),
+            "question_count": len(r.get("questions") or []),
             "bloom_levels": r.get("bloom_levels"),
             "created_at": str(r.get("created_at")) if r.get("created_at") else None,
         }
         for r in (rows or [])
     ]
+
+
+@router.get("/quiz/saved/{quiz_id}")
+async def get_saved_quiz(quiz_id: str, user: dict = Depends(get_current_user_from_request)):
+    """Questions of one saved quiz for a retake, without the answer key: /quiz/answer reveals it
+    per question and /quiz/save grades against the stored copy."""
+    if _source_table(quiz_id) != "quiz":
+        raise HTTPException(404, "Quiz not found")
+    row = await _load_source_row(quiz_id, user.get("email", ""))
+    if row is None:
+        raise HTTPException(404, "Quiz not found")
+    await ensure_course_access(user, row.get("course_code") or "")
+    return {
+        "quiz_id": str(row["id"]),
+        "topic": row.get("topic"),
+        "bloom_levels": row.get("bloom_levels") or [],
+        "questions": _public_questions(list(row.get("questions") or [])),
+    }
 
 
 @router.delete("/quiz/saved/{quiz_id}")

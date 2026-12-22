@@ -10,27 +10,32 @@ import { useQuery } from '@tanstack/react-query';
 import { coursesApi } from '@/lib/api/courses';
 import { analyticsApi } from '@/lib/api/analytics';
 import { useAuthStore } from '@/lib/store/authStore';
-import type { Course } from '@/lib/api/types';
+import { getErrorMessage } from '@/lib/errors';
 import styles from './Dashboard.module.css';
 
 export default function StudentDashboard() {
   const user = useAuthStore(s => s.user);
-  const { data: courses = [], isLoading, error } = useQuery({
+  const coursesQuery = useQuery({
     queryKey: ['courses'],
     queryFn: ({ signal }) => coursesApi.list(signal),
     staleTime: 30_000,
   });
+  const courses = coursesQuery.data ?? [];
 
-  const { data: stats } = useQuery({
+  const statsQuery = useQuery({
     queryKey: ['my-stats'],
     queryFn: ({ signal }) => analyticsApi.getMyStats(signal),
     staleTime: 30_000,
+    refetchOnWindowFocus: true,
   });
+  const stats = statsQuery.data;
 
   const userName = user?.name?.split(' ')[0] || 'Student';
   const overall = stats?.courses.length
     ? Math.round(stats.courses.reduce((s, c) => s + c.overall_mastery, 0) / stats.courses.length * 100)
     : 0;
+  // Show a dash rather than a fake 0 while the numbers are loading or failed to load.
+  const statValue = (n: number | undefined) => (stats ? String(n ?? 0) : '—');
   const courseCards = courses.map(c => ({
     id: c.course_code,
     title: c.course_name,
@@ -49,15 +54,36 @@ export default function StudentDashboard() {
           </div>
         </header>
 
-        <section className={styles.statsSection}>
+        <section className={styles.statsSection} aria-label="Your study stats" aria-busy={statsQuery.isLoading}>
           <div className={styles.radialWrapper}>
-            <RadialProgress percent={overall} label="OVERALL" />
+            <RadialProgress percent={overall} label="Overall" />
           </div>
 
-          <div className={styles.statGrid}>
-            <StatTile iconName="Flame" value={String(stats?.current_streak ?? 0)} label="Current Streak" accent="tertiary" />
-            <StatTile iconName="CheckCircle" value={String(stats?.active_days ?? 0)} label="Active Days" accent="primary" />
-            <StatTile iconName="Award" value={String(stats?.total_quizzes ?? 0)} label="Quizzes Taken" accent="secondary" />
+          <div className={styles.statColumn}>
+            {statsQuery.isError && (
+              <div className={styles.errorBox} role="alert">
+                <span>{getErrorMessage(statsQuery.error, "Couldn't load your stats.")}</span>
+                <button
+                  type="button"
+                  className={styles.retryBtn}
+                  onClick={() => statsQuery.refetch()}
+                  disabled={statsQuery.isFetching}
+                >
+                  {statsQuery.isFetching ? 'Retrying…' : 'Try again'}
+                </button>
+              </div>
+            )}
+            {/* Streak lives in the rewards card below (one source of truth), so it isn't repeated here. */}
+            <div className={styles.statGrid}>
+              <StatTile iconName="CheckCircle" value={statValue(stats?.active_days)} label="Active days" accent="primary" />
+              <StatTile iconName="Award" value={statValue(stats?.total_quizzes)} label="Quizzes taken" accent="secondary" />
+              <StatTile
+                iconName="BookOpen"
+                value={coursesQuery.data ? String(courses.length) : '—'}
+                label="Courses enrolled"
+                accent="tertiary"
+              />
+            </div>
           </div>
         </section>
 
@@ -68,14 +94,29 @@ export default function StudentDashboard() {
             <h2 className={styles.sectionTitle}>Continue Learning</h2>
           </div>
 
-          {isLoading ? (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 'var(--space-4)' }}>
-              {[1,2,3].map(i => (
-                <div key={i} style={{ height: 160, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container)', opacity: 0.5 }} />
-              ))}
+          {coursesQuery.isLoading ? (
+            <div className={styles.courseGrid} aria-busy="true" aria-label="Loading courses">
+              {[1, 2, 3].map(i => <div key={i} className={styles.skeletonCard} />)}
             </div>
-          ) : error ? (
-            <p className={styles.error}>{error.message}</p>
+          ) : coursesQuery.isError ? (
+            <div className={styles.errorBox} role="alert">
+              <span>{getErrorMessage(coursesQuery.error, "Couldn't load your courses.")}</span>
+              <button
+                type="button"
+                className={styles.retryBtn}
+                onClick={() => coursesQuery.refetch()}
+                disabled={coursesQuery.isFetching}
+              >
+                {coursesQuery.isFetching ? 'Retrying…' : 'Try again'}
+              </button>
+            </div>
+          ) : courseCards.length === 0 ? (
+            <div className={styles.emptyBox}>
+              <p className={styles.emptyTitle}>You aren&apos;t enrolled in any courses yet.</p>
+              <p className={styles.emptyText}>
+                Ask your administrator to enrol you in your courses. It will show up here as soon as you&apos;re enrolled.
+              </p>
+            </div>
           ) : (
             <div className={styles.courseGrid}>
               {courseCards.map(course => (

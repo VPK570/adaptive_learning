@@ -201,19 +201,36 @@
 }
 
 .ownerSelect {
-  padding: 4px 8px;
+  /* background-color (not the shorthand) keeps the global chevron image */
+  width: auto;
+  min-width: 180px;
+  max-width: 280px;
+  padding: 6px 32px 6px 10px;
+  background-position: right 8px center;
   border-radius: var(--radius-sm);
   border: 1px solid var(--color-outline-variant);
-  background: var(--color-surface-container-low);
+  background-color: var(--color-surface-container-low);
   color: var(--color-on-surface);
   font: var(--text-label-md);
+  text-overflow: ellipsis;
+}
+
+.ownerSelect:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .skeletonTile {
   height: 100px;
   border-radius: var(--radius-md);
   background-color: var(--color-surface-container);
-  animation: pulse 1.5s infinite;
+  /* keyframes must live in this module: CSS Modules rename the reference */
+  animation: adminPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes adminPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
 }
 
 .formStack {
@@ -274,8 +291,199 @@
   color: var(--color-on-surface);
 }
 
-.btnSecondary:hover {
+.btnSecondary:hover:not(:disabled) {
   background: var(--color-surface-container);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.fullRow {
+  grid-column: 1 / -1;
+}
+
+/* In-page section tabs (same look as the top-bar tabs) */
+.tabList {
+  display: flex;
+  gap: var(--space-6);
+  border-bottom: 1px solid var(--color-outline-variant);
+  margin-top: calc(-1 * var(--space-4));
+  overflow-x: auto;
+}
+
+.tabBtn {
+  position: relative;
+  padding: var(--space-3) 4px;
+  color: var(--color-on-surface-variant);
+  font: var(--text-label-md);
+  text-transform: uppercase;
+  white-space: nowrap;
+  transition: color var(--transition-fast);
+}
+
+.tabBtn:hover {
+  color: var(--color-on-surface);
+}
+
+.tabActive {
+  color: var(--color-primary);
+}
+
+.tabActive::after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background-color: var(--color-primary);
+  border-top-left-radius: 2px;
+  border-top-right-radius: 2px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.searchBox {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-container-low);
+  color: var(--color-outline);
+}
+
+.searchBox:focus-within {
+  border-color: var(--color-primary);
+}
+
+.searchBox input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 0;
+  border: none;
+  background: transparent;
+  color: var(--color-on-surface);
+  font: var(--text-body-md);
+  outline: none;
+}
+
+.toolbarSelect {
+  width: auto;
+  padding: 8px 36px 8px 12px;
+  background-position: right 10px center;
+  border-radius: var(--radius-sm);
+  font: var(--text-body-md);
+}
+
+.toolbarAction {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.resultCount {
+  font: var(--text-label-md);
+  color: var(--color-on-surface-variant);
+  margin-bottom: var(--space-2);
+}
+
+.linkBtn {
+  color: var(--color-primary);
+  font: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+}
+
+.confirmText {
+  font: var(--text-body-md);
+  color: var(--color-on-surface);
+}
+
+.hint {
+  font: var(--text-body-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.courseOptionName {
+  flex: 1;
+  min-width: 0;
+}
+
+.actionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.actionDanger {
+  color: var(--color-error);
+}
+
+.btnDanger {
+  padding: 8px 16px;
+  border-radius: var(--radius-sm);
+  font: var(--text-label-lg);
+  cursor: pointer;
+  border: none;
+  background: var(--color-error);
+  color: var(--color-on-error, #fff);
+}
+
+.btnDanger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.btnSecondary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.passwordField {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.passwordField > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.passwordField > button {
+  margin-top: 28px;
+  padding: 10px 12px;
+}
+
+.passwordRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.passwordValue {
+  flex: 1;
+  padding: 10px 12px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-container);
+  color: var(--color-on-background);
+  font-family: var(--font-mono, monospace);
+  user-select: all;
+  word-break: break-all;
 }
 
 @media (max-width: 1200px) {
