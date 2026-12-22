@@ -82,10 +82,26 @@ export interface DocumentFlagReason {
   excerpt: string;
 }
 
+/** Per-file topic coverage computed at ingest (#167); stored on the document row. */
+export interface TopicAnalysis {
+  topics: { topic_name: string; chunk_count: number; coverage_pct: number; page_min: number | null; page_max: number | null; depth: string }[];
+  module_coverage: { module: string; topics_total: number; topics_covered: number; coverage_pct: number }[];
+  extra_topics: { name: string; page_range: number[]; description: string }[];
+  total_chunks: number;
+  uncategorized_chunks: number;
+}
+
 export interface DocumentInfo {
   name: string;
   file_url?: string;
+  file_size?: number;
   doc_type?: string;
+  /** Topic coverage from ingest; null for documents ingested before it was stored. */
+  topic_analysis?: TopicAnalysis | null;
+  /** Topic the faculty tagged this file with ('' = auto-detected). */
+  topic?: string;
+  topic_id?: string;
+  created_at?: string | null;
   /** Instruction-like text was found at ingest; the document is still used. */
   flagged?: boolean;
   flag_reasons?: DocumentFlagReason[];
