@@ -29,6 +29,29 @@ export interface AdminUpdateUserRequest {
   password?: string;
 }
 
+export interface BulkEnrolResult {
+  course_code: string;
+  dry_run: boolean;
+  to_enrol: string[];
+  already_enrolled: string[];
+  unknown: string[];
+  not_student: { email: string; role: string }[];
+  invalid: string[];
+  duplicates: string[];
+  enrolled: number;
+}
+
+export interface CourseEnrolment {
+  email: string;
+  name: string;
+  user_id: string | null;
+  assigned_by: string | null;
+  created_at: string | null;
+}
+
+/** Most emails the backend accepts in one bulk enrolment. */
+export const MAX_BULK_ENROL = 1000;
+
 export const adminApi = {
   listUsers: () => api.get<AdminUser[]>('/admin/users').then(r => r.data),
   getStats: () => api.get<AdminStats>('/admin/stats').then(r => r.data),
@@ -40,4 +63,11 @@ export const adminApi = {
     api.delete<{ status: string; course_code: string }>(`/admin/courses/${encodeURIComponent(courseCode)}/owner`).then(r => r.data),
   setUserCourses: (userId: string, courseCodes: string[]) =>
     api.put<{ course_codes: string[] }>(`/admin/users/${userId}/courses`, { course_codes: courseCodes }).then(r => r.data),
+  /** Preview (dryRun) or apply a bulk enrolment. Only adds enrolments, never removes them. */
+  bulkEnrol: (courseCode: string, emails: string[], dryRun: boolean) =>
+    api.post<BulkEnrolResult>(`/admin/courses/${encodeURIComponent(courseCode)}/enrol`, { emails, dry_run: dryRun }).then(r => r.data),
+  listCourseEnrolments: (courseCode: string) =>
+    api.get<CourseEnrolment[]>(`/admin/courses/${encodeURIComponent(courseCode)}/enrolments`).then(r => r.data),
+  removeCourseEnrolment: (courseCode: string, email: string) =>
+    api.delete(`/admin/courses/${encodeURIComponent(courseCode)}/enrolments`, { params: { email } }).then(() => undefined),
 };
