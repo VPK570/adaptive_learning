@@ -124,6 +124,7 @@ export function BulkEnrolModal({ courses, initialCourse, onClose }: {
   const preview = (e: React.FormEvent) => {
     e.preventDefault();
     if (!courseCode) { setInputError('Pick a course.'); return; }
+    if (course && !course.owner_email) { setInputError('Assign a faculty owner to this course before enrolling students.'); return; }
     if (emails.length === 0) { setInputError('Paste at least one email address or upload a CSV.'); return; }
     if (emails.length > MAX_BULK_ENROL) {
       setInputError(`That's ${emails.length} entries. Enrol at most ${MAX_BULK_ENROL} at a time.`);
@@ -146,7 +147,9 @@ export function BulkEnrolModal({ courses, initialCourse, onClose }: {
           >
             <option value="" disabled>Select a course</option>
             {courses.map(c => (
-              <option key={c.course_code} value={c.course_code}>{c.course_name} ({c.course_code})</option>
+              <option key={c.course_code} value={c.course_code} disabled={!c.owner_email}>
+                {c.course_name} ({c.course_code}){!c.owner_email && ' · no faculty yet'}
+              </option>
             ))}
           </select>
         </div>
@@ -323,7 +326,11 @@ export function CourseStudentsModal({ course, onClose, onAddStudents }: {
           <p className={styles.resultCount} aria-live="polite">
             {isLoading || isError ? course.course_name : `${plural(data.length, 'student')} enrolled in ${course.course_name}`}
           </p>
-          <button type="button" className={`${styles.btnPrimary} ${styles.toolbarAction}`} onClick={onAddStudents}>
+          <button type="button" className={`${styles.btnPrimary} ${styles.toolbarAction}`}
+            onClick={onAddStudents}
+            disabled={!course.owner_email}
+            title={course.owner_email ? undefined : 'Assign a faculty owner first'}
+          >
             + Add students
           </button>
         </div>

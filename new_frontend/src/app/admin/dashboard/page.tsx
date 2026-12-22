@@ -598,7 +598,13 @@ export default function AdminDashboard() {
           <button type="button" className={styles.actionBtn} onClick={() => setStudentsCourse(row)}>
             View students
           </button>
-          <button type="button" className={styles.actionBtn} onClick={() => setBulkCourse(row.course_code)}>
+          <button
+            type="button"
+            className={styles.actionBtn}
+            onClick={() => setBulkCourse(row.course_code)}
+            disabled={!row.owner_email}
+            title={row.owner_email ? undefined : 'Assign a faculty owner first'}
+          >
             Bulk enrol
           </button>
         </div>
@@ -789,7 +795,7 @@ export default function AdminDashboard() {
                 type="button"
                 onClick={() => setBulkCourse('')}
                 className={`${styles.btnPrimary} ${styles.toolbarAction}`}
-                disabled={courses.length === 0}
+                disabled={!courses.some(c => c.owner_email)}
               >
                 + Bulk enrol
               </button>

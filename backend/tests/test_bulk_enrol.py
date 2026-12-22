@@ -19,8 +19,8 @@ async def seeded(make_user):
     await make_user("s2@test.com", "student")
     await make_user("s3@test.com", "student")
     await make_user("fac@test.com", "faculty")
-    await create_course("BULK1", "Bulk", "d")
-    await create_course("OTHER1", "Other", "d")
+    await create_course("BULK1", "Bulk", "d", owner_email="fac@test.com")
+    await create_course("OTHER1", "Other", "d", owner_email="fac@test.com")
     await set_enrollments("s3@test.com", ["BULK1"])
     await set_enrollments("s2@test.com", ["OTHER1"])
     return admin
@@ -113,3 +113,14 @@ async def test_batch_cap(seeded):
                            headers=auth_headers(seeded))
         assert ok.status_code == 200
         assert len(ok.json()["unknown"]) == MAX_BULK_ENROL
+
+
+@pytest.mark.asyncio
+async def test_unowned_course_refused(seeded):
+    await create_course("NOFAC1", "No faculty", "d")
+    async with _client() as ac:
+        r = await ac.post("/admin/courses/NOFAC1/enrol", json={"emails": ["s1@test.com"]},
+                          headers=auth_headers(seeded))
+        assert r.status_code == 400
+        assert "faculty owner" in r.json()["detail"]
+    assert "NOFAC1" not in await get_enrolled_course_codes("s1@test.com")

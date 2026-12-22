@@ -130,8 +130,14 @@ async def bulk_enroll(
     """
     db = await get_db()
     code = validate_course_code(course_code)
-    if not await db.query("SELECT course_code FROM course WHERE course_code = $code LIMIT 1", {"code": code}):
+    course = await db.query(
+        "SELECT course_code, owner_email FROM course WHERE course_code = $code LIMIT 1", {"code": code}
+    )
+    if not course:
         raise LookupError(f"Course {code} not found")
+    if not course[0].get("owner_email"):
+        # Students join a course only once a faculty owns it.
+        raise ValueError(f"Assign a faculty owner to {code} before enrolling students")
 
     seen: set[str] = set()
     emails: List[str] = []
@@ -197,8 +203,14 @@ async def bulk_enroll(
 async def list_course_enrollments(course_code: str) -> List[Dict[str, Any]]:
     db = await get_db()
     code = validate_course_code(course_code)
-    if not await db.query("SELECT course_code FROM course WHERE course_code = $code LIMIT 1", {"code": code}):
+    course = await db.query(
+        "SELECT course_code, owner_email FROM course WHERE course_code = $code LIMIT 1", {"code": code}
+    )
+    if not course:
         raise LookupError(f"Course {code} not found")
+    if not course[0].get("owner_email"):
+        # Students join a course only once a faculty owns it.
+        raise ValueError(f"Assign a faculty owner to {code} before enrolling students")
     rows = await db.query(
         "SELECT student_id, assigned_by, created_at FROM enrollment WHERE course_code = $code ORDER BY student_id",
         {"code": code},
