@@ -72,12 +72,12 @@ In local development (`make dev-*`) there is no Caddy: the Next dev server on :3
 | Reranking (optional) | Self-hosted (`RERANK_ENABLED`) | Optional cross-encoder reranker via `RERANK_URL` |
 
 ### Chat Pipeline (`query_engine.QueryEngine.query_stream`)
-1. **Plan** (`planner.py`) — one small structured LLM call (topic names + doc titles only, no chunk text): course-scope gate, intent (`concept`, `problem_help`, `answer_seeking`, `exam_help`, `meta`, `off_topic`), syllabus topic, question Bloom level, standalone search queries (resolves follow-ups from history). Deterministic regex backstop for answer-seeking / live-exam requests that the LLM label cannot override; full heuristic fallback if the LLM fails. Its relevance verdict is one of the scope layers below; it no longer writes the refusal text.
+1. **Plan** (`planner.py`) — one small structured LLM call (topic names + doc titles only, no chunk text): course-scope gate, intent (`concept`, `problem_help`, `answer_seeking`, `exam_help`, `meta`, `off_topic`), syllabus topic, question Bloom level, standalone search queries (resolves follow-ups from history). Deterministic regex backstop for answer-seeking / live-exam requests that the LLM label cannot override; full heuristic fallback if the LLM fails or exceeds `PLANNER_TIMEOUT`. Its relevance verdict is one of the scope layers below; it no longer writes the refusal text.
 2. **Learner snapshot** — forgetting-adjusted topic mastery, evidence count, Bloom frontier, weak prerequisites (`knowledge_state.py`).
 3. **Policy** (`tutor_policy.py`) — deterministic strategy: `refuse_exam`, `integrity_scaffold`, `prerequisite_review`, `worked_example`, `scaffolded_explanation`, `socratic`, `challenge`, `explain_then_check`, `conversational`. Emitted as the `thinking` line and stored as a trace on `query_log`.
 4. **Retrieval** — one batched embedding call for all search queries, then hybrid BM25 + HNSW vector + curriculum + image search with RRF. Falls back to BM25-only if the embedding server is down.
 5. **Generation** — bounded by `TUTOR_MAX_TOKENS` and a prompt char budget sized for the 8k self-hosted model. Concept answers stream; problem-solving / answer-seeking answers are buffered.
-6. **Output guardrails** (`guardrails.py`) — deterministic leakage score (final-answer phrases, long code blocks, complete step lists ending in a result, weighted by intent) + one LLM check for grounding and "hands over a full solution". Leaking parts are redacted (final results, long code bodies) keeping the scaffolding; if nothing targeted can be removed, the tail is withheld. Answers with no retrieved material are flagged as general knowledge.
+6. **Output guardrails** (`guardrails.py`) — deterministic leakage score (final-answer phrases, long code blocks, complete step lists ending in a result, weighted by intent) + one LLM check for grounding and "hands over a full solution". Leaking parts are redacted (final results, long code bodies) keeping the scaffolding; if nothing targeted can be removed, the tail is withheld. A bare follow-up ("continue", "why?") to a problem is held to that problem's intent. No usable verdict within `VERIFIER_TIMEOUT` marks the answer unverified. Answers with no retrieved material are flagged as general knowledge.
 7. **Citations** — cited sources resolved to PDF links.
 
 ### Scope guardrails (issue #103)
@@ -117,7 +117,11 @@ A syllabus becomes **modules -> topics** plus **course outcomes (COs) mapped to 
 7. **Review** — the ingest stores chunks + a `curriculum_draft` in one transaction. `POST /curriculum/approve` writes `course_module`, `course_topic` (with `module_no`, `source_quote`), `topic_prerequisite` and `course_outcome` in one transaction; reject deletes the draft only.
 
 ### Knowledge Tracing (`knowledge_state.py`)
-Per (student, course, topic, Bloom level): Bayesian Knowledge Tracing with source-specific slip/guess (quiz, quiz retake, flashcard), plus a forgetting curve `R = 0.9^(Δt / (S·f))` where `S` is per-topic stability (FSRS-style growth on successful recall, shrink on lapse) and `f` is a **per-student forgetting scale** learned from prediction error after gaps (`learner_profile`). `next_review_at` is set at update time; `adaptive.py` builds the due-review queue and adaptive quiz selection. Only server-graded evidence (quiz/flashcards) updates mastery; chat feedback does not.
+Per (student, course, topic, Bloom level): Bayesian Knowledge Tracing with source-specific slip/guess (quiz, quiz retake, flashcard), plus a forgetting curve `R = 0.9^(Δt / (S·f))` where `S` is per-topic stability (FSRS-style growth on successful recall, scaled by the spacing since the last review so one sitting cannot schedule the next review months away; shrink on lapse) and `f` is a **per-student forgetting scale** learned from prediction error after gaps (`learner_profile`). `next_review_at` is set at update time; `adaptive.py` builds the due-review queue and adaptive quiz selection. Only server-graded evidence (quiz/flashcards) updates mastery; chat feedback does not.
+
+A mastered Bloom level implies the untried levels below it only after `SKIP_MIN_CORRECT` (4) right answers there; until then the student is asked at the lower level.
+
+**Evidence context** (`evidence.py`, migration 0007): every mastery update writes a `question_log` row with the item, `p_before`, `p_predicted` (the P(correct) the model expected), `p_after`, and `evidence`: tutor help in the 24 h before the answer (on the topic and in the course), answer time, quiz or session id. It is recorded only, so that other learner models can be replayed and compared on the same answers. `evidence.help_known = false` means the lookup failed, not that there was no help.
 
 ### Performance / capacity
 - LLM calls per chat message: planner (small) + answer + verifier (small), plus the gatekeeper (tiny) only for gray-zone or disagreeing questions. The old pipeline made 5 sequential calls, including a "strategy" call that re-sent the full context.
@@ -150,4 +154,4 @@ Auth is enforced via middleware in `server.py` that validates Bearer JWT tokens 
 - No database abstraction layer — direct SurrealQL in every module
 - `knowledge_state.update_state()` is serialized with per-key in-process locks (safe with one API process; needs a DB-level upsert before running multiple API replicas)
 - Unwired backend module: `gap_detection.should_trigger_diagnostic()`
-- Several backend endpoints lack frontend UI wiring (e.g. `GET /admin/metrics`, `GET /analytics/gaps`, `/faculty/generate` is not linked in sidebar)
+- Several backend endpoints lack frontend UI wiring (e.g. `GET /admin/metrics`, `GET /analytics/gaps`)

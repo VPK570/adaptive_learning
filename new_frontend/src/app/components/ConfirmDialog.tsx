@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useId, useState } from 'react';
-import { Trash2 } from 'lucide-react';
 import Modal from './Modal';
-import fieldStyles from './FormField.module.css';
+import { Button, Notice } from './ui';
+import FormField from './FormField';
 import styles from './ConfirmDialog.module.css';
 
 /**
@@ -17,7 +17,6 @@ export default function ConfirmDialog({
   title,
   children,
   confirmLabel = 'Delete',
-  busyLabel = 'Deleting…',
   busy = false,
   error = '',
   confirmText,
@@ -28,13 +27,11 @@ export default function ConfirmDialog({
   title: string;
   children: React.ReactNode;
   confirmLabel?: string;
-  busyLabel?: string;
   busy?: boolean;
   error?: string;
   confirmText?: string;
 }) {
   const formId = useId();
-  const inputId = useId();
   const [typed, setTyped] = useState('');
   // Start empty each time the dialog opens.
   const [wasOpen, setWasOpen] = useState(isOpen);
@@ -59,54 +56,25 @@ export default function ConfirmDialog({
       busy={busy}
       footer={
         <>
-          <button type="button" className={styles.cancelBtn} onClick={onClose} disabled={busy}>Cancel</button>
-          <button type="submit" form={formId} className={styles.dangerBtn} disabled={busy || !matches} aria-busy={busy}>
-            {busy ? busyLabel : confirmLabel}
-          </button>
+          <Button onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button type="submit" form={formId} variant="danger" busy={busy} disabled={busy || !matches}>{confirmLabel}</Button>
         </>
       }
     >
       <form id={formId} className={styles.body} onSubmit={submit} noValidate>
-        {error && <p className={styles.error} role="alert">{error}</p>}
+        {error && <Notice>{error}</Notice>}
         {children}
         {confirmText && (
-          <div className={fieldStyles.fieldWrapper}>
-            <label htmlFor={inputId} className={fieldStyles.label}>
-              Type <strong className={styles.code}>{confirmText}</strong> to confirm
-            </label>
-            <input
-              id={inputId}
-              className={fieldStyles.input}
-              value={typed}
-              onChange={e => setTyped(e.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={busy}
-            />
-          </div>
+          <FormField
+            label={<>Type <strong>{confirmText}</strong> to confirm</>}
+            value={typed}
+            onChange={e => setTyped(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            disabled={busy}
+          />
         )}
       </form>
     </Modal>
-  );
-}
-
-/** Small trash-can button for list rows and cards. */
-export function DeleteIconButton({ label, onClick, disabled = false, className = '' }: {
-  label: string;
-  onClick: () => void;
-  disabled?: boolean;
-  className?: string;
-}) {
-  return (
-    <button
-      type="button"
-      className={`${styles.iconBtn} ${className}`}
-      onClick={onClick}
-      disabled={disabled}
-      aria-label={label}
-      title={label}
-    >
-      <Trash2 size={16} aria-hidden="true" />
-    </button>
   );
 }

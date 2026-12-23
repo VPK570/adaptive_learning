@@ -124,6 +124,8 @@ class TestIngestRetry:
         monkeypatch.setattr(tasks.random, "uniform", lambda a, b: 1.0)
         persisted, retrying, retry_calls = [], [], []
         monkeypatch.setattr(tasks, "_persist_outcome", lambda tid, status, **kw: persisted.append(status))
+        monkeypatch.setattr(tasks, "_task_record", lambda tid: None)
+        monkeypatch.setattr("app.courses.course_exists", AsyncMock(return_value=True))
         monkeypatch.setattr(tasks, "_mark_retrying", lambda tid, msg: retrying.append(msg))
         monkeypatch.setattr(tasks, "_remove_if_unreferenced",
                             AsyncMock(side_effect=lambda fp: tasks._remove_upload(fp)))

@@ -51,22 +51,37 @@ async def upload_image(
     image_id = f"{safe_session}/{uuid.uuid4().hex}{ext}"
     dest = upload_dir / image_id
     total = len(head)
-    with open(dest, "wb") as f:
-        f.write(head)
-        while chunk := await file.read(8192):
-            total += len(chunk)
-            if total > MAX_IMAGE_SIZE:
-                f.close()
-                dest.unlink(missing_ok=True)
-                raise HTTPException(status_code=413, detail="File exceeds 5MB limit")
-            f.write(chunk)
     try:
+        with open(dest, "wb") as f:
+            f.write(head)
+            while chunk := await file.read(64 * 1024):
+                total += len(chunk)
+                if total > MAX_IMAGE_SIZE:
+                    raise HTTPException(status_code=413, detail="File exceeds 5MB limit")
+                f.write(chunk)
         record = await chat_images.create_record(image_id, user_id, course_code, safe_session, str(dest))
-    except Exception:
+    except BaseException:  # too large, disk full, DB down or client gone: keep no orphan file
         dest.unlink(missing_ok=True)
         raise
     logger.info("Uploaded image %s (%d bytes, %s)", image_id, total, mime)
     return {"image_id": image_id, "url": chat_images.signed_url(record)}
+
+
+@router.get("/chat/images/{session_id}/{file_name}/url")
+async def refresh_image_url(
+    session_id: str,
+    file_name: str,
+    user: dict = Depends(get_current_user_from_request),
+):
+    """A fresh signed URL for one of the caller's images: the old one expires while a chat stays open.
+
+    Not under /chat-images/, whose GETs skip the bearer-token check.
+    """
+    record = await chat_images.get_record(f"{session_id}/{file_name}")
+    if not record or not user.get("email") or record["user_id"] != user["email"]:
+        raise HTTPException(status_code=404, detail="Image not found")
+    await ensure_course_access(user, record["course_code"])
+    return {"url": chat_images.signed_url(record)}
 
 
 @router.get("/chat-images/{session_id}/{file_name}")

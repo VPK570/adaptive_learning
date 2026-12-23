@@ -96,16 +96,19 @@ async def test_retake_latency_from_save_and_history_groups_retakes(surreal_db):
     qid = await new_draft(qs=questions(prefix="Group"))
     async with api_client() as ac:
         first = (await ac.post("/quiz/save", json=save_body(qid, [0, 0, 0]))).json()["id"]
-        body = save_body(first, [0, 1, -1])
+        async def start_retake(quiz_id):
+            return (await ac.post(f"/quiz/saved/{quiz_id}/retake")).json()["quiz_id"]
+
+        body = save_body(await start_retake(first), [0, 1, -1])
         body["questions"][0]["latency_ms"] = 2000
         body["questions"][1]["latency_ms"] = 10**9
         body["questions"][2]["latency_ms"] = 5000  # unanswered: its time is not kept
         retake = (await ac.post("/quiz/save", json=body)).json()
-        second = await ac.post("/quiz/save", json=save_body(retake["id"], [0, 1, 2]))
+        second = await ac.post("/quiz/save", json=save_body(await start_retake(retake["id"]), [0, 1, 2]))
         other = (await ac.post("/quiz/save", json=save_body(await new_draft(), [0, 0, 0]))).json()["id"]
         listed = (await ac.get("/quiz/saved", params={"course": COURSE})).json()
 
-    assert [q["latency_ms"] for q in retake["questions"]] == [2000, 600_000, None]
+    assert [q.get("latency_ms") for q in retake["questions"]] == [2000, 600_000, None]
     assert retake["avg_latency_ms"] == 301_000
     roots = {r["id"]: r["root_id"] for r in listed}
     assert roots[first] == first and roots[retake["id"]] == first and roots[second.json()["id"]] == first

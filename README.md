@@ -65,6 +65,9 @@ Open **http://localhost**. Caddy on port 80 is the only published entry point an
 
 These are created automatically on startup:
 
+Created at startup when `ENV=development` (the default). Set `ENV=production` on any server other people
+can reach.
+
 | Email | Password | Role |
 |---|---|---|
 | `student@test.com` | `password123` | student |

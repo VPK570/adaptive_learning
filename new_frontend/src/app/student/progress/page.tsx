@@ -1,223 +1,157 @@
 "use client";
 
-import React, { useMemo } from 'react';
+import React from 'react';
 import Link from 'next/link';
-import { useQuery, useQueries } from '@tanstack/react-query';
-import { ChevronRight } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import AppShell from '@/app/components/AppShell';
-import StatTile from '@/app/components/StatTile';
-import { coursesApi } from '@/lib/api/courses';
+import { ButtonLink, CoursePicker, Empty, Loading, Mark, Notice, PageHead } from '@/app/components/ui';
 import { analyticsApi } from '@/lib/api/analytics';
+import { coursesApi } from '@/lib/api/courses';
 import { getErrorMessage } from '@/lib/errors';
+import { markerFor } from '@/lib/markers';
+import { courseHref, courseMapQuery, practiceHref, reviewQueueQuery, useCourseChoice, useCourses, useMyStats } from '@/lib/queries';
 import styles from './Progress.module.css';
 
-type CourseItem = { course: string; text: string };
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-function ErrorBox({ message, onRetry, retrying }: { message: string; onRetry: () => void; retrying: boolean }) {
-  return (
-    <div className={styles.errorBox} role="alert">
-      <span>{message}</span>
-      <button type="button" className={styles.retryBtn} onClick={onRetry} disabled={retrying}>
-        {retrying ? 'Retrying…' : 'Try again'}
-      </button>
-    </div>
-  );
-}
+/** The syllabus as a page of notes: each topic highlighted as far as the student knows it. */
+export default function ProgressPage() {
+  const coursesQuery = useCourses();
+  const courses = coursesQuery.data ?? [];
+  const [code, setCode] = useCourseChoice(courses);
+  const stats = useMyStats().data;
 
-function dedupe(items: CourseItem[]) {
-  const seen = new Set<string>();
-  return items.filter(i => {
-    const key = `${i.course}\u0000${i.text}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
+  const map = useQuery({ ...courseMapQuery(code), enabled: !!code });
+  const curriculum = useQuery({
+    queryKey: ['curriculum', code],
+    queryFn: () => coursesApi.getCurriculum(code),
+    enabled: !!code,
+    staleTime: 300_000,
   });
-}
-
-export default function LearningProgress() {
-  const coursesQuery = useQuery({
-    queryKey: ['courses'],
-    queryFn: ({ signal }) => coursesApi.list(signal),
+  const review = useQuery({ ...reviewQueueQuery(code), enabled: !!code });
+  const analytics = useQuery({
+    queryKey: ['analytics', code],
+    queryFn: ({ signal }) => analyticsApi.getMy(code, signal),
+    enabled: !!code,
     staleTime: 30_000,
   });
-  const courses = useMemo(() => coursesQuery.data ?? [], [coursesQuery.data]);
 
-  const analyticsResults = useQueries({
-    queries: courses.map(c => ({
-      queryKey: ['analytics', c.course_code],
-      queryFn: ({ signal }: { signal: AbortSignal }) => analyticsApi.getMy(c.course_code, signal),
-      staleTime: 30_000,
-    })),
-  });
-
-  const { weakTopics, revisionItems, loading, failed } = useMemo(() => {
-    const topics: CourseItem[] = [];
-    const revisions: CourseItem[] = [];
-    const failedResults: typeof analyticsResults = [];
-    analyticsResults.forEach((result, i) => {
-      const course = courses[i]?.course_code ?? '';
-      if (result.isError) failedResults.push(result);
-      (result.data?.weak_topics ?? []).forEach(text => topics.push({ course, text }));
-      (result.data?.suggested_revision ?? []).forEach(text => revisions.push({ course, text }));
-    });
-    return {
-      weakTopics: dedupe(topics),
-      revisionItems: dedupe(revisions),
-      loading: coursesQuery.isLoading || analyticsResults.some(r => r.isLoading),
-      failed: failedResults,
-    };
-  }, [analyticsResults, courses, coursesQuery.isLoading]);
-
-  const retryAnalytics = () => failed.forEach(r => r.refetch());
-  const retryingAnalytics = failed.some(r => r.isFetching);
-  const analyticsError = failed.length > 0
-    ? (failed.length === analyticsResults.length
-      ? getErrorMessage(failed[0].error, "Couldn't load your progress.")
-      : `Couldn't load progress for ${failed.length} of ${analyticsResults.length} courses.`)
-    : null;
-
-  const statsQuery = useQuery({
-    queryKey: ['my-stats'],
-    queryFn: ({ signal }) => analyticsApi.getMyStats(signal),
-    staleTime: 30_000,
-    refetchOnWindowFocus: true,
-  });
-  const stats = statsQuery.data;
-
-  const overallPct = stats?.courses.length
-    ? Math.round(stats.courses.reduce((s, c) => s + c.overall_mastery, 0) / stats.courses.length * 100)
-    : 0;
-
-  const statTiles = [
-    { icon: 'Award', value: stats ? `${overallPct}%` : '—', label: 'Overall mastery', accent: 'primary' as const },
-    { icon: 'Clock', value: stats ? String(stats.active_days ?? 0) : '—', label: 'Active days', accent: 'secondary' as const },
-    { icon: 'BookOpen', value: coursesQuery.data ? String(courses.length) : '—', label: 'Courses enrolled', accent: 'tertiary' as const },
-  ];
-
-  const noCourses = coursesQuery.isSuccess && courses.length === 0;
+  const colour = markerFor(code, courses.map(c => c.course_code));
+  const due = new Set(review.data?.due.map(d => d.topic));
+  const topics = map.data?.topics ?? [];
+  const moduleNos = [...new Set(topics.map(t => t.module_no))].sort((a, b) => (a ?? 999) - (b ?? 999));
+  const moduleTitle = (no: number | null) =>
+    curriculum.data?.modules.find(m => m.module_no === no)?.title ?? (no === null ? 'Other topics' : `Module ${no}`);
+  const mastered = topics.filter(t => t.status === 'mastered').length;
+  const weak = [...new Set(analytics.data?.weak_topics ?? [])];
+  const revise = [...new Set(analytics.data?.suggested_revision ?? [])];
 
   return (
-    <AppShell
-      navRole="student"
-      activeNavKey="progress"
-      topBarVariant="search"
-    >
-      <div className={styles.container}>
-        <header className={styles.header}>
-          <h1 className={styles.pageTitle}>Learning Progress</h1>
-          <p className={styles.pageSubtitle}>Track your growth, identify weak spots, and focus your study time.</p>
-        </header>
+    <AppShell role="student" nav="progress">
+      <PageHead title="Progress">
+        {stats ? `You’ve studied on ${plural(stats.active_days, 'day')} and taken ${stats.total_quizzes} ${stats.total_quizzes === 1 ? 'quiz' : 'quizzes'}.` : ' '}
+      </PageHead>
 
-        {statsQuery.isError && (
-          <ErrorBox
-            message={getErrorMessage(statsQuery.error, "Couldn't load your stats.")}
-            onRetry={() => statsQuery.refetch()}
-            retrying={statsQuery.isFetching}
-          />
-        )}
+      {coursesQuery.isError ? (
+        <Notice onRetry={() => coursesQuery.refetch()} retrying={coursesQuery.isFetching}>
+          {getErrorMessage(coursesQuery.error, 'Couldn’t load your courses.')}
+        </Notice>
+      ) : coursesQuery.isSuccess && courses.length === 0 ? (
+        <Empty title="You aren’t enrolled in any courses yet">
+          Ask your administrator to enrol you, then your progress shows up here.
+        </Empty>
+      ) : (
+        <>
+          <CoursePicker courses={courses} value={code} onChange={setCode} />
 
-        <section className={styles.statsRow} aria-label="Your study stats" aria-busy={statsQuery.isLoading}>
-          {statTiles.map(stat => (
-            <StatTile key={stat.label} iconName={stat.icon} value={stat.value} label={stat.label} accent={stat.accent} />
-          ))}
-        </section>
-
-        {coursesQuery.isError ? (
-          <ErrorBox
-            message={getErrorMessage(coursesQuery.error, "Couldn't load your courses.")}
-            onRetry={() => coursesQuery.refetch()}
-            retrying={coursesQuery.isFetching}
-          />
-        ) : noCourses ? (
-          <div className={styles.emptyBox}>
-            <p className={styles.emptyText}>
-              You aren&apos;t enrolled in any courses yet. Ask your administrator to enrol you, then your progress shows up here.
-            </p>
-            <Link href="/student/dashboard" className={styles.actionLink}>
-              Go to dashboard <ChevronRight size={16} aria-hidden="true" />
-            </Link>
-          </div>
-        ) : (
-          <>
-            {analyticsError && (
-              <ErrorBox message={analyticsError} onRetry={retryAnalytics} retrying={retryingAnalytics} />
-            )}
-
-            <section className={styles.middleRow}>
-              <div className={styles.topicsColumn}>
-                <h2 className={styles.sectionTitle}>Weak Topics</h2>
-                {loading ? (
-                  <div className={styles.skeletonList} aria-busy="true" aria-label="Loading weak topics">
-                    {[1, 2, 3].map(i => <div key={i} className={styles.skeletonRow} />)}
-                  </div>
-                ) : (
-                  <div className={styles.topicsList}>
-                    {weakTopics.length === 0 ? (
-                      <div className={styles.emptyBox}>
-                        <p className={styles.emptyText}>
-                          {analyticsError
-                            ? 'Nothing to show for the courses that loaded.'
-                            : 'No weak topics yet. Take a quiz so we can find where to focus.'}
-                        </p>
-                        <Link href="/student/quiz" className={styles.actionLink}>
-                          Take a quiz <ChevronRight size={16} aria-hidden="true" />
-                        </Link>
-                      </div>
-                    ) : (
-                      weakTopics.map(topic => (
-                        <div key={`${topic.course}-${topic.text}`} className={styles.topicItem}>
-                          <div className={styles.topicText}>
-                            <span className={styles.topicName}>{topic.text}</span>
-                            <span className={styles.courseTag}>{topic.course}</span>
-                          </div>
-                          <Link
-                            href={`/student/quiz?course=${encodeURIComponent(topic.course)}&topic=${encodeURIComponent(topic.text)}`}
-                            className={styles.actionLink}
-                          >
-                            Practice <ChevronRight size={16} aria-hidden="true" />
-                          </Link>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-            </section>
-
-            <section className={styles.revisionSection}>
-              <h2 className={styles.sectionTitle}>Recommended for Revision</h2>
-              {loading ? (
-                <div className={styles.skeletonCards} aria-busy="true" aria-label="Loading revision suggestions">
-                  {[1, 2, 3].map(i => <div key={i} className={styles.skeletonCard} />)}
-                </div>
-              ) : revisionItems.length === 0 ? (
-                <div className={styles.emptyBox}>
-                  <p className={styles.emptyText}>
-                    No revision suggestions yet. Ask the tutor questions in a course and suggestions will appear here.
-                  </p>
-                  <Link href="/student/dashboard" className={styles.actionLink}>
-                    Open a course <ChevronRight size={16} aria-hidden="true" />
-                  </Link>
-                </div>
+          <div className={styles.layout}>
+            <section aria-labelledby="map-title">
+              <h2 id="map-title" className={styles.sectionTitle}>
+                {map.data && topics.length > 0
+                  ? `You know ${Math.round(map.data.overall_mastery * 100)}% of this course`
+                  : 'What you know'}
+              </h2>
+              {map.isError ? (
+                <Notice onRetry={() => map.refetch()} retrying={map.isFetching}>
+                  {getErrorMessage(map.error, 'Couldn’t load your topics.')}
+                </Notice>
+              ) : !map.data ? (
+                <Loading label="Loading topics" lines={7} />
+              ) : topics.length === 0 ? (
+                <Empty>This course has no syllabus yet. Topics show up here once your faculty adds one.</Empty>
               ) : (
-                <div className={styles.revisionGrid}>
-                  {revisionItems.map(item => (
-                    <div key={`${item.course}-${item.text}`} className={styles.revisionCard}>
-                      <div className={styles.revisionContent}>
-                        <span className={styles.courseTag}>{item.course}</span>
-                        <p className={styles.revisionNote}>{item.text}</p>
-                      </div>
-                      <Link href={`/student/courses/${encodeURIComponent(item.course)}`} className={styles.actionLink}>
-                        Review <ChevronRight size={16} aria-hidden="true" />
-                      </Link>
+                <>
+                  <p className={styles.key}>
+                    {mastered > 0 && `${mastered} of ${topics.length} topics mastered. `}
+                    The highlighter shows how much of each topic you know. Pick one to practise it.
+                  </p>
+                  {moduleNos.map(no => (
+                    <div key={no ?? 'other'} className={styles.module}>
+                      <h3 className={styles.moduleTitle}>{moduleTitle(no)}</h3>
+                      <ul className={styles.topics}>
+                        {topics.filter(t => t.module_no === no).map(t => (
+                          <li key={t.topic_id}>
+                            <Link href={practiceHref(code, t.topic_name)} className={styles.topic}>
+                              <Mark value={t.mastery_score} colour={colour}>{t.topic_name}</Mark>
+                              <span className={styles.pct}>
+                                {t.attempts > 0 || t.mastery_score > 0 ? `${Math.round(t.mastery_score * 100)}%` : 'New'}
+                                {due.has(t.topic_id) && <strong>, review due</strong>}
+                              </span>
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   ))}
-                </div>
+                </>
               )}
             </section>
-          </>
-        )}
-      </div>
+
+            <aside className={styles.aside}>
+              {analytics.isError ? (
+                <Notice onRetry={() => analytics.refetch()} retrying={analytics.isFetching}>
+                  {getErrorMessage(analytics.error, 'Couldn’t load your weak topics.')}
+                </Notice>
+              ) : analytics.isLoading ? (
+                <Loading label="Loading weak topics" lines={3} />
+              ) : (
+                <>
+                  <section>
+                    <h2 className={styles.sectionTitle}>Weak topics</h2>
+                    {weak.length === 0 ? (
+                      <Empty action={<ButtonLink size="sm" href={`/student/quiz?course=${encodeURIComponent(code)}`}>Take a quiz</ButtonLink>}>
+                        None found yet. Quizzes show where you slip.
+                      </Empty>
+                    ) : (
+                      <ul className={styles.rows}>
+                        {weak.map(t => (
+                          <li key={t}>
+                            <span>{t}</span>
+                            <ButtonLink size="sm" href={practiceHref(code, t)} aria-label={`Practise ${t}`}>Practise</ButtonLink>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                  {revise.length > 0 && (
+                    <section>
+                      <h2 className={styles.sectionTitle}>Worth asking the tutor about</h2>
+                      <ul className={styles.rows}>
+                        {revise.map(t => (
+                          <li key={t}>
+                            <span>{t}</span>
+                            <ButtonLink size="sm" href={`${courseHref(code)}?ask=${encodeURIComponent(`Help me revise: ${t}`)}`} aria-label={`Ask about ${t}`}>Ask</ButtonLink>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+                </>
+              )}
+            </aside>
+          </div>
+        </>
+      )}
     </AppShell>
   );
 }

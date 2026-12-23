@@ -3,15 +3,15 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import AppShell from '@/app/components/AppShell';
-import StatTile from '@/app/components/StatTile';
-import CourseCard from '@/app/components/CourseCard';
+import { Button, ButtonLink, Empty, Loading, Notice, PageHead } from '@/app/components/ui';
+import { markerFor, markerVar } from '@/lib/markers';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { coursesApi } from '@/lib/api/courses';
 import type { Course } from '@/lib/api/types';
 import AddCourseModal from './AddCourseModal';
-import EditCourseModal from './EditCourseModal';
 import DeleteCourseDialog from './DeleteCourseDialog';
-import { Plus, Wand2 } from 'lucide-react';
+import EditCourseModal from './EditCourseModal';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
 import styles from './Faculty.module.css';
 
 export default function FacultyDashboard() {
@@ -20,95 +20,70 @@ export default function FacultyDashboard() {
   const [deleting, setDeleting] = useState<Course | null>(null);
   const queryClient = useQueryClient();
 
-  const { data: courses = [], isLoading, isError, isFetching, refetch } = useQuery({
+  const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['courses', 'faculty'],
     queryFn: ({ signal }) => coursesApi.list(signal),
     staleTime: 30_000,
   });
 
-  const courseCards = courses.map(c => ({
-    code: c.course_code,
-    title: c.course_name,
-    students: c.student_count ?? 0,
-    docCount: c.doc_count ?? 0,
-  }));
+  const courses = data ?? [];
+  // Only when there is nothing to show: a failed background refresh keeps the loaded courses.
+  const loadFailed = !data && !isLoading;
 
-  // student_count is per-course enrollments; summing counts a student once per course,
-  // so label the tile as enrollments rather than distinct students.
-  const totalEnrollments = courses.reduce((s, c) => s + (c.student_count || 0), 0);
-  const totalQueries = courses.reduce((s, c) => s + (c.total_queries || 0), 0);
-  const avgEngagement = courses.length ? Math.round(totalQueries / courses.length) : 0;
+  const codes = courses.map(c => c.course_code);
 
   return (
-    <AppShell
-      navRole="faculty"
-      activeNavKey="dashboard"
-    >
-      <div className={styles.container}>
-        <header className={styles.header}>
-          <div className={styles.welcomeBlock}>
-            <h1 className={styles.greeting}>Faculty Dashboard</h1>
-            <p className={styles.subtitle}>Overview of your courses and materials.</p>
-          </div>
-          <div className={styles.headerActions}>
-            {courses.length > 0 && (
-              <Link href="/faculty/generate" className={styles.secondaryBtn}>
-                <Wand2 size={18} />
-                Generate Paper
-              </Link>
-            )}
-            <button type="button" className={styles.addBtn} onClick={() => setShowAddModal(true)}>
-              <Plus size={18} />
-              Add Course
-            </button>
-          </div>
-        </header>
+    <AppShell role="faculty" nav="home">
+      <PageHead
+        title="Your courses"
+        actions={<Button variant="primary" onClick={() => setShowAddModal(true)}><Plus size={18} aria-hidden="true" />Add course</Button>}
+      >
+        Upload notes and the tutor answers from them.
+      </PageHead>
 
-        <section className={styles.statsRow}>
-          <StatTile iconName="Users" value={isLoading ? '—' : String(totalEnrollments)} label="Enrollments" accent="primary" />
-          <StatTile iconName="BookOpen" value={isLoading ? '—' : String(courses.length)} label="Courses" accent="secondary" />
-          <StatTile iconName="Activity" value={isLoading ? '—' : String(avgEngagement)} label="Student questions / course" accent="tertiary" />
-        </section>
-
-        <section className={styles.coursesSection}>
-          <h2 className={styles.sectionTitle}>Your Courses</h2>
-          {isLoading ? (
-            <div className={styles.courseGrid} aria-busy="true">
-              {[1,2,3].map(i => <div key={i} className={styles.skeletonCard} />)}
-            </div>
-          ) : isError ? (
-            <div className={styles.emptyBox} role="alert">
-              <p className={styles.emptyTitle}>Couldn&apos;t load your courses.</p>
-              <button type="button" className={styles.secondaryBtn} onClick={() => refetch()} disabled={isFetching}>
-                {isFetching ? 'Retrying…' : 'Try again'}
-              </button>
-            </div>
-          ) : courseCards.length === 0 ? (
-            <div className={styles.emptyBox}>
-              <p className={styles.emptyTitle}>You don&apos;t have any courses yet.</p>
-              <p className={styles.emptyText}>
-                Create a course, then upload its syllabus and materials so students can start learning.
-              </p>
-              <button type="button" className={styles.addBtn} onClick={() => setShowAddModal(true)}>
-                <Plus size={18} />
-                Create your first course
-              </button>
-            </div>
-          ) : (
-            <div className={styles.courseGrid}>
-              {courseCards.map(course => (
-                <CourseCard
-                  key={course.code}
-                  course={course}
-                  variant="faculty"
-                  onEdit={() => setEditing(courses.find(c => c.course_code === course.code) ?? null)}
-                  onDelete={() => setDeleting(courses.find(c => c.course_code === course.code) ?? null)}
-                />
-              ))}
-            </div>
-          )}
-        </section>
-      </div>
+      {isLoading ? (
+        <Loading label="Loading your courses" lines={6} />
+      ) : loadFailed ? (
+        <Notice onRetry={() => refetch()} retrying={isFetching}>Couldn’t load your courses.</Notice>
+      ) : courses.length === 0 ? (
+        <Empty title="No courses yet">Add a course, then upload its syllabus and notes so students can start learning.</Empty>
+      ) : (
+        <ul className={styles.courses}>
+          {courses.map(c => {
+            const href = `/faculty/course/${encodeURIComponent(c.course_code)}`;
+            const docs = c.doc_count ?? 0;
+            return (
+              <li key={c.course_code}>
+                <div className={styles.courseText}>
+                  <h2 className={styles.courseName}>
+                    <Link href={href}>
+                      <span className={styles.swatch} style={{ background: markerVar(markerFor(c.course_code, codes)) }} aria-hidden="true" />
+                      {c.course_name}
+                    </Link>
+                  </h2>
+                  <p className={styles.code}>{c.course_code}</p>
+                  {docs === 0 && <p className={styles.nudge}>No notes yet, so the tutor has nothing to answer from. <Link href={href}>Upload some</Link></p>}
+                </div>
+                <dl className={styles.numbers}>
+                  <div><dd>{c.student_count ?? 0}</dd><dt>Students</dt></div>
+                  <div><dd>{docs}</dd><dt>Documents</dt></div>
+                  <div><dd>{(c.total_queries ?? 0).toLocaleString()}</dd><dt>Questions asked</dt></div>
+                </dl>
+                <div className={styles.links}>
+                  <ButtonLink size="sm" href={href} aria-label={`Manage ${c.course_name}`}>Manage</ButtonLink>
+                  <ButtonLink size="sm" variant="quiet" href={`/faculty/analytics?course=${encodeURIComponent(c.course_code)}`} aria-label={`Analytics for ${c.course_name}`}>Analytics</ButtonLink>
+                  <button type="button" className={styles.iconBtn} onClick={() => setEditing(c)} aria-label={`Edit ${c.course_name}`} title="Edit">
+                    <Pencil size={17} aria-hidden="true" />
+                  </button>
+                  <button type="button" className={styles.iconBtn} onClick={() => setDeleting(c)} aria-label={`Delete ${c.course_name}`} title="Delete">
+                    <Trash2 size={17} aria-hidden="true" />
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
 
       <AddCourseModal
         isOpen={showAddModal}

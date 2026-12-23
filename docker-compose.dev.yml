@@ -14,3 +14,11 @@ services:
   redis:
     ports:
       - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+
+  backend:
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8001}:8001"
+
+  frontend:
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-3000}:3000"

@@ -1,561 +1,271 @@
-.container {
+.totals {
+  max-width: 34ch;
+  color: var(--ink-2);
+  font: 400 clamp(1.375rem, 1rem + 1.6vw, 2rem)/1.4 var(--font-ui);
+  letter-spacing: -0.015em;
+}
+
+.totals strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.section {
+  display: grid;
+  gap: var(--s3);
+}
+
+.sectionHead {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  padding-bottom: var(--space-8);
-}
-
-.header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.pageTitle {
-  font: var(--text-display-sm);
-  color: var(--color-on-background);
-  letter-spacing: -0.02em;
-}
-
-.pageSubtitle {
-  font: var(--text-body-lg);
-  color: var(--color-on-surface-variant);
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s4);
 }
 
 .sectionTitle {
-  font: var(--text-headline-md);
-  color: var(--color-on-background);
-  margin-bottom: var(--space-4);
+  font: var(--t-title);
 }
 
-.statsRow {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: var(--space-4);
-}
-
-.middleRow {
-  display: grid;
-  grid-template-columns: 3fr 2fr;
-  gap: var(--space-6);
-}
-
-.chartColumn {
-  display: flex;
-  flex-direction: column;
-}
-
-.chartWrapper {
-  background-color: var(--color-surface-container-low);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-md);
-  padding: var(--space-6);
-  flex: 1;
-}
-
-.signupsColumn {
-  display: flex;
-  flex-direction: column;
-}
-
-.signupsList {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  background-color: var(--color-surface-container-low);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-md);
-  padding: var(--space-4);
-}
-
-.signupItem {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3);
-  border-radius: var(--radius-DEFAULT);
-  transition: background-color var(--transition-fast);
-}
-
-.signupItem:hover {
-  background-color: var(--color-surface-container);
-}
-
-.signupInfo {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-
-.signupName {
-  font: var(--text-body-md);
-  color: var(--color-on-background);
-  font-weight: 500;
-}
-
-.signupTime {
-  font: var(--text-label-md);
-  color: var(--color-outline);
-}
-
-.usersSection {
-  display: flex;
-  flex-direction: column;
-}
-
-.userCell {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.userInfo {
-  display: flex;
-  flex-direction: column;
-}
-
-.userName {
-  font: var(--text-body-md);
-  color: var(--color-on-background);
-  font-weight: 500;
-}
-
-.userEmail {
-  font: var(--text-label-md);
-  color: var(--color-outline);
-}
-
-.statusDot {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font: var(--text-label-md);
-  text-transform: capitalize;
-}
-
-.statusDot::before {
-  content: '';
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-
-.active::before {
-  background-color: var(--color-secondary);
-}
-
-.offline::before {
-  background-color: var(--color-outline);
-}
-
-.actionBtn {
-  padding: 4px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-outline-variant);
-  background: transparent;
-  color: var(--color-on-surface);
-  font: var(--text-label-md);
-  cursor: pointer;
-  transition: background-color var(--transition-fast);
-}
-
-.actionBtn:hover:not(:disabled) {
-  background-color: var(--color-surface-container);
-}
-
-.actionBtn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.skeletonGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: var(--space-4);
-}
-
-.rowActions {
-  display: flex;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-
-.courseList {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  max-height: 320px;
-  overflow-y: auto;
-}
-
-.courseOption {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2);
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-outline-variant);
-  cursor: pointer;
-  font: var(--text-body-md);
-  color: var(--color-on-surface);
-}
-
-.ownerSelect {
-  /* background-color (not the shorthand) keeps the global chevron image */
-  width: auto;
-  min-width: 180px;
-  max-width: 280px;
-  padding: 6px 32px 6px 10px;
-  background-position: right 8px center;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--color-outline-variant);
-  background-color: var(--color-surface-container-low);
-  color: var(--color-on-surface);
-  font: var(--text-label-md);
-  text-overflow: ellipsis;
-}
-
-.ownerSelect:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-
-.skeletonTile {
-  height: 100px;
-  border-radius: var(--radius-md);
-  background-color: var(--color-surface-container);
-  /* keyframes must live in this module: CSS Modules rename the reference */
-  animation: adminPulse 1.5s ease-in-out infinite;
-}
-
-@keyframes adminPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
-}
-
-.formStack {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
+.linkBtn {
+  color: var(--link);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .label {
-  font: var(--text-label-md);
-  color: var(--color-on-surface-variant);
+  font: var(--t-label);
 }
 
-.formError {
-  color: var(--color-error);
-  font: var(--text-body-sm);
+.hint,
+.resultCount,
+.userEmail,
+.self {
+  color: var(--ink-2);
+  font: var(--t-small);
 }
 
-.modalActions {
+.limitsNote,
+.confirmText {
+  max-width: 68ch;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* ── People ── */
+.userCell {
   display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
+  align-items: center;
+  gap: var(--s3);
+  min-width: 0;
 }
 
-.btnPrimary,
-.btnSecondary {
-  padding: 8px 16px;
-  border-radius: var(--radius-sm);
-  font: var(--text-label-lg);
-  cursor: pointer;
+.userInfo {
+  display: grid;
+  min-width: 0;
 }
 
-.btnPrimary {
-  border: none;
-  background: var(--color-primary);
-  color: var(--color-on-primary);
+.userName {
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
-.btnPrimary:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.btnPrimary:hover:not(:disabled) {
-  background: var(--color-primary-hover);
-}
-
-.btnSecondary {
-  border: 1px solid var(--color-outline-variant);
-  background: transparent;
-  color: var(--color-on-surface);
-}
-
-.btnSecondary:hover:not(:disabled) {
-  background: var(--color-surface-container);
-}
-
-.panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-}
-
-.fullRow {
-  grid-column: 1 / -1;
-}
-
-/* In-page section tabs (same look as the top-bar tabs) */
-.tabList {
-  display: flex;
-  gap: var(--space-6);
-  border-bottom: 1px solid var(--color-outline-variant);
-  margin-top: calc(-1 * var(--space-4));
-  overflow-x: auto;
-}
-
-.tabBtn {
-  position: relative;
-  padding: var(--space-3) 4px;
-  color: var(--color-on-surface-variant);
-  font: var(--text-label-md);
-  text-transform: uppercase;
-  white-space: nowrap;
-  transition: color var(--transition-fast);
-}
-
-.tabBtn:hover {
-  color: var(--color-on-surface);
-}
-
-.tabActive {
-  color: var(--color-primary);
-}
-
-.tabActive::after {
-  content: '';
-  position: absolute;
-  bottom: -1px;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background-color: var(--color-primary);
-  border-top-left-radius: 2px;
-  border-top-right-radius: 2px;
+.userEmail {
+  overflow-wrap: anywhere;
 }
 
 .toolbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-  margin-bottom: var(--space-3);
+  gap: var(--s2);
 }
 
 .searchBox {
-  flex: 1 1 240px;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-sm);
-  background-color: var(--color-surface-container-low);
-  color: var(--color-outline);
+  position: relative;
+  flex: 1 1 260px;
 }
 
-.searchBox:focus-within {
-  border-color: var(--color-primary);
+.searchBox svg {
+  position: absolute;
+  top: 50%;
+  left: 13px;
+  color: var(--ink-3);
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
 .searchBox input {
-  flex: 1;
-  min-width: 0;
-  padding: 8px 0;
-  border: none;
-  background: transparent;
-  color: var(--color-on-surface);
-  font: var(--text-body-md);
-  outline: none;
+  padding-left: 38px;
 }
 
-.toolbarSelect {
+.toolbar .toolbarSelect {
   width: auto;
-  padding: 8px 36px 8px 12px;
-  background-position: right 10px center;
-  border-radius: var(--radius-sm);
-  font: var(--text-body-md);
 }
 
-.toolbarAction {
-  margin-left: auto;
-  white-space: nowrap;
+.ownerSelect {
+  max-width: 380px;
 }
 
-.resultCount {
-  font: var(--text-label-md);
-  color: var(--color-on-surface-variant);
-  margin-bottom: var(--space-2);
-}
-
-.linkBtn {
-  color: var(--color-primary);
-  font: inherit;
-  font-weight: 500;
-  text-decoration: underline;
-}
-
-.confirmText {
-  font: var(--text-body-md);
-  color: var(--color-on-surface);
-}
-
-.hint {
-  font: var(--text-body-sm);
-  color: var(--color-on-surface-variant);
-}
-
-.courseOptionName {
-  flex: 1;
-  min-width: 0;
-}
-
-.actionBtn {
-  display: inline-flex;
+.pager {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  white-space: nowrap;
+  justify-content: flex-end;
+  gap: var(--s4);
 }
 
-.actionDanger {
-  color: var(--color-error);
+.more {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-control);
+  color: var(--ink-2);
 }
 
-.btnDanger {
-  padding: 8px 16px;
-  border-radius: var(--radius-sm);
-  font: var(--text-label-lg);
-  cursor: pointer;
-  border: none;
-  background: var(--color-error);
-  color: var(--color-on-error, #fff);
+.more:hover:not(:disabled),
+.more[aria-expanded='true'] {
+  background-color: var(--paper-press);
+  color: var(--ink);
 }
 
-.btnDanger:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+.menu {
+  position: fixed;
+  z-index: 60;
+  display: grid;
+  min-width: 210px;
+  padding: 6px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-block);
+  background-color: var(--paper);
+  box-shadow: var(--shadow-pop);
 }
 
-.btnSecondary:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+.menu button {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.menu button:is(:hover, :focus-visible) {
+  background-color: var(--paper-press);
+}
+
+.menu .menuDanger {
+  color: var(--bad);
+}
+
+/* ── Dialogs ── */
+.formStack {
+  display: grid;
+  gap: var(--s4);
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+}
+
+.modalActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s2);
+  margin-top: var(--s2);
 }
 
 .passwordField {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
+  display: grid;
+  gap: var(--s2);
+  justify-items: start;
 }
 
 .passwordField > :first-child {
-  flex: 1;
-  min-width: 0;
-}
-
-.passwordField > button {
-  margin-top: 28px;
-  padding: 10px 12px;
+  width: 100%;
 }
 
 .passwordRow {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--s2);
 }
 
 .passwordValue {
   flex: 1;
-  padding: 10px 12px;
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-sm);
-  background-color: var(--color-surface-container);
-  color: var(--color-on-background);
-  font-family: var(--font-mono, monospace);
+  min-width: 0;
+  padding: 10px 14px;
+  border-radius: var(--r-control);
+  background-color: var(--paper-sunk);
+  font: 1.0625rem/1.4 var(--font-code);
+  overflow-wrap: anywhere;
   user-select: all;
-  word-break: break-all;
 }
 
-@media (max-width: 1200px) {
-  .statsRow {
-    grid-template-columns: repeat(2, 1fr);
-  }
+.courseList {
+  max-height: 340px;
+  overflow-y: auto;
 }
 
-@media (max-width: 1024px) {
-  .statsRow {
-    grid-template-columns: 1fr;
-  }
-
-  .middleRow {
-    grid-template-columns: 1fr;
-  }
+.courseOption {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 0 var(--s3);
+  align-items: center;
+  padding: 9px 4px;
+  border-bottom: 1px solid var(--rule);
+  cursor: pointer;
 }
 
-@media (max-width: 640px) {
-  .statsRow {
-    grid-template-columns: 1fr !important;
-  }
+.courseOption input {
+  grid-row: 1 / 3;
+  width: 18px;
+  height: 18px;
 }
 
-/* Bulk enrolment (#171) */
-.textarea {
-  width: 100%;
-  min-height: 120px;
-  resize: vertical;
-  background: var(--color-surface-container);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-md);
-  padding: 12px 16px;
-  color: var(--color-on-background);
-  font: var(--text-body-md);
-  outline: none;
-  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+.courseOption:has(:disabled) {
+  color: var(--ink-3);
+  cursor: not-allowed;
 }
 
-.textarea:focus {
-  border-color: var(--color-primary);
-  background: var(--color-surface-container-high);
+.courseOptionName {
+  font-weight: 600;
 }
 
-.textarea::placeholder {
-  color: var(--color-outline);
+.importErrors {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: var(--s3);
+  border-radius: var(--r-control);
+  background-color: var(--paper-sunk);
+  font: var(--t-small);
 }
 
+/* ── Enrolling a list ── */
 .previewBox {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+  display: grid;
+  gap: var(--s3);
   max-height: 320px;
   overflow-y: auto;
 }
 
 .previewGroup {
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-sm);
-  padding: var(--space-2);
+  padding-bottom: var(--s3);
+  border-bottom: 1px solid var(--rule);
 }
 
 .previewSummary {
   cursor: pointer;
-  font: var(--text-label-md);
-  color: var(--color-on-surface);
+  font: var(--t-label);
 }
 
 .previewList {
-  margin: var(--space-2) 0 0;
-  padding-left: var(--space-4);
-  font: var(--text-body-sm);
-  color: var(--color-on-surface-variant);
+  margin-top: var(--s2);
+  color: var(--ink-2);
+  font: var(--t-small);
   overflow-wrap: anywhere;
+}
+
+.rowActions {
+  display: flex;
+  gap: var(--s2);
 }

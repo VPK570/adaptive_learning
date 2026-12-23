@@ -1,78 +1,52 @@
-.container {
-  max-width: 560px;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: var(--s7) clamp(32px, 6vw, 88px);
+  align-items: start;
 }
 
-.header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+.form {
+  display: grid;
+  gap: var(--s4);
+  justify-items: stretch;
 }
 
-.pageTitle {
-  font: var(--text-display-sm);
-  color: var(--color-on-background);
-  letter-spacing: -0.02em;
+.form > button {
+  justify-self: start;
 }
 
-.pageSubtitle {
-  font: var(--text-body-lg);
-  color: var(--color-on-surface-variant);
+.sectionTitle {
+  font: var(--t-title);
 }
 
-.card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-  background-color: var(--color-surface-container-low);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-lg);
-  padding: var(--space-6);
+.hint {
+  color: var(--ink-2);
 }
 
-.readRow {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
+.facts {
+  display: grid;
+  gap: var(--s3);
 }
 
-.label {
-  font: var(--text-label-md);
-  color: var(--color-on-surface-variant);
-  text-transform: uppercase;
+.facts dt {
+  color: var(--ink-3);
+  font: var(--t-small);
 }
 
-.value {
-  font: var(--text-body-lg);
-  color: var(--color-on-background);
+.facts dd {
+  overflow-wrap: anywhere;
 }
 
-.saveBtn {
-  align-self: flex-start;
-  padding: 10px 20px;
-  border-radius: var(--radius-md);
-  background-color: var(--color-primary);
-  color: var(--color-on-primary);
-  font: var(--text-label-lg);
-  transition: background-color var(--transition-fast);
-}
-
-.saveBtn:hover {
-  background-color: var(--color-primary-hover);
-}
-
-.saveBtn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.loading {
-  font: var(--text-body-md);
-  color: var(--color-on-surface-variant);
-}
-
-.capitalize {
+.role {
   text-transform: capitalize;
+}
+
+.device {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+  padding-top: var(--s5);
+  border-top: 1px solid var(--rule);
 }

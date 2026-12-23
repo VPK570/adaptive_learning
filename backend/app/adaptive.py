@@ -29,12 +29,14 @@ def due_topics(states: list[dict], now: datetime, forget_scale: float = 1.0) -> 
         tid = s.get("topic_id")
         if not tid or due is None or due > now or not int(s.get("total_attempts") or 0):
             continue
-        m = current_mastery(s, now, forget_scale)
+        m = round(current_mastery(s, now, forget_scale), 3)
         overdue_days = (now - due).total_seconds() / 86400
+        level = min(6, max(1, int(s.get("bloom_level") or 1)))
         cur = by_topic.get(tid)
+        levels = sorted({level, *(cur["bloom_levels"] if cur else ())})
         if cur is None or m < cur["mastery"]:
-            by_topic[tid] = {"topic": tid, "mastery": round(m, 3), "overdue_days": round(overdue_days, 1),
-                             "bloom_level": int(s.get("bloom_level") or 1)}
+            cur = {"topic": tid, "mastery": m, "overdue_days": round(overdue_days, 1), "bloom_level": level}
+        by_topic[tid] = {**cur, "bloom_levels": levels}
     return sorted(by_topic.values(), key=lambda d: (d["mastery"], -d["overdue_days"]))
 
 
@@ -53,7 +55,13 @@ async def recommend_practice(
     ks = ks or KnowledgeStateManager()
     now = datetime.now(timezone.utc)
     states = await ks.get_student_course_states(student_id, course_code)
+    if syllabus_topics:
+        # Recommend only what the course teaches now: state can outlive a topic (renamed or removed
+        # by a curriculum update) or sit on free text. Those still show in the due-review list.
+        current = set(syllabus_topics)
+        states = [s for s in states if s.get("topic_id") in current]
     scale = await ks.get_forget_scale(student_id)
+    threshold = settings.MASTERY_THRESHOLD
     agg = topic_mastery(states, now, scale)
 
     def pick(topic: str, reason: str) -> dict[str, Any]:
@@ -63,13 +71,17 @@ async def recommend_practice(
 
     due = due_topics(states, now, scale)
     if due:
-        return pick(due[0]["topic"], "spaced_review_due")
+        rec = pick(due[0]["topic"], "spaced_review_due")
+        # Ask at the levels that are due, not only near the frontier: a review of an old lower
+        # level would otherwise never be answered and the topic would stay due forever.
+        rec["bloom_levels"] = sorted({*due[0]["bloom_levels"], rec["frontier_bloom"]})
+        return rec
 
-    zpd = await TopicPrerequisiteGraph().get_zpd_candidates(student_id, course_code, states=states)
+    zpd = await TopicPrerequisiteGraph().get_zpd_candidates(
+        student_id, course_code, mastery_threshold=threshold, states=states, forget_scale=scale)
     if zpd:
         return pick(zpd[0]["topic_id"], "ready_next_topic")
 
-    threshold = settings.MASTERY_THRESHOLD
     weak = sorted((t for t, v in agg.items() if v["attempts"] and v["mastery"] < threshold), key=lambda t: agg[t]["mastery"])
     if weak:
         return pick(weak[0], "weakest_topic")

@@ -31,10 +31,10 @@ export default function DeleteCourseDialog({ course, onClose, onDeleted }: {
     setError('');
     try {
       await coursesApi.remove(course.course_code);
-      showToast(`${course.course_code} deleted.`, 'success');
+      showToast(`${course.course_code} deleted`, 'success');
       onDeleted(course.course_code);
     } catch (err) {
-      setError(getErrorMessage(err, 'Failed to delete the course. Please try again.'));
+      setError(getErrorMessage(err, 'Couldn’t delete the course. Try again.'));
     } finally {
       setBusy(false);
     }
@@ -55,11 +55,11 @@ export default function DeleteCourseDialog({ course, onClose, onDeleted }: {
         This permanently deletes <strong>{course?.course_name || course?.course_code}</strong> and everything in it:
       </p>
       <ul>
-        <li>Uploaded materials and their search index</li>
-        <li>The curriculum: modules, topics, course outcomes and drafts</li>
+        <li>Its notes, and everything the tutor learned from them</li>
+        <li>The syllabus: modules, topics, course outcomes and drafts</li>
         <li>Student chats, saved quizzes and flashcard decks</li>
         <li>Student progress, rewards and projects for this course</li>
-        <li>All enrolments: students lose access</li>
+        <li>All enrolments, so students lose access</li>
       </ul>
       <p>This can&apos;t be undone.</p>
     </ConfirmDialog>

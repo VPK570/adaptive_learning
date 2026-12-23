@@ -1,4 +1,4 @@
-.PHONY: help setup dev-infra dev-infra-down dev-backend dev-worker dev-frontend test test-backup lint check-config docker-up docker-down deploy migrate migrate-status backup restore restore-drill clean
+.PHONY: help setup dev-infra dev-infra-down dev-backend dev-worker dev-frontend test test-backend test-backup lint check-config docker-up docker-down deploy migrate migrate-status backup restore restore-drill clean
 
 .DEFAULT_GOAL := help
 
@@ -32,9 +32,13 @@ dev-worker:
 dev-frontend:
 	cd new_frontend && npm run dev
 
-test: test-backup
-	cd backend && ../backend/venv/bin/pytest tests/ -v
+test: test-backup test-backend
 	cd new_frontend && npm run lint && npm run build
+
+# Backend tests against a throwaway SurrealDB container, never your development database.
+# One file or test: make test-backend ARGS="tests/test_course_access.py -k enrol"
+test-backend:
+	./scripts/test_backend.sh $(ARGS)
 
 # Offline checks for the backup scripts (archive, checksums, retention); no Docker needed.
 test-backup:

@@ -25,10 +25,10 @@ function badgeText(badges: NewBadge[] | undefined): string {
 export function rewardsText(summary: RewardSummary | null | undefined): string {
   if (!summary) return '';
   const parts: string[] = [];
-  if (summary.xp_awarded > 0) parts.push(`+${summary.xp_awarded} XP · Level ${summary.level}`);
+  if (summary.xp_awarded > 0) parts.push(`+${summary.xp_awarded} XP`);
   const badges = badgeText(summary.new_badges);
   if (badges) parts.push(badges);
-  return parts.join(' · ');
+  return parts.join('. ');
 }
 
 /** The toast shows one message at a time, so XP and badges go out together. */
@@ -55,18 +55,4 @@ export function refreshRewards(queryClient: Invalidator) {
     queryClient.invalidateQueries({ queryKey: ['my-stats'] }),
     queryClient.invalidateQueries({ queryKey: ['analytics'] }),
   ]);
-}
-
-/** The label every course picker on the rewards screens uses: "CS101 · Data Structures". */
-export function courseOptionLabel(course: { course_code: string; course_name?: string | null }) {
-  return course.course_name ? `${course.course_code} · ${course.course_name}` : course.course_code;
-}
-
-/**
- * Keep a remembered course choice only if the student is still enrolled in it;
- * otherwise fall back to the first course.
- */
-export function resolveCourse(picked: string, courses: { course_code: string }[]) {
-  if (picked && courses.some(c => c.course_code === picked)) return picked;
-  return courses[0]?.course_code ?? '';
 }

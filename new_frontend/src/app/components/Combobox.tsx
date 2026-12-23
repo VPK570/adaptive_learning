@@ -2,7 +2,7 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, X } from 'lucide-react';
-import styles from './Combobox.module.css';
+import styles from './Picker.module.css';
 
 export interface ComboboxOption {
   /** Value passed to onChange. Must be unique and non-empty ('' is reserved for the "any" option). */
@@ -171,10 +171,11 @@ export default function Combobox({
         setActive(i => (items.length ? (i <= 0 ? items.length - 1 : i - 1) : -1));
         break;
       case 'Home':
-        if (open && items.length) { e.preventDefault(); setActive(0); }
+        // While typing, Home/End move the text cursor as in any input.
+        if (open && items.length && query === null) { e.preventDefault(); setActive(0); }
         break;
       case 'End':
-        if (open && items.length) { e.preventDefault(); setActive(items.length - 1); }
+        if (open && items.length && query === null) { e.preventDefault(); setActive(items.length - 1); }
         break;
       case 'Enter':
         if (open) {
@@ -313,7 +314,7 @@ export default function Combobox({
           const headingId = `${inputId}-grp-${run.items[0].index}`;
           return (
             <li key={`group-${run.items[0].index}`} role="none" className={styles.groupItem}>
-              <ul role="group" aria-labelledby={headingId} className={styles.group}>
+              <ul role="group" aria-labelledby={headingId}>
                 <li role="presentation" id={headingId} className={styles.groupLabel} title={run.group}>{run.group}</li>
                 {rendered}
               </ul>

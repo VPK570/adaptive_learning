@@ -100,7 +100,9 @@ async def test_save_logs_completion_once(surreal_db):
         first = await ac.post("/quiz/save", json=save_body(qid, [0, 1, 0]))
         replay = await ac.post("/quiz/save", json=save_body(qid, [0, 1, 2]))
     assert first.status_code == 200 and first.json()["score"] == 2
-    assert replay.status_code in (404, 409)
+    assert replay.status_code == 200
+    assert replay.json() == {**first.json(), "rewards": None}  # the stored result, not a regrade
+    assert len(await surreal_db.query("SELECT id FROM question_log")) == 3
     done = await events(surreal_db, "quiz_completed")
     assert len(done) == 1
     assert done[0]["payload"]["source_id"] == qid and done[0]["payload"]["quiz_id"] == first.json()["id"]
@@ -114,8 +116,10 @@ async def test_saved_quiz_list_and_retake_hide_answer_key(surreal_db):
     async with api_client() as ac:
         saved_id = (await ac.post("/quiz/save", json=save_body(qid, [0, 1, 0]))).json()["id"]
         listed = await ac.get("/quiz/saved", params={"course": COURSE})
-        retake = await ac.get(f"/quiz/saved/{saved_id}")
-        graded = await ac.post("/quiz/answer", json={"quiz_id": saved_id, "q_index": 1, "answer_index": 1})
+        preview = await ac.get(f"/quiz/saved/{saved_id}")
+        retake = await ac.post(f"/quiz/saved/{saved_id}/retake")
+        retake_id = retake.json()["quiz_id"]
+        graded = await ac.post("/quiz/answer", json={"quiz_id": retake_id, "q_index": 1, "answer_index": 1})
 
     # The history list must not leak the answer key: a retake reuses the same questions.
     rows = listed.json()
@@ -123,11 +127,49 @@ async def test_saved_quiz_list_and_retake_hide_answer_key(surreal_db):
     assert "questions" not in rows[0] and rows[0]["question_count"] == 3
     assert "correct_index" not in str(rows) and "explanation" not in str(rows) and "because" not in str(rows)
 
-    # A retake loads the questions from the server, still without the key.
-    body = retake.json()
-    assert retake.status_code == 200 and body["quiz_id"] == saved_id and len(body["questions"]) == 3
-    assert "correct_index" not in str(body) and "explanation" not in str(body) and "because" not in str(body)
+    # Previewing and retaking load the questions from the server, still without the key.
+    for resp in (preview, retake):
+        body = resp.json()
+        assert resp.status_code == 200 and len(body["questions"]) == 3
+        assert "correct_index" not in str(body) and "explanation" not in str(body) and "because" not in str(body)
+    assert preview.json()["quiz_id"] == saved_id
+    assert retake_id.startswith("quiz_draft:")
     assert graded.json()["is_correct"] is True
+
+
+@pytest.mark.asyncio
+async def test_retake_answers_lock_like_a_first_attempt(surreal_db):
+    """Peeking at the key on a retake (via /quiz/answer) must not let the student change the answer."""
+    await enroll()
+    qid = await new_draft()
+    async with api_client() as ac:
+        saved_id = (await ac.post("/quiz/save", json=save_body(qid, [0, 0, 0]))).json()["id"]
+        # Answering the saved quiz directly is no longer possible: it has no lock state.
+        direct = await ac.post("/quiz/answer", json={"quiz_id": saved_id, "q_index": 1, "answer_index": 1})
+        direct_save = await ac.post("/quiz/save", json=save_body(saved_id, [0, 1, 2]))
+        retake_id = (await ac.post(f"/quiz/saved/{saved_id}/retake")).json()["quiz_id"]
+        wrong = await ac.post("/quiz/answer", json={"quiz_id": retake_id, "q_index": 1, "answer_index": 3})
+        assert wrong.json()["correct_index"] == 1            # key revealed...
+        saved = await ac.post("/quiz/save", json=save_body(retake_id, [0, 1, 2]))   # ...and "used"
+        again = await ac.post("/quiz/save", json=save_body(retake_id, [0, 1, 2]))
+    assert direct.status_code == 409 and direct_save.status_code == 409
+    assert saved.status_code == 200, saved.text
+    graded = saved.json()["questions"]
+    assert graded[1]["user_answer_index"] == 3 and graded[1]["is_correct"] is False   # lock won
+    assert saved.json()["score"] == 2                       # q0 and q2 right, q1 locked wrong
+    assert again.status_code == 200 and again.json()["questions"] == graded
+
+    rows = await surreal_db.query("SELECT * FROM quiz WHERE retake_of = $s", {"s": saved_id})
+    assert len(rows) == 1 and rows[0]["draft_id"] == retake_id
+    done = await events(surreal_db, "quiz_completed")
+    assert [d["payload"]["retake"] for d in done] == [False, True]
+    # Retakes feed knowledge tracing as weaker evidence and don't count toward quiz badges.
+    logs = await surreal_db.query("SELECT source FROM question_log WHERE student_id = $s", {"s": STUDENT})
+    assert sorted({r["source"] for r in logs}) == ["quiz", "quiz_retake"]
+    from app.rewards import _badge_met
+    assert await _badge_met("first_quiz", STUDENT, COURSE, {}, {}) is True
+    await surreal_db.query("DELETE quiz WHERE retake_of = NONE")   # only the retake is left
+    assert await _badge_met("first_quiz", STUDENT, COURSE, {}, {}) is False
 
 
 @pytest.mark.asyncio

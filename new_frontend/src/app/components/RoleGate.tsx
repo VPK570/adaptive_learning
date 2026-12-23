@@ -2,6 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
+import { BoardLoading } from './StatusPage';
 import { useAuthStore } from '@/lib/store/authStore';
 
 type Role = 'student' | 'faculty' | 'admin';
@@ -16,18 +17,6 @@ const subscribe = () => () => {};
 /** false during SSR and the hydration render, true afterwards — keeps server and client markup identical. */
 function useIsClient() {
   return useSyncExternalStore(subscribe, () => true, () => false);
-}
-
-function GateFallback() {
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', color: 'var(--color-text-secondary)' }}
-    >
-      Loading…
-    </div>
-  );
 }
 
 /**
@@ -55,6 +44,6 @@ export default function RoleGate({ role, children }: { role: Role; children: Rea
     }
   }, [ready, isAuthenticated, userRole, role, router]);
 
-  if (!ready || !allowed) return <GateFallback />;
+  if (!ready || !allowed) return <BoardLoading />;
   return <>{children}</>;
 }

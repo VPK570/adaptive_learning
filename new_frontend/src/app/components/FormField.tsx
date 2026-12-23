@@ -1,57 +1,58 @@
-import React, { useId } from 'react';
+"use client";
+
+import React, { useId, useState } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import styles from './FormField.module.css';
 
-export default function FormField({
-  label, type = "text", value, onChange, placeholder = undefined, min = undefined, max = undefined, required = false, autoComplete = undefined, className = "",
-  name = undefined, disabled = false, minLength = undefined, maxLength = undefined, error = undefined, hint = undefined, autoFocus = false,
-}: {
-  label?: string;
-  type?: string;
-  value: string | number;
-  onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-  placeholder?: string;
-  min?: string | number;
-  max?: string | number;
-  required?: boolean;
-  autoComplete?: string;
-  className?: string;
-  name?: string;
-  disabled?: boolean;
-  minLength?: number;
-  maxLength?: number;
-  /** Validation message shown under the field and linked via aria-describedby. */
+type Props = {
+  label: React.ReactNode;
+  /** Validation message, shown under the field instead of the hint. */
   error?: string;
-  hint?: string;
-  autoFocus?: boolean;
-}) {
-  const fieldId = useId();
-  const hintId = `${fieldId}-hint`;
-  const errorId = `${fieldId}-error`;
-  const describedBy = error ? errorId : hint ? hintId : undefined;
+  hint?: React.ReactNode;
+  /** Wraps the label, field and message. */
+  className?: string;
+} & Omit<React.ComponentProps<'input'>, 'className' | 'children'>;
+
+/** Label, text field and its message. Password fields get a show/hide button and a Caps Lock warning. */
+export default function FormField({ label, error, hint, className, type = 'text', id, ...input }: Props) {
+  const autoId = useId();
+  const fieldId = id ?? autoId;
+  const messageId = `${fieldId}-message`;
+  const [shown, setShown] = useState(false);
+  const [capsLock, setCapsLock] = useState(false);
+  const isPassword = type === 'password';
+  // Autofill can dispatch key events without getModifierState.
+  const checkCaps = (e: React.KeyboardEvent<HTMLInputElement>) =>
+    setCapsLock(e.nativeEvent.getModifierState?.('CapsLock') ?? false);
+
+  const message = error || (capsLock && isPassword ? 'Caps Lock is on.' : hint);
   return (
-    <div className={`${styles.fieldWrapper} ${className}`}>
-      {label && <label htmlFor={fieldId} className={styles.label}>{label}</label>}
-      <input
-        id={fieldId}
-        type={type}
-        name={name}
-        value={value}
-        onChange={onChange}
-        placeholder={placeholder}
-        className={`${styles.input} ${error ? styles.invalid : ''}`}
-        min={min}
-        max={max}
-        minLength={minLength}
-        maxLength={maxLength}
-        required={required}
-        disabled={disabled}
-        autoComplete={autoComplete}
-        autoFocus={autoFocus}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy}
-      />
-      {hint && !error && <span id={hintId} className={styles.hint}>{hint}</span>}
-      {error && <span id={errorId} className={styles.error}>{error}</span>}
+    <div className={className}>
+      <label htmlFor={fieldId} className={styles.label}>{label}</label>
+      <div className={styles.control}>
+        <input
+          id={fieldId}
+          type={isPassword && shown ? 'text' : type}
+          className={isPassword ? styles.withReveal : undefined}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={message ? messageId : undefined}
+          {...(isPassword ? { onKeyDown: checkCaps, onKeyUp: checkCaps, onBlur: () => setCapsLock(false) } : {})}
+          {...input}
+        />
+        {isPassword && (
+          <button
+            type="button"
+            className={styles.reveal}
+            onClick={() => setShown(v => !v)}
+            aria-label={shown ? 'Hide password' : 'Show password'}
+            aria-pressed={shown}
+            aria-controls={fieldId}
+          >
+            {shown ? <EyeOff size={19} aria-hidden="true" /> : <Eye size={19} aria-hidden="true" />}
+          </button>
+        )}
+      </div>
+      {message && <span id={messageId} className={error ? styles.error : styles.hint}>{message}</span>}
     </div>
   );
 }

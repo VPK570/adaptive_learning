@@ -18,22 +18,26 @@ scored together with the previous user turn, so they inherit that turn's subject
 L5 re-uses the same profile on the generated answer: an answer that drifted off-subject
 (e.g. because an injection got through every earlier layer) is replaced with the refusal.
 """
+import asyncio
 import hashlib
 import json
 import logging
 import math
 import re
 from dataclasses import asdict, dataclass, field
+from operator import mul
 from typing import Any
 
 from app.cache import TTLCache
 from app.config import settings
 from app.db import get_db
+from app.guardrails import history_text
 from app.provider_router import router as client
 
 logger = logging.getLogger(__name__)
 
 # course_code -> (profile hash, SubjectProfile). Re-embedded only when the profile text changes.
+# Students arriving together on a cold cache share one embedding call (TTLCache.get_or_load).
 _profile_cache = TTLCache(ttl_seconds=3600, max_entries=256)
 
 
@@ -90,6 +94,10 @@ class SubjectProfile:
     texts: list[str]
     vectors: list[list[float]]
     subject: str
+    norms: list[float] = field(init=False, repr=False)
+
+    def __post_init__(self):
+        self.norms = [_norm(v) for v in self.vectors]
 
 
 def profile_texts(course_ctx: dict) -> list[str]:
@@ -112,17 +120,22 @@ def profile_texts(course_ctx: dict) -> list[str]:
 async def get_profile(course_code: str, course_ctx: dict) -> SubjectProfile | None:
     texts = profile_texts(course_ctx)
     digest = hashlib.sha1(json.dumps(texts).encode()).hexdigest()
-    hit = _profile_cache.get(course_code)
-    if hit and hit[0] == digest:
-        return hit[1]
-    try:
-        vectors = await client.embed_text_batch(texts)
-    except Exception as e:
-        logger.warning("[subject_gate] profile embedding failed for %s: %s", course_code, e)
-        return None
-    profile = SubjectProfile(course_code, texts, vectors, subject_name(course_ctx))
-    _profile_cache.set(course_code, (digest, profile))
-    return profile
+
+    async def load() -> tuple[str, SubjectProfile] | None:
+        try:
+            vectors = await client.embed_text_batch(texts)
+        except Exception as e:
+            logger.warning("[subject_gate] profile embedding failed for %s: %s", course_code, e)
+            return None
+        return digest, SubjectProfile(course_code, texts, vectors, subject_name(course_ctx))
+
+    hit = await _profile_cache.get_or_load(course_code, load)
+    if hit and hit[0] != digest:  # the profile text changed since
+        _profile_cache.invalidate(course_code)
+        hit = await _profile_cache.get_or_load(course_code, load)
+        if hit and hit[0] != digest:
+            hit = await load()  # a concurrent request loaded yet another version; use our own
+    return hit[1] if hit else None
 
 
 def invalidate_profile(course_code: str | None = None) -> None:
@@ -136,35 +149,42 @@ def subject_name(course_ctx: dict) -> str:
 def cosine(a: list[float] | None, b: list[float] | None) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
-    dot = na = nb = 0.0
-    for x, y in zip(a, b):
-        dot += x * y
-        na += x * x
-        nb += y * y
-    return dot / math.sqrt(na * nb) if na and nb else 0.0
+    na, nb = _norm(a), _norm(b)
+    return sum(map(mul, a, b)) / (na * nb) if na and nb else 0.0
+
+
+def _norm(v: list[float]) -> float:
+    return math.sqrt(sum(map(mul, v, v)))
 
 
 def profile_score(vec: list[float], profile: SubjectProfile | None) -> float:
     if not profile or not vec:
         return 0.0
-    return max((cosine(vec, v) for v in profile.vectors), default=0.0)
+    # Runs on the event loop for ~100 vectors, twice per question: the norms are computed once.
+    norm = _norm(vec)
+    if not norm:
+        return 0.0
+    return max((sum(map(mul, vec, v)) / (norm * n) for v, n in zip(profile.vectors, profile.norms)
+                if n and len(v) == len(vec)), default=0.0)
 
 
 async def chunk_score(vec: list[float], course_code: str) -> float:
     """Best cosine between the vector and this course's notes / syllabus chunks (HNSW top-1)."""
     db = await get_db()
-    best = 0.0
-    for table in ("text_chunk", "curriculum_chunk"):
+
+    async def best_in(table: str) -> float:
         try:
             rows = await db.query(
                 f"SELECT vector::similarity::cosine(embedding, $v) AS s FROM {table} "
                 f"WHERE course_code = $c AND embedding <|3, 40|> $v",
                 {"v": vec, "c": course_code},
             ) or []
-            best = max([best] + [float(r.get("s") or 0) for r in rows if isinstance(r, dict)])
+            return max((float(r.get("s") or 0) for r in rows if isinstance(r, dict)), default=0.0)
         except Exception as e:
             logger.warning("[subject_gate] chunk similarity on %s failed: %s", table, e)
-    return best
+            return 0.0
+
+    return max(0.0, *await asyncio.gather(best_in("text_chunk"), best_in("curriculum_chunk")))
 
 
 # ── Follow-ups ──
@@ -198,16 +218,8 @@ def is_pure_followup(query: str) -> bool:
 
 def previous_user_text(history: list[dict] | None) -> str:
     for turn in reversed(history or []):
-        if turn.get("role") != "user":
-            continue
-        content = str(turn.get("content", ""))
-        try:
-            parsed = json.loads(content)
-            if isinstance(parsed, dict) and isinstance(parsed.get("text"), str):
-                content = parsed["text"]
-        except (TypeError, ValueError):
-            pass
-        return content[:500]
+        if turn.get("role") == "user":
+            return history_text(turn)[:500]
     return ""
 
 
@@ -258,7 +270,7 @@ async def assess_question(query: str, history: list[dict] | None, course_code: s
 
     profile = await get_profile(course_code, course_ctx)
     try:
-        vec = await client.embed_text(judged)
+        vec = await asyncio.wait_for(client.embed_text(judged), timeout=settings.QUERY_EMBED_TIMEOUT)
     except Exception as e:
         v.reason = f"embedding failed: {e.__class__.__name__}"
         return v
@@ -279,9 +291,9 @@ async def assess_answer(answer: str, profile: SubjectProfile | None) -> float | 
     if not text:
         return None
     try:
-        vec = await client.embed_text(text)
+        vec = await asyncio.wait_for(client.embed_text(text), timeout=settings.QUERY_EMBED_TIMEOUT)
     except Exception as e:
-        logger.warning("[subject_gate] answer embedding failed: %s", e)
+        logger.warning("[subject_gate] answer embedding failed: %s: %s", e.__class__.__name__, e)
         return None
     if profile is None:
         return None

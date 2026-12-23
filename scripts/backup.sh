@@ -9,6 +9,7 @@
 #   BACKUP_KEEP_WEEKS     weekly archives kept (default 8)
 #   BACKUP_RSYNC_TARGET   user@host:/path for an off-host copy (skipped if unset).
 #                         SSH keys/host config come from the operator's ~/.ssh.
+#   BACKUP_RSYNC_MAX_DELETE  most files one run may delete off-host (default 10).
 #   SURREAL_USER/SURREAL_PASS/SURREAL_NS/SURREAL_DB  override DB settings
 #                         (otherwise read from .env / backend/.env, never argv).
 #   COMPOSE_PROJECT_NAME  standard compose variable, if the stack uses one.
@@ -30,7 +31,10 @@ KEEP_DAILY=${BACKUP_KEEP_DAILY:-7}
 KEEP_WEEKS=${BACKUP_KEEP_WEEKS:-8}
 [[ $KEEP_DAILY =~ ^[1-9][0-9]*$ ]] || die "BACKUP_KEEP_DAILY must be a positive integer"
 [[ $KEEP_WEEKS =~ ^[0-9]+$ ]] || die "BACKUP_KEEP_WEEKS must be a non-negative integer"
-
+RSYNC_MAX_DELETE=${BACKUP_RSYNC_MAX_DELETE:-10}
+[[ $RSYNC_MAX_DELETE =~ ^[0-9]+$ ]] || die "BACKUP_RSYNC_MAX_DELETE must be a non-negative integer"
+WORK=""
+cleanup() { [[ -z $WORK ]] || rm -rf "$WORK"; }
 
 compose() { (cd "$ROOT" && docker compose "$@"); }
 
@@ -119,18 +123,29 @@ PY
 }
 
 rsync_offhost() {
-  local target=$1
+  local target=$1 plan deletions rc=0
   log "rsync: copying $BACKUP_DIR -> $target"
   # Only archives and their sidecars are synced; --delete applies to
   # those names only (excluded files on the receiver are left alone), so the
   # remote mirrors local retention without touching anything else there.
-  rsync -a --delete --partial-dir=.rsync-partial \
-    -e "ssh -o BatchMode=yes" \
-    --include="$BACKUP_PREFIX-*.tar.zst" --include="$BACKUP_PREFIX-*.tar.xz" \
-    --include="$BACKUP_PREFIX-*.sha256" \
-    --exclude='*' \
-    "$BACKUP_DIR/" "$target/" \
+  local -a args=(-a --partial-dir=.rsync-partial -e "ssh -o BatchMode=yes"
+    --include="$BACKUP_PREFIX-*.tar.zst" --include="$BACKUP_PREFIX-*.tar.xz"
+    --include="$BACKUP_PREFIX-*.sha256" --exclude='*')
+  # An empty BACKUP_DIR (an unmounted disk, a new checkout) must not wipe the off-host history.
+  # Retention removes a few files a night; if there is more to delete, copy only and fail.
+  plan=$(rsync --dry-run --itemize-changes --delete "${args[@]}" "$BACKUP_DIR/" "$target/") \
     || { log "ERROR: rsync to off-host target failed"; return 1; }
+  deletions=$(grep -c '^\*deleting' <<< "$plan" || true)
+  if ((deletions > RSYNC_MAX_DELETE)); then
+    log "ERROR: rsync would delete $deletions off-host files (limit $RSYNC_MAX_DELETE); copying without deleting." \
+        "If $BACKUP_DIR is right, run once with BACKUP_RSYNC_MAX_DELETE=$deletions"
+    rc=1
+  else
+    args+=(--delete)
+  fi
+  rsync "${args[@]}" "$BACKUP_DIR/" "$target/" \
+    || { log "ERROR: rsync to off-host target failed"; return 1; }
+  return "$rc"
 }
 
 main() {
@@ -146,12 +161,15 @@ main() {
   [[ -n $(compose ps --status running -q surrealdb 2>/dev/null) ]] \
     || die "surrealdb service is not running; start the stack first (docker compose up -d surrealdb)"
 
+  # Left behind by a run that was killed (we hold the lock, so none is active).
+  find "$BACKUP_DIR" -maxdepth 1 \( -name '.work-*' -o -name "$BACKUP_PREFIX-*.partial" \) -exec rm -rf {} +
+
   local ts name work stage archive
   ts=$(date -u +%Y%m%dT%H%M%SZ)
   name="$BACKUP_PREFIX-$ts"
   work=$(mktemp -d "$BACKUP_DIR/.work-$ts.XXXXXX")
-  # shellcheck disable=SC2064 # expand $work now
-  trap "rm -rf '$work'" EXIT
+  WORK=$work
+  trap cleanup EXIT
   stage="$work/$name"
   mkdir -p "$stage"
   archive="$BACKUP_DIR/$name.tar.zst"
@@ -185,13 +203,16 @@ main() {
   log "archive: $archive ($(du -h "$archive" | cut -f1)) verified"
 
   # 5. Retention (local), then mirror to the off-host target.
-  apply_retention "$BACKUP_DIR" "$KEEP_DAILY" "$KEEP_WEEKS" || die "retention failed"
+  #    A retention problem must not hold back tonight's off-host copy, so it is reported after it.
+  local retention_ok=true
+  apply_retention "$BACKUP_DIR" "$KEEP_DAILY" "$KEEP_WEEKS" || retention_ok=false
 
   if [[ -n ${BACKUP_RSYNC_TARGET:-} ]]; then
     rsync_offhost "$BACKUP_RSYNC_TARGET" || die "off-host copy failed; local archive kept, last_success not updated"
   else
     log "rsync: BACKUP_RSYNC_TARGET not set, skipping off-host copy"
   fi
+  $retention_ok || die "retention failed (see above); the new archive is fine, last_success not updated"
   # Unix epoch of the last fully successful run, for a future metrics exporter.
   date -u +%s > "$BACKUP_DIR/last_success.tmp"
   mv -f "$BACKUP_DIR/last_success.tmp" "$BACKUP_DIR/last_success"

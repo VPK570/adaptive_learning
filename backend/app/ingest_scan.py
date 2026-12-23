@@ -47,7 +47,12 @@ class ScanResult:
 
 
 def clean_extracted_text(text: str) -> str:
-    """Strip invisible/control characters from extracted document text."""
+    """Strip invisible/control characters from extracted document text.
+
+    Broken font maps make pypdf emit lone UTF-16 surrogates (common around math symbols).
+    They cannot be encoded as UTF-8, so the embedding request or the database write would
+    fail: valid pairs are joined into the character they stand for, the rest dropped."""
+    text = (text or "").encode("utf-16-le", "surrogatepass").decode("utf-16-le", "ignore")
     return strip_invisible(text)
 
 

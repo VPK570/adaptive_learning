@@ -68,6 +68,7 @@ def test_metrics_access_rules(host, headers, token, allow_private, expected):
 
 @pytest.mark.asyncio
 async def test_metrics_internal_scrape_allowed(healthy_deps):
+    await _get("/healthz")  # a labelled metric has no samples until the first request
     resp = await _get("/metrics", client_ip="172.18.0.9")
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/plain")
@@ -175,6 +176,32 @@ def test_json_log_format():
     assert out["msg"] == "hello world"
     assert out["request_id"] == "rid-42"
     assert out["level"] == "INFO"
+
+
+def test_uvicorn_logs_use_our_format_and_never_the_query_string(capsys):
+    """uvicorn's access lines would put the signature of a chat-image URL in the log."""
+    import logging
+
+    from app.logging_middleware import configure_logging
+
+    names = ("", "uvicorn", "uvicorn.error", "uvicorn.access")
+    saved = {n: (logging.getLogger(n).handlers[:], logging.getLogger(n).propagate, logging.getLogger(n).level)
+             for n in names}
+    try:
+        for name in names[1:]:  # what uvicorn sets up before importing the app
+            logging.getLogger(name).addHandler(logging.StreamHandler())
+            logging.getLogger(name).setLevel(logging.INFO)
+        configure_logging("json")
+        logging.getLogger("uvicorn.error").info("Started")
+        logging.getLogger("uvicorn.access").info("GET /chat-images/s/x.png?sig=secret")
+    finally:
+        for name, (handlers, propagate, level) in saved.items():
+            log = logging.getLogger(name)
+            log.handlers[:], log.propagate = handlers, propagate
+            log.setLevel(level)
+    err = capsys.readouterr().err
+    assert err.count("Started") == 1 and '"msg": "Started"' in err
+    assert "secret" not in err
 
 
 # --- worker / beat probes -------------------------------------------------------

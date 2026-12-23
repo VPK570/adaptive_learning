@@ -3,8 +3,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from surrealdb.errors import InternalError
-
+from app.courses import run_transaction
 from app.curriculum_extract import CurriculumExtractionError, validate_payload
 from app.db import get_db
 from app.provider_router import router as client
@@ -44,7 +43,9 @@ class CurriculumManager:
 
         course_code = validate_course_code(course_code)
         db = await get_db()
-        content_hash = calculate_file_hash(filepath)
+        # (course_code, content_hash) is unique. The prefix lets a syllabus be the curriculum
+        # and a course material at once; without it, whichever came second was refused.
+        content_hash = f"curriculum:{calculate_file_hash(filepath)}"
 
         # A retried/redelivered upload that already committed is done. An explicit
         # replace (PUT /curriculum) of the same file re-runs, which is idempotent.
@@ -58,7 +59,7 @@ class CurriculumManager:
 
         from app.curriculum_extract import build_draft, syllabus_text
         from app.ingest_scan import clean_extracted_text, scan_chunks
-        from app.pdf_extractor import extract_all_pages
+        from app.pdf_extractor import PAGE_MARKER_RE, extract_all_pages
         report("extracting", 0, 1, "Extracting syllabus pages…", 0, 10)
         pages_content = await extract_all_pages(filepath)
         for page in pages_content:
@@ -67,7 +68,7 @@ class CurriculumManager:
         chunks_to_insert = []
         documents = []
         for page in pages_content:
-            if page.text.strip():
+            if PAGE_MARKER_RE.sub("", page.text).strip():
                 documents.append(page.text)
                 chunks_to_insert.append({
                     "course_code": course_code,
@@ -132,15 +133,13 @@ class CurriculumManager:
             "reasons": scan.reasons,
         }
         try:
-            await self._store(db, store_sql, store_params)
+            await run_transaction(db, store_sql, store_params)
         except Exception:
-            # A concurrent run of the same upload committed first.
-            if await self._committed(db, course_code, content_hash):
+            # A concurrent run of the same upload committed first. (For an explicit replace the
+            # row found could be the version being replaced, so report the failure.)
+            if not replace and await self._committed(db, course_code, content_hash):
                 return {"status": "already_ingested", "chunks_ingested": 0}
             raise
-        # The SDK may report a failed transaction without raising, so confirm it.
-        if not await self._committed(db, course_code, content_hash):
-            raise RuntimeError(f"Curriculum {course_code}/{document_title} was not committed")
 
         report("finalizing", 1, 1, "Draft ready for review", 95, 100)
         return {
@@ -152,24 +151,6 @@ class CurriculumManager:
             "topics": sum(len(m["topics"]) for m in draft["modules"]),
             "outcomes": len(draft["outcomes"]),
         }
-
-    @staticmethod
-    async def _store(db, store_sql: str, store_params: dict[str, Any]) -> None:
-        try:
-            await db.query(store_sql, store_params)
-        except InternalError as e:
-            # If the error is about missing fields, we alter the table to add the missing field
-            if "Found field" in str(e) and "but no such field exists" in str(e):
-                import re
-                match = re.search(r"Found field '([^']+)'", str(e))
-                if not match:
-                    raise
-                missing_field = match.group(1)
-                await db.query(f"DEFINE FIELD {missing_field} ON TABLE curriculum_chunk TYPE option<string>;")
-                # Retry the write (idempotent: it replaces any earlier version)
-                await db.query(store_sql, store_params)
-            else:
-                raise
 
     @staticmethod
     async def _committed(db, course_code: str, content_hash: str) -> bool:
@@ -234,7 +215,8 @@ class CurriculumManager:
                         f"UPDATE {table} SET topic = $name WHERE course_code = $code AND topic = '' AND text CONTAINS $name",
                         {"code": course_code, "name": t["topic_name"]},
                     )
-        await db.query(
+        await run_transaction(
+            db,
             """BEGIN TRANSACTION;
             DELETE curriculum_draft WHERE course_code = $code AND status = 'approved';
             UPDATE curriculum_draft SET status = 'approved', payload = $p, approved_at = time::now()

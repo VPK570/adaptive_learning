@@ -186,10 +186,41 @@ async def test_failed_open_releases_slot():
 
 
 @pytest.mark.asyncio
+async def test_hanging_close_does_not_hold_the_slot(opener, monkeypatch):
+    """A dead peer never answers the closing handshake; the next caller must not wait for it."""
+    monkeypatch.setattr("app.db._CLOSE_TIMEOUT", 0.05)
+    pool = SurrealPool(opener, size=1)
+    await pool.query("ok")
+    bad = opener.opened[0]
+    bad.fail_with = ConnectionError("socket closed")
+    bad.close = lambda: asyncio.sleep(60)
+    await asyncio.wait_for(pool.query("next"), timeout=2)
+    assert pool.open_connections == 1
+
+
+@pytest.mark.asyncio
+async def test_queued_call_does_not_reopen_a_closed_pool(opener):
+    pool = SurrealPool(opener, size=1)
+    running = asyncio.ensure_future(pool.query("slow"))
+    await asyncio.sleep(0.01)
+    queued = asyncio.ensure_future(pool.query("queued"))
+    await asyncio.sleep(0.01)
+    await pool.close()
+    await running
+    with pytest.raises(ConnectionError):
+        await queued
+    assert len(opener.opened) == 1 and opener.opened[0].closed
+    assert pool.open_connections == 0
+
+
+@pytest.mark.asyncio
 async def test_real_db_pool_runs_queries_concurrently(surreal_db, monkeypatch):
     pool = surreal_db
     assert isinstance(pool, SurrealPool)
     n = min(pool.size, 4)
+    # Open the pooled connections first, so connect/sign-in latency on a loaded machine
+    # doesn't count against the concurrency timing below.
+    await asyncio.gather(*(pool.query("RETURN sleep(50ms); RETURN 1") for _ in range(n)))
     start = time.perf_counter()
     results = await asyncio.gather(*(pool.query("RETURN sleep(200ms); RETURN 1") for _ in range(n)))
     elapsed = time.perf_counter() - start
@@ -198,3 +229,29 @@ async def test_real_db_pool_runs_queries_concurrently(surreal_db, monkeypatch):
     assert pool.open_connections <= pool.size
     assert elapsed < n * 0.2                  # a single connection would take n * 200ms
     assert await SurrealDBManager.health_check(timeout=2) is True
+
+
+@pytest.mark.asyncio
+async def test_saturated_pool_is_still_ready(surreal_db):
+    """A slow answer with a full pool must not take the only API instance out of rotation (#159)."""
+    from app.readiness import check_surrealdb
+
+    pool = surreal_db
+    held = [await pool._checkout() for _ in range(pool.size)]
+    try:
+        assert pool._sem.locked()
+        assert await SurrealDBManager.health_check(timeout=2) is True
+        assert await check_surrealdb() is True
+    finally:
+        for conn in held:
+            await pool._checkin(conn, broken=False)
+
+
+@pytest.mark.asyncio
+async def test_health_check_replaces_a_dead_probe_connection(surreal_db):
+    assert await SurrealDBManager.health_check(timeout=2) is True
+    probe = SurrealDBManager._probe
+    await probe.close()
+    results = [await SurrealDBManager.health_check(timeout=2) for _ in range(2)]
+    assert results[-1] is True
+    assert SurrealDBManager._probe is not probe

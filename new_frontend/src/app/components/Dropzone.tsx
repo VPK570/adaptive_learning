@@ -2,6 +2,7 @@
 import React, { useRef, useState } from 'react';
 import { UploadCloud } from 'lucide-react';
 import { useToast } from './ToastContext';
+import { Button } from './ui';
 import styles from './Dropzone.module.css';
 
 function matchesAccept(file: File, accept: string): boolean {
@@ -23,9 +24,7 @@ export default function Dropzone({
   multiple = true,
   disabled = false,
   title = multiple ? 'Drop PDFs here' : 'Drop a PDF here',
-  helper = multiple
-    ? 'Drag and drop your files, or browse your computer.'
-    : 'Drag and drop a file, or browse your computer.',
+  helper = '',
   onReject = undefined,
 }: {
   onDrop: (files: File[]) => void;
@@ -115,20 +114,15 @@ export default function Dropzone({
       onClick={(e) => { if (e.target !== fileInputRef.current) openPicker(); }}
       aria-disabled={disabled || undefined}
     >
-      <div className={styles.iconCircle} aria-hidden="true">
-        <UploadCloud size={28} />
+      <div className={styles.text}>
+        <h3 className={styles.title}>{title}</h3>
+        <p className={styles.helper}>{helper}{maxSizeMB ? `${helper ? ' ' : ''}Up to ${maxSizeMB} MB${multiple ? ' each' : ''}.` : ''}</p>
       </div>
-      <h3 className={styles.title}>{title}</h3>
-      <p className={styles.helper}>{helper}{maxSizeMB ? ` Max ${maxSizeMB} MB${multiple ? ' each' : ''}.` : ''}</p>
 
-      <button
-        type="button"
-        className={styles.browseBtn}
-        disabled={disabled}
-        onClick={(e) => { e.stopPropagation(); openPicker(); }}
-      >
-        Browse Files
-      </button>
+      <Button disabled={disabled} onClick={(e) => { e.stopPropagation(); openPicker(); }}>
+        <UploadCloud size={18} aria-hidden="true" />
+        Choose {multiple ? 'files' : 'file'}
+      </Button>
 
       <input
         type="file"

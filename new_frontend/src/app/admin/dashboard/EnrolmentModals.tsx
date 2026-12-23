@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Modal from '@/app/components/Modal';
 import DataTable from '@/app/components/DataTable';
 import Dropzone from '@/app/components/Dropzone';
+import { Button, Notice } from '@/app/components/ui';
 import { useToast } from '@/app/components/ToastContext';
 import { adminApi, MAX_BULK_ENROL, type BulkEnrolResult, type CourseEnrolment } from '@/lib/api/admin';
 import type { Course } from '@/lib/api/types';
@@ -110,14 +111,14 @@ export function BulkEnrolModal({ courses, initialCourse, onClose }: {
     try {
       const found = parseEmailList(await file.text());
       if (found.length === 0) {
-        setInputError(`No email addresses found in "${file.name}".`);
+        setInputError(`No email addresses found in “${file.name}”.`);
         return;
       }
       setText(prev => [prev.trim(), found.join('\n')].filter(Boolean).join('\n'));
       setFileNote(`Added ${plural(found.length, 'email')} from ${file.name}.`);
       setInputError('');
     } catch {
-      setInputError(`Could not read "${file.name}".`);
+      setInputError(`Couldn’t read “${file.name}”.`);
     }
   };
 
@@ -127,7 +128,7 @@ export function BulkEnrolModal({ courses, initialCourse, onClose }: {
     if (course && !course.owner_email) { setInputError('Assign a faculty owner to this course before enrolling students.'); return; }
     if (emails.length === 0) { setInputError('Paste at least one email address or upload a CSV.'); return; }
     if (emails.length > MAX_BULK_ENROL) {
-      setInputError(`That's ${emails.length} entries. Enrol at most ${MAX_BULK_ENROL} at a time.`);
+      setInputError(`That’s ${emails.length} entries. Enrol at most ${MAX_BULK_ENROL} at a time.`);
       return;
     }
     setInputError('');
@@ -148,7 +149,7 @@ export function BulkEnrolModal({ courses, initialCourse, onClose }: {
             <option value="" disabled>Select a course</option>
             {courses.map(c => (
               <option key={c.course_code} value={c.course_code} disabled={!c.owner_email}>
-                {c.course_name} ({c.course_code}){!c.owner_email && ' · no faculty yet'}
+                {c.course_name} ({c.course_code}){!c.owner_email && ', no faculty yet'}
               </option>
             ))}
           </select>
@@ -157,7 +158,6 @@ export function BulkEnrolModal({ courses, initialCourse, onClose }: {
           <label className={styles.label} htmlFor="bulk-emails">Student emails</label>
           <textarea
             id="bulk-emails"
-            className={styles.textarea}
             rows={6}
             value={text}
             onChange={e => { setText(e.target.value); setFileNote(''); }}
@@ -179,15 +179,11 @@ export function BulkEnrolModal({ courses, initialCourse, onClose }: {
         />
         {fileNote && <p className={styles.hint} role="status">{fileNote}</p>}
         {(inputError || previewMutation.isError) && (
-          <div className={styles.formError} role="alert">
-            {inputError || getErrorMessage(previewMutation.error, 'Could not check these emails')}
-          </div>
+          <Notice>{inputError || getErrorMessage(previewMutation.error, 'Couldn’t check these emails.')}</Notice>
         )}
         <div className={styles.modalActions}>
-          <button type="button" onClick={onClose} className={styles.btnSecondary} disabled={busy}>Cancel</button>
-          <button type="submit" className={styles.btnPrimary} disabled={busy}>
-            {previewMutation.isPending ? 'Checking...' : 'Preview'}
-          </button>
+          <Button onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button variant="primary" busy={previewMutation.isPending} type="submit" disabled={busy}>Preview</Button>
         </div>
       </form>
     );
@@ -206,7 +202,7 @@ export function BulkEnrolModal({ courses, initialCourse, onClose }: {
           <EmailGroup title="Already enrolled" items={r.already_enrolled} />
           <EmailGroup
             title="No account"
-            hint="These emails have no account. Add them on the Users tab, then enrol them."
+            hint="These emails have no account. Add them under People, then enrol them."
             items={r.unknown}
           />
           <EmailGroup title="Not students" hint="Only student accounts can be enrolled." items={notStudent} />
@@ -214,27 +210,18 @@ export function BulkEnrolModal({ courses, initialCourse, onClose }: {
           <EmailGroup title="Listed more than once" hint="Each is enrolled once." items={r.duplicates} />
         </div>
         {confirmMutation.isError && (
-          <div className={styles.formError} role="alert">
-            {getErrorMessage(confirmMutation.error, 'Failed to enrol students')}
-          </div>
+          <Notice>{getErrorMessage(confirmMutation.error, 'Couldn’t enrol the students.')}</Notice>
         )}
         <div className={styles.modalActions}>
-          <button
-            type="button"
-            onClick={() => { confirmMutation.reset(); setStep({ kind: 'input' }); }}
-            className={styles.btnSecondary}
-            disabled={busy}
-          >
-            Back
-          </button>
-          <button
-            type="button"
-            className={styles.btnPrimary}
+          <Button onClick={() => { confirmMutation.reset(); setStep({ kind: 'input' }); }} disabled={busy}>Back</Button>
+          <Button
+            variant="primary"
+            busy={confirmMutation.isPending}
             disabled={busy || r.to_enrol.length === 0}
             onClick={() => confirmMutation.mutate(r.to_enrol)}
           >
-            {confirmMutation.isPending ? 'Enrolling...' : `Enrol ${plural(r.to_enrol.length, 'student')}`}
-          </button>
+            Enrol {plural(r.to_enrol.length, 'student')}
+          </Button>
         </div>
       </div>
     );
@@ -250,21 +237,15 @@ export function BulkEnrolModal({ courses, initialCourse, onClose }: {
         </p>
         <EmailGroup title="No account" items={r.unknown} />
         <div className={styles.modalActions}>
-          <button
-            type="button"
-            className={styles.btnSecondary}
-            onClick={() => { setText(''); setFileNote(''); previewMutation.reset(); confirmMutation.reset(); setStep({ kind: 'input' }); }}
-          >
-            Enrol more
-          </button>
-          <button type="button" onClick={onClose} className={styles.btnPrimary}>Done</button>
+          <Button onClick={() => { setText(''); setFileNote(''); previewMutation.reset(); confirmMutation.reset(); setStep({ kind: 'input' }); }}>Enrol more</Button>
+          <Button variant="primary" onClick={onClose}>Done</Button>
         </div>
       </div>
     );
   }
 
   return (
-    <Modal isOpen onClose={onClose} title="Bulk enrol students" busy={busy}>
+    <Modal isOpen onClose={onClose} title="Enrol students" busy={busy}>
       {body}
     </Modal>
   );
@@ -307,14 +288,9 @@ export function CourseStudentsModal({ course, onClose, onAddStudents }: {
     {
       key: 'email',
       label: 'Actions',
+      actions: true,
       render: (_val: string, row: CourseEnrolment) => (
-        <button
-          type="button"
-          className={`${styles.actionBtn} ${styles.actionDanger}`}
-          onClick={() => { removeMutation.reset(); setPendingRemove(row); }}
-        >
-          Remove
-        </button>
+        <Button size="sm" onClick={() => { removeMutation.reset(); setPendingRemove(row); }}>Remove</Button>
       ),
     },
   ];
@@ -326,13 +302,7 @@ export function CourseStudentsModal({ course, onClose, onAddStudents }: {
           <p className={styles.resultCount} aria-live="polite">
             {isLoading || isError ? course.course_name : `${plural(data.length, 'student')} enrolled in ${course.course_name}`}
           </p>
-          <button type="button" className={`${styles.btnPrimary} ${styles.toolbarAction}`}
-            onClick={onAddStudents}
-            disabled={!course.owner_email}
-            title={course.owner_email ? undefined : 'Assign a faculty owner first'}
-          >
-            + Add students
-          </button>
+          <Button variant="primary" onClick={onAddStudents} disabled={!course.owner_email} title={course.owner_email ? undefined : 'Assign a faculty owner first'}>Enrol students</Button>
         </div>
         <div className={styles.courseList}>
           <DataTable
@@ -341,14 +311,14 @@ export function CourseStudentsModal({ course, onClose, onAddStudents }: {
             data={data}
             rowKey={(r: CourseEnrolment) => r.email}
             isLoading={isLoading}
-            error={isError ? getErrorMessage(error, 'Could not load enrolled students.') : undefined}
+            error={isError ? getErrorMessage(error, 'Couldn’t load the students.') : undefined}
             onRetry={() => refetch()}
             emptyMessage="No students enrolled yet."
             skeletonRows={3}
           />
         </div>
         <div className={styles.modalActions}>
-          <button type="button" onClick={onClose} className={styles.btnSecondary}>Close</button>
+          <Button onClick={onClose}>Close</Button>
         </div>
       </div>
 
@@ -364,27 +334,17 @@ export function CourseStudentsModal({ course, onClose, onAddStudents }: {
               {pendingRemove.email} will lose access to {course.course_name}. Their past activity is kept.
             </p>
             {removeMutation.isError && (
-              <div className={styles.formError} role="alert">
-                {getErrorMessage(removeMutation.error, 'Failed to remove student')}
-              </div>
+              <Notice>{getErrorMessage(removeMutation.error, 'Couldn’t remove the student.')}</Notice>
             )}
             <div className={styles.modalActions}>
-              <button
-                type="button"
-                className={styles.btnSecondary}
-                onClick={() => setPendingRemove(null)}
+              <Button onClick={() =>setPendingRemove(null)}
                 disabled={removeMutation.isPending}
               >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className={styles.btnDanger}
-                onClick={() => removeMutation.mutate(pendingRemove)}
+                Cancel</Button>
+              <Button variant="danger" onClick={() =>removeMutation.mutate(pendingRemove)}
                 disabled={removeMutation.isPending}
               >
-                {removeMutation.isPending ? 'Removing...' : 'Remove'}
-              </button>
+                {removeMutation.isPending ? 'Removing...' : 'Remove'}</Button>
             </div>
           </div>
         </Modal>

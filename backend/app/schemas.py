@@ -170,7 +170,8 @@ class SaveQuizRequest(BaseModel):
     score: int = Field(0, ge=0)   # ignored: the server grades
     total: int = Field(0, ge=0)   # ignored
     bloom_levels: list[int] | None = None
-    # id of the quiz_draft (first attempt) or saved quiz (retake) the answers belong to
+    # id of the quiz_draft the answers belong to (a first attempt, or a retake started by
+    # POST /quiz/saved/{id}/retake)
     quiz_id: str | None = Field(None, max_length=100)
     adaptive: bool = False
 

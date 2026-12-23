@@ -8,6 +8,7 @@ MAX_SESSION_ID_LENGTH = 50
 MAX_TOPIC_LENGTH = 100
 MAX_QUESTION_LENGTH = 1000
 MAX_COURSE_NAME_LENGTH = 100
+MAX_DOCUMENT_TITLE_LENGTH = 200
 MAX_DESCRIPTION_LENGTH = 500
 MAX_LANGUAGE_LENGTH = 20
 MAX_FILE_SIZE = 15 * 1024 * 1024  # 15MB limit
@@ -45,7 +46,7 @@ def validate_id(id_str: str) -> bool:
         raise ValueError("ID cannot be empty")
     if len(id_str) > MAX_SESSION_ID_LENGTH:
         raise ValueError(f"ID exceeds maximum length of {MAX_SESSION_ID_LENGTH}")
-    if not SAFE_ID_PATTERN.match(id_str):
+    if not SAFE_ID_PATTERN.fullmatch(id_str):
         raise ValueError("ID contains invalid characters. Only alphanumeric, underscores, and hyphens are allowed.")
     return True
 
@@ -53,8 +54,11 @@ def validate_course_code(course_code: str) -> str:
     if not course_code:
         raise ValueError("Course code is required")
     code = course_code.strip()[:MAX_COURSE_CODE_LENGTH]
-    if not SAFE_ID_PATTERN.match(code):
-        code = sanitize_id(code)
+    if not code:
+        raise ValueError("Course code is required")
+    if not SAFE_ID_PATTERN.fullmatch(code):
+        # sanitize_id may add a prefix: cut again, so validating twice gives the same code.
+        code = sanitize_id(code)[:MAX_COURSE_CODE_LENGTH]
     return code
 
 def sanitize_text(text: str, max_length: int) -> str:
@@ -99,6 +103,17 @@ def has_injection_signal(text: str) -> bool:
     return any(p.search(norm) for p in INJECTION_PATTERNS)
 
 
+# Super/subscript digits and signs. NFKC would turn "x²" into "x2", which is a different question.
+_MATH_SCRIPTS_RE = re.compile("([\u00b2\u00b3\u00b9\u2070\u2074-\u207e\u2080-\u208e]+)")
+
+
+def _normalize_query(text: str) -> str:
+    """NFKC, except for super/subscript digits and signs. Letters are always folded, so look-alikes
+    can't hide an override phrase."""
+    parts = _MATH_SCRIPTS_RE.split(text)  # odd items are the kept runs
+    return "".join(p if i % 2 else unicodedata.normalize("NFKC", p) for i, p in enumerate(parts))
+
+
 def sanitize_student_query(text: str, max_length: int = MAX_QUESTION_LENGTH) -> str:
     """
     Sanitize a student's question before it enters any LLM prompt (planner, gatekeeper, tutor).
@@ -108,7 +123,7 @@ def sanitize_student_query(text: str, max_length: int = MAX_QUESTION_LENGTH) -> 
     if not text:
         return ""
 
-    cleaned = unicodedata.normalize("NFKC", strip_invisible(text)).strip()[:max_length]
+    cleaned = _normalize_query(strip_invisible(text)).strip()[:max_length]
 
     # Remove fake chat-role / template markers outright
     cleaned = re.sub(r"</?(system|assistant|user)>", "", cleaned, flags=re.IGNORECASE)

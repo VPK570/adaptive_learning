@@ -1,52 +1,119 @@
-.notice {
+.board {
+  display: grid;
+  grid-template: auto 1fr / minmax(0, 1.15fr) minmax(0, 1fr);
+  min-height: 100dvh;
+  padding: var(--gap);
+  background-color: var(--board);
+  color: var(--chalk);
+}
+
+.brand {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  margin-bottom: var(--space-4);
-  padding: var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background-color: var(--color-surface-container);
-  color: var(--color-text-secondary);
-  font-size: 13px;
+  gap: 12px;
+  padding: 22px clamp(20px, 4vw, 56px);
+  font: 700 1.375rem/1 var(--font-ui);
+  letter-spacing: -0.015em;
 }
 
-.notice svg {
-  flex-shrink: 0;
-  color: var(--color-accent);
-}
-
-/* Room for the show/hide button on the right */
-.passwordInput {
-  padding-right: 44px;
-}
-
-.revealBtn {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
+.pitch {
+  display: flex;
+  flex-direction: column;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-muted);
-  cursor: pointer;
-  transition: color var(--transition-fast);
+  gap: var(--s7);
+  max-width: 660px;
+  padding: var(--s5) clamp(20px, 4vw, 56px) 12vh;
 }
 
-.revealBtn:hover {
-  color: var(--color-text-primary);
+.claim {
+  font: 700 clamp(2.25rem, 1rem + 4.2vw, 4.25rem)/1.02 var(--font-ui);
+  letter-spacing: -0.035em;
+  text-wrap: balance;
 }
 
-.serverError {
-  text-align: center;
+.example {
+  max-width: 480px;
+  font: var(--t-read);
+  font-size: 1.1875rem;
 }
 
-.redirecting {
-  font-size: 14px;
-  color: var(--color-text-secondary);
+.asked {
+  margin-bottom: var(--s3);
+  color: var(--chalk-dim);
+  font-style: italic;
+}
+
+.example [style] {
+  /* Always the bright marker here: the board is dark in both themes. */
+  --marker: #ffe45c !important;
+  color: #12201a;
+}
+
+.example figcaption {
+  margin-top: var(--s3);
+  color: var(--chalk-dim);
+  font: var(--t-small);
+}
+
+.sheet {
+  grid-row: 1 / -1;
+  grid-column: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--s5);
+  padding: var(--s6) max(28px, calc((100% - 400px) / 2));
+  border-radius: var(--r-sheet);
+  background-color: var(--paper);
+  color: var(--ink);
+}
+
+.title {
+  font: var(--t-display);
+  letter-spacing: -0.025em;
+}
+
+.form {
+  display: grid;
+  gap: var(--s5);
+}
+
+.help {
+  color: var(--ink-2);
+}
+
+.theme {
+  margin-top: var(--s4);
+}
+
+@media (max-width: 860px) {
+  .board {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+  }
+
+  .brand {
+    padding: 18px 20px 10px;
+  }
+
+  .pitch {
+    flex: none;
+    padding: 6px 20px 28px;
+  }
+
+  .claim {
+    font-size: 1.875rem;
+  }
+
+  .example {
+    display: none;
+  }
+
+  .sheet {
+    flex: 1;
+    justify-content: flex-start;
+    padding: 32px 20px 40px;
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+  }
 }

@@ -1,53 +1,22 @@
-import { chromium, type FullConfig } from '@playwright/test';
-import path from 'path';
-import fs from 'fs';
+import { createCourse, createUser, enrol, login, loginAdmin, PASSWORD, saveRun, uniqueId, type E2ECourse } from './support';
 
-const FRONTEND = 'http://localhost:3000';
-const BACKEND = 'http://localhost:8001';
-const AUTH_DIR = path.resolve('.auth');
+/** A fresh student and faculty account per run, so specs can rely on an empty history. */
+async function globalSetup() {
+  const admin = await loginAdmin();
+  if (admin.role !== 'admin') throw new Error(`${admin.email} is not an admin`);
 
-const users = [
-  { role: 'student', email: `pw-student-${Date.now()}@test.edu`, password: 'testpass123' },
-  { role: 'faculty', email: `pw-faculty-${Date.now()}@test.edu`, password: 'testpass123' },
-  { role: 'admin', email: `pw-admin-${Date.now()}@test.edu`, password: 'testpass123' },
-];
+  const [student, faculty] = [await createUser(admin.token, 'student'), await createUser(admin.token, 'faculty')];
+  const facultySession = await login(faculty.email, PASSWORD);
 
-async function registerUser(request: any, email: string, password: string, role: string) {
-  const res = await request.post(`${BACKEND}/auth/register`, {
-    data: { email, password, role },
-  });
-  if (res.status() === 409) return await res.json();
-  if (!res.ok()) throw new Error(`register ${role} failed: ${res.status()} ${await res.text()}`);
-  return await res.json();
-}
+  const id = uniqueId().toUpperCase();
+  const courses: [E2ECourse, E2ECourse] = [
+    { code: `E2A${id}`.slice(0, 20), name: `E2E Algorithms ${id}` },
+    { code: `E2B${id}`.slice(0, 20), name: `E2E Mathematics ${id}` },
+  ];
+  for (const course of courses) await createCourse(facultySession.token, course);
+  await enrol(admin.token, student.id, courses.map(c => c.code));
 
-async function globalSetup(_config: FullConfig) {
-  fs.mkdirSync(AUTH_DIR, { recursive: true });
-
-  const browser = await chromium.launch();
-  const context = await browser.newContext();
-
-  for (const u of users) {
-    const page = await context.newPage();
-    const body = await registerUser(page.request, u.email, u.password, u.role);
-    const token = body.access_token;
-
-    await page.goto(FRONTEND);
-    await page.evaluate(({ token, email, role }) => {
-      window.localStorage.setItem('uniauth', JSON.stringify({
-        state: {
-          token,
-          user: { email, role, name: email.split('@')[0] },
-          isAuthenticated: true,
-        },
-        version: 0,
-      }));
-    }, { token, email: u.email, role: u.role });
-    await page.context().storageState({ path: path.join(AUTH_DIR, `${u.role}.json`) });
-    await page.close();
-  }
-
-  await browser.close();
+  saveRun({ student: await login(student.email, PASSWORD), faculty: facultySession, admin, courses });
 }
 
 export default globalSetup;

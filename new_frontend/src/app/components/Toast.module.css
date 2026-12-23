@@ -1,43 +1,40 @@
 .stack {
   position: fixed;
-  bottom: 16px;
-  right: 16px;
-  z-index: 9999;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
+  right: 24px;
+  bottom: 24px;
+  z-index: 90;
   max-width: calc(100vw - 32px);
   pointer-events: none;
 }
 
+.region {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
 .toast {
-  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 16px;
-  border-radius: var(--radius-md);
-  font: var(--text-label-lg);
-  color: var(--color-on-secondary);
-  box-shadow: 0 8px 24px var(--color-shadow);
-  animation: slideIn 0.25s ease-out;
-  max-width: min(400px, 100%);
-  overflow-wrap: anywhere;
+  max-width: min(440px, 100%);
+  margin-top: 8px;
+  padding: 10px 8px 10px 16px;
+  border-radius: var(--r-block);
+  background-color: var(--ink);
+  color: var(--paper);
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+  animation: rise 180ms ease-out;
 }
 
-.success {
-  background-color: var(--color-secondary);
+@keyframes rise {
+  from { transform: translateY(12px); opacity: 0; }
 }
 
 .error {
-  background-color: var(--color-error);
-  color: var(--color-on-error);
-}
-
-.info {
-  background-color: var(--color-primary);
-  color: var(--color-on-primary);
+  background-color: var(--bad);
+  color: var(--on-bad);
 }
 
 .icon {
@@ -46,34 +43,41 @@
 
 .message {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .close {
+  display: grid;
+  place-items: center;
   flex-shrink: 0;
-  background: none;
-  border: none;
-  font-size: 14px;
-  cursor: pointer;
-  opacity: 0.7;
-  padding: 2px;
-  color: inherit;
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
 }
 
 .close:hover {
-  opacity: 1;
+  background-color: rgb(127 127 127 / 0.3);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .toast { animation: none; }
+.toast .close:focus-visible {
+  outline-color: currentColor;
+  outline-offset: -3px;
 }
 
-@keyframes slideIn {
-  from {
-    transform: translateY(20px);
-    opacity: 0;
+@media (max-width: 960px) {
+  .stack {
+    right: 12px;
+    left: 12px;
+    bottom: calc(76px + env(safe-area-inset-bottom));
+    max-width: none;
   }
-  to {
-    transform: translateY(0);
-    opacity: 1;
+
+  .region {
+    align-items: stretch;
+  }
+
+  .toast {
+    max-width: none;
   }
 }

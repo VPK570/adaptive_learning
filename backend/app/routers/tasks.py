@@ -24,12 +24,9 @@ async def _owned_task(task_id: str, user: dict) -> dict:
 @router.get("/tasks/{task_id}")
 async def get_task_status(task_id: str, user=Depends(get_current_user_from_request)):
     record = await _owned_task(task_id, user)
-    result = celery_app.AsyncResult(task_id)
-    state = result.state
-
-    if state == "PENDING" and record.get("status") in task_registry.TERMINAL_STATES:
-        # Celery expired the result (or the task was revoked before it ran):
-        # fall back to the outcome the worker persisted.
+    if record.get("status") in task_registry.TERMINAL_STATES:
+        # The outcome the worker persisted is final. Celery may have expired the result, or
+        # still show the last state it saw (RETRY for a task cancelled during its backoff).
         return {
             "task_id": task_id,
             "status": record["status"],
@@ -37,6 +34,9 @@ async def get_task_status(task_id: str, user=Depends(get_current_user_from_reque
             "error": record.get("error"),
             "progress": None,
         }
+
+    result = celery_app.AsyncResult(task_id)
+    state = result.state
     if state == "PENDING" and time.time() - float(record.get("created_at") or 0) > RESULT_EXPIRES_SECONDS:
         return {
             "task_id": task_id,

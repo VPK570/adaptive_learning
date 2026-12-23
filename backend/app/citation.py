@@ -2,46 +2,84 @@
 
 import logging
 import re
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
-CITATION_RE = re.compile(r"\[Source:\s*[^\]]+\]", re.IGNORECASE)
+# Titles are file names and may hold one level of brackets: "[Source: Unit 1 [final], Slide 3]".
+_CITATION_BODY = r"\[(?:Source|Curriculum):(?:[^\[\]]|\[[^\[\]]*\])+\]"
+CITATION_RE = re.compile(_CITATION_BODY, re.IGNORECASE)
 
 def parse_citation(citation_text: str) -> tuple[str, str] | tuple[None, None]:
     """Extract title and page/slide number from a citation string."""
-    # Matches: [Source: Title, Slide 5] or [Source: Title, Page 5]
-    match = re.search(r"\[Source:\s*(.*?),\s*(?:Slide|Page|Unit)?\s*(\d+)\]", citation_text, re.IGNORECASE)
-    if match:
-        return match.group(1).strip().lower(), match.group(2).strip()
-
-    # Fallback: [Source: Title, 5]
-    match = re.search(r"\[Source:\s*(.*?),\s*(\d+)\]", citation_text, re.IGNORECASE)
+    # Matches: [Source: Title, Slide 5], [Source: Title, Page 5], [Curriculum: Title, Page 5], [Source: Title, 5]
+    match = re.search(r"\[(?:Source|Curriculum):\s*(.*?),\s*(?:Slide|Page|Unit)?\s*(\d+)\s*\]", citation_text, re.IGNORECASE)
     if match:
         return match.group(1).strip().lower(), match.group(2).strip()
 
     return None, None
 
 
-async def resolve_document_url(title: str, course_code: str) -> str | None:
-    """Look up document file_url by title match for citation linking."""
+def _norm_title(title: Any) -> str:
+    t = re.sub(r"\s+", " ", str(title or "")).strip().lower()
+    return t.removesuffix(".pdf")
+
+
+def match_chunks(title: str | None, page: str | None, chunks: list[dict]) -> list[dict]:
+    """The retrieved chunks a citation points at: same page and the same title. A shortened or
+    extended title ("Week 3" for "Data Structures Week 3") counts only as whole words and only if
+    it fits a single document, so "Unit 1" never matches "Unit 10"."""
+    want = _norm_title(title)
+    if not want or not page:
+        return []
+    same_page = [(c, _norm_title(c.get("source_title"))) for c in chunks if str(c.get("page", "")) == page]
+    exact = [c for c, t in same_page if t == want]
+    if exact:
+        return exact
+
+    def loose(t: str) -> bool:
+        short, long = sorted((want, t), key=len)
+        return len(short) >= 4 and re.search(rf"(?<!\w){re.escape(short)}(?!\w)", long) is not None
+
+    near = [(c, t) for c, t in same_page if loose(t)]
+    return [c for c, _ in near] if len({t for _, t in near}) == 1 else []
+
+
+def cited_chunks(text: str, chunks: list[dict]) -> list[dict]:
+    """Chunks the text cites, in citation order, without repeats."""
+    found: dict[int, dict] = {}
+    for cit in extract_all_citations(text):
+        for c in match_chunks(*parse_citation(cit), chunks):
+            found.setdefault(id(c), c)
+    return list(found.values())
+
+
+async def resolve_document_urls(titles: list[str], course_code: str) -> dict[str, str]:
+    """file_url per cited title, with one query. A title that isn't a file name exactly is linked
+    only if a single document fits: no link is better than a link to the wrong PDF."""
+    if not titles:
+        return {}
     try:
         from app.db import get_db
         db = await get_db()
-        result = await db.query(
-            "SELECT file_url FROM document WHERE course_code = $code AND filename = $title AND file_url != NONE LIMIT 1",
-            {"code": course_code, "title": title}
-        )
-        if result and len(result) > 0 and result[0].get("file_url"):
-            return result[0]["file_url"]
-        result = await db.query(
-            "SELECT file_url FROM document WHERE course_code = $code AND filename CONTAINS $partial AND file_url != NONE LIMIT 1",
-            {"code": course_code, "partial": title[:20]}
-        )
-        if result and len(result) > 0 and result[0].get("file_url"):
-            return result[0]["file_url"]
+        rows = await db.query(
+            "SELECT filename, file_url FROM document WHERE course_code = $code AND file_url != NONE",
+            {"code": course_code},
+        ) or []
     except Exception as e:
-        logger.warning("resolve_document_url failed: %s", e)
-    return None
+        logger.warning("resolve_document_urls failed: %s", e)
+        return {}
+    docs = {str(r["filename"]): r["file_url"] for r in rows if r.get("filename") and r.get("file_url")}
+    urls: dict[str, str] = {}
+    for title in dict.fromkeys(titles):
+        if title in docs:
+            urls[title] = docs[title]
+            continue
+        prefix = _norm_title(title)[:20]
+        near = {url for name, url in docs.items() if prefix in _norm_title(name)} if len(prefix) >= 4 else set()
+        if len(near) == 1:
+            urls[title] = near.pop()
+    return urls
 
 
 def has_citation(text: str) -> bool:
@@ -84,29 +122,11 @@ def validate_citations(response: str, chunks: list[dict]) -> dict:
     if not cited:
         return {"valid": False, "reason": "No citations found", "coverage": 0.0}
 
-    # Create a lookup set of (title, page) for fast matching
-    valid_sources = set()
-    for c in chunks:
-        title = c.get("source_title", "").lower()
-        page = str(c.get("page", ""))
-        valid_sources.add((title, page))
-
     valid = 0
     detailed_results = []
     for cit in cited:
         title, page = parse_citation(cit)
-        is_valid = False
-        if title and page:
-            # Direct match
-            if (title, page) in valid_sources:
-                is_valid = True
-            else:
-                # Loose title match if direct match fails
-                for v_title, v_page in valid_sources:
-                    if (v_title in title or title in v_title) and v_page == page:
-                        is_valid = True
-                        break
-
+        is_valid = bool(match_chunks(title, page, chunks))
         if is_valid:
             valid += 1
 
@@ -122,20 +142,9 @@ def validate_citations(response: str, chunks: list[dict]) -> dict:
     }
 
 
-_ANY_CITATION_RE = re.compile(r"\s?\[(?:Source|Curriculum):\s*[^\]]+\]", re.IGNORECASE)
-
-
-def _citation_matches(cit: str, chunks: list[dict]) -> bool:
-    inner = re.sub(r"^\s?\[(?:Source|Curriculum):", "[Source:", cit.strip(), flags=re.IGNORECASE)
-    title, page = parse_citation(inner)
-    if not title or not page:
-        return False
-    for c in chunks:
-        v_title = str(c.get("source_title", "")).lower()
-        v_page = str(c.get("page", ""))
-        if v_title and v_page == page and (v_title in title or title in v_title):
-            return True
-    return False
+_ANY_CITATION_RE = re.compile(r"\s?" + _CITATION_BODY, re.IGNORECASE)
+# "[Source: A, Slide 2; Source: B, Slide 3]": several citations in one pair of brackets
+_COMBINED_RE = re.compile(r"\s*[;,]\s*(?=(?:Source|Curriculum):)", re.IGNORECASE)
 
 
 def strip_invalid_citations(text: str, chunks: list[dict]) -> tuple[str, int]:
@@ -145,9 +154,13 @@ def strip_invalid_citations(text: str, chunks: list[dict]) -> tuple[str, int]:
 
     def _sub(m: re.Match) -> str:
         nonlocal removed
-        if _citation_matches(m.group(0), chunks):
-            return m.group(0)
-        removed += 1
-        return ""
+        whole = m.group(0)
+        lead = whole[:len(whole) - len(whole.lstrip())]
+        parts = [f"[{p}]" for p in _COMBINED_RE.split(whole.strip()[1:-1])]
+        valid = [p for p in parts if match_chunks(*parse_citation(p), chunks)]
+        removed += len(parts) - len(valid)
+        if len(valid) == len(parts) == 1:
+            return whole
+        return lead + " ".join(valid) if valid else ""
 
     return _ANY_CITATION_RE.sub(_sub, text or ""), removed

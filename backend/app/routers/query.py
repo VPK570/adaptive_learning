@@ -2,9 +2,11 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
+from pydantic import ValidationError
 
 from app import chat_images, ws_limits
 from app.auth import get_current_user_from_request
@@ -16,6 +18,7 @@ from app.schemas import ChatFeedbackRequest, ChunkItem, QueryRequest
 from app.validation import (
     MAX_QUESTION_LENGTH,
     sanitize_id,
+    sanitize_student_query,
     sanitize_text,
     validate_course_code,
 )
@@ -97,12 +100,59 @@ async def get_chunks(
             chunk_id=c["chunk_id"],
             text=c["text"],
             source_title=c["source_title"],
-            page=c["page"],
+            page=int(c.get("page") or 0),
             content_type=c["content_type"],
-            score=round(1 - c["distance"], 3),
+            # keyword-only hits have no vector distance
+            score=round(1 - c["distance"], 3) if c.get("distance") is not None else 0.0,
         )
         for c in chunks
     ]
+
+
+INTERNAL_ERROR = {"type": "error", "code": "internal", "retryable": True,
+                  "content": "Something went wrong answering that. Please try again."}
+
+
+def _parse_frame(message: dict) -> dict | None:
+    """The JSON object in a WebSocket frame, or None if it isn't one."""
+    try:
+        raw = json.loads(message.get("text") or message.get("bytes") or b"")
+    except (ValueError, RecursionError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _drop_surrogates(text: str) -> str:
+    """Replace unpaired UTF-16 surrogates. A browser produces one when it cuts a question in the
+    middle of an emoji; neither the database nor the LLM request can encode it."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def _query_from_frame(raw: dict) -> dict:
+    """Validated query data of a "query" frame. Raises ValueError with a message for the user."""
+    body = raw.get("data")
+    if isinstance(body, dict) and isinstance(body.get("question"), str):
+        body = {**body, "question": _drop_surrogates(body["question"])}
+    try:
+        req = QueryRequest.model_validate(body)
+    except ValidationError as e:
+        # Not str(e): that names our internal models and echoes the input back.
+        err = e.errors()[0]
+        name = ".".join(str(p) for p in err["loc"]) or "data"
+        if name == "question" and err["type"] == "string_too_long":
+            raise ValueError(f"your question is too long (maximum {MAX_QUESTION_LENGTH} characters)") from None
+        raise ValueError(f"{name}: {err['msg']}") from None
+    data = {
+        **req.model_dump(),
+        "question": sanitize_text(req.question, MAX_QUESTION_LENGTH),
+        "course_code": validate_course_code(req.course_code),
+        "session_id": sanitize_id(req.session_id),
+        "source_titles": [sanitize_text(t, 200) for t in req.source_titles[:20]],
+        "topics": [sanitize_text(t, 200) for t in req.topics[:20]],
+    }
+    if not sanitize_student_query(data["question"]):  # empty, or nothing but invisible characters
+        raise ValueError("Question is required")
+    return data
 
 
 WS_AUTH_SUBPROTOCOL = "bearer"  # browsers can't set headers on a WebSocket; the JWT rides as a subprotocol
@@ -116,8 +166,9 @@ def _ws_bearer_token(websocket: WebSocket) -> str | None:
     return None
 
 
-async def _ws_authenticate(websocket: WebSocket) -> dict | None:
-    from app.auth import decode_token, get_user_by_email
+async def _ws_authenticate(websocket: WebSocket) -> tuple[dict, dict] | None:
+    """(user, token payload) for the handshake's bearer token, or None."""
+    from app.auth import decode_token, get_user_by_email, token_revoked
 
     token = _ws_bearer_token(websocket)
     if token is None:
@@ -127,9 +178,21 @@ async def _ws_authenticate(websocket: WebSocket) -> dict | None:
     except HTTPException:
         return None
     user = await get_user_by_email(str(payload.get("sub") or ""))
-    if not user or not user.get("is_active", True):
+    if not user or not user.get("is_active", True) or token_revoked(payload, user):
         return None
-    return user
+    return user, payload
+
+
+async def _ws_still_authorized(payload: dict) -> bool:
+    """Re-checked before each query, so an open socket can't outlive its token's expiry, the
+    account being disabled, or a password change (user lookups are cached for a few seconds)."""
+    from app.auth import get_user_cached, token_revoked
+
+    exp = payload.get("exp")
+    if isinstance(exp, (int, float)) and exp <= time.time():
+        return False
+    user = await get_user_cached(str(payload.get("sub") or ""))
+    return bool(user and user.get("is_active", True) and not token_revoked(payload, user))
 
 
 def _limit_key(user: dict) -> str:
@@ -144,13 +207,14 @@ async def query_ws(websocket: WebSocket):
     # before accept makes Starlette deny the handshake (close code 1008, policy violation).
     # Course access is checked per query below, since one socket can serve several courses.
     try:
-        user = await _ws_authenticate(websocket)
+        auth = await _ws_authenticate(websocket)
     except Exception:
         logger.exception("WS auth failed")
-        user = None
-    if user is None:
+        auth = None
+    if auth is None:
         await websocket.close(code=1008)
         return
+    user, token_payload = auth
     await websocket.accept(subprotocol=WS_AUTH_SUBPROTOCOL)
     await websocket.send_json({"type": "auth_ok"})
 
@@ -212,47 +276,64 @@ async def query_ws(websocket: WebSocket):
 
     handle = _Conn()
 
-    async def receiver():
+    async def handle_frame(raw: dict) -> bool:
+        """Act on one client message. False once the socket has been closed."""
         nonlocal last_query_data
+        t = raw.get("type")
+        if t == "ping":
+            await websocket.send_json({"type": "pong"})
+        elif t == "cancel":
+            # The student pressed Stop: the partial answer is kept (#165). Any other
+            # cancel (superseded, disconnect, eviction) discards it.
+            if active["stop"] is not None:
+                active["stop"]["requested"] = True
+            cancel_active()
+        elif t in ("query", "regenerate"):
+            if not await _ws_still_authorized(token_payload):
+                cancel_active()
+                await websocket.close(code=1008)
+                return False
+            try:
+                if t == "regenerate":
+                    # Access may have ended (unenrolled) since the question was first asked.
+                    if last_query_data is None:
+                        raise ValueError("there is no question to answer again on this connection")
+                    data = last_query_data
+                    await ensure_course_access(user, data["course_code"])
+                else:
+                    data = _query_from_frame(raw)
+                    await ensure_course_access(user, data["course_code"])
+                    data["image_paths"] = await _owned_image_paths(user, data)
+            except ValueError as e:
+                await websocket.send_json({"type": "error", "content": f"Invalid query: {e}"})
+                return True
+            except HTTPException as e:
+                await websocket.send_json({"type": "error", "content": str(e.detail)})
+                return True
+            last_query_data = data
+            await start_query(data)
+        return True
+
+    async def receiver():
         try:
-            async for raw in websocket.iter_json():
-                t = raw.get("type")
-                if t == "ping":
-                    await websocket.send_json({"type": "pong"})
-                elif t == "cancel":
-                    # The student pressed Stop: the partial answer is kept (#165). Any other
-                    # cancel (superseded, disconnect, eviction) discards it.
-                    if active["stop"] is not None:
-                        active["stop"]["requested"] = True
-                    cancel_active()
-                elif t == "regenerate":
-                    if last_query_data is not None:
-                        await start_query(last_query_data)
-                elif t == "query":
-                    try:
-                        req = QueryRequest.model_validate(raw.get("data", {}))
-                        data = {
-                            **req.model_dump(),
-                            "question": sanitize_text(req.question, MAX_QUESTION_LENGTH),
-                            "course_code": validate_course_code(req.course_code),
-                            "session_id": sanitize_id(req.session_id),
-                            "source_titles": [sanitize_text(t, 200) for t in req.source_titles[:20]],
-                            "topics": [sanitize_text(t, 200) for t in req.topics[:20]],
-                        }
-                        if not data["question"]:
-                            raise ValueError("Question is required")
-                        await ensure_course_access(user, data["course_code"])
-                        data["image_paths"] = await _owned_image_paths(user, data)
-                    except (ValueError, TypeError) as e:
-                        await websocket.send_json({"type": "error", "content": f"Invalid query: {e}"})
-                        continue
-                    except HTTPException as e:
-                        await websocket.send_json({"type": "error", "content": str(e.detail)})
-                        continue
-                    last_query_data = data
-                    await start_query(data)
-        except WebSocketDisconnect:
-            pass
+            while True:
+                message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    return
+                raw = _parse_frame(message)
+                if raw is None:
+                    await websocket.send_json({"type": "error", "content": "Invalid query: malformed message"})
+                    continue
+                try:
+                    if not await handle_frame(raw):
+                        return
+                except Exception:
+                    # e.g. the database is down during an access check. The query was not started;
+                    # say so and keep the socket, instead of leaving the client waiting.
+                    logger.exception("WS message handling failed")
+                    await websocket.send_json(INTERNAL_ERROR)
+        except Exception as e:  # the send above failed: the client is gone
+            logger.info("WS receiver ended: %s", e.__class__.__name__)
         finally:
             cancel_active()
 
@@ -331,9 +412,7 @@ async def query_ws(websocket: WebSocket):
             logger.exception("WS query failed")
             if not cancel_event.is_set():
                 try:
-                    await websocket.send_json(
-                        {"type": "error", "code": "internal", "retryable": True,
-                         "content": "Something went wrong answering that. Please try again."})
+                    await websocket.send_json(INTERNAL_ERROR)
                 except Exception:
                     pass
 

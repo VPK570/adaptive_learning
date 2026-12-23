@@ -15,7 +15,40 @@ def _get_encoder():
 
 
 def token_count(text: str) -> int:
-    return len(_get_encoder().encode(text))
+    # disallowed_special=(): by default tiktoken raises on text such as "<|endoftext|>",
+    # which a document about language models may well contain.
+    return len(_get_encoder().encode(text, disallowed_special=()))
+
+
+# Whitespace after a sentence end; CJK full stops are not followed by a space.
+_SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?\u0964\u0965])\s+|(?<=[\u3002\uff01\uff1f])\s*")
+_LINE_BREAK_RE = re.compile(r"\s*\n\s*")
+_WORD_BREAK_RE = re.compile(r"\s+")
+_PAGE_MARKER_RE = re.compile(r"\[Page (\d+)\]")
+
+
+def _split_span(text: str, start: int, end: int, limit: int, breaks: tuple) -> list[tuple[int, int, int]]:
+    """(start, end, tokens) pieces of text[start:end], split at the first kind of break and,
+    only where a piece is still over ``limit`` tokens, at the next finer kind."""
+    if not breaks:
+        # One unbroken run (a URL, a hex dump). A character is at most a few tokens.
+        step = max(1, limit // 4)
+        return [(i, min(i + step, end), token_count(text[i:min(i + step, end)])) for i in range(start, end, step)]
+    pieces: list[tuple[int, int, int]] = []
+    bounds, pos = [], start
+    for m in breaks[0].finditer(text, start, end):
+        bounds.append((pos, m.start()))
+        pos = m.end()
+    bounds.append((pos, end))
+    for a, b in bounds:
+        if a >= b:
+            continue
+        tokens = token_count(text[a:b])
+        if tokens <= limit:
+            pieces.append((a, b, tokens))
+        else:
+            pieces.extend(_split_span(text, a, b, limit, breaks[1:]))
+    return pieces
 
 def chunk_text(
     text: str,
@@ -23,45 +56,42 @@ def chunk_text(
     overlap_tokens: int = 64,
 ) -> list[tuple[str, int, int]]:
     """
-    Split text into overlapping chunks of ~chunk_size tokens.
-    Respects sentence boundaries.
+    Split text into overlapping chunks of at most ~chunk_size tokens.
 
-    Returns: list of (chunk_text, start_char, end_char)
+    Breaks at sentence ends. A sentence longer than a chunk (tables and slides often have
+    no full stops at all) is split at line ends, then at words. Consecutive chunks share
+    the trailing sentences that fit in ``overlap_tokens``.
+
+    Returns: list of (chunk_text, start_char, end_char), where chunk_text is exactly
+    text[start_char:end_char].
     """
-    sentences = re.split(r"(?<=[.!?])\s+", text)
+    lead = len(text) - len(text.lstrip())
+    pieces = _split_span(text, lead, len(text.rstrip()), chunk_size,
+                         (_SENTENCE_BREAK_RE, _LINE_BREAK_RE, _WORD_BREAK_RE))
     chunks: list[tuple[str, int, int]] = []
+    current: list[tuple[int, int, int]] = []
+    total = 0  # tokens in current, counting one per join
 
-    if not text.strip() or not sentences or all(not s.strip() for s in sentences):
-        return []
-    current_sentences: list[str] = []
-    current_token_count: int = 0
-    start_char: int = 0
+    for piece in pieces:
+        cost = piece[2] + 1
+        if current and total + cost > chunk_size + 1:
+            start, end = current[0][0], current[-1][1]
+            chunks.append((text[start:end], start, end))
+            overlap: list[tuple[int, int, int]] = []
+            total = 0
+            budget = min(overlap_tokens, chunk_size + 1 - cost)
+            for prev in reversed(current[1:]):  # never the whole chunk again
+                if total + prev[2] + 1 > budget:
+                    break
+                overlap.insert(0, prev)
+                total += prev[2] + 1
+            current = overlap
+        current.append(piece)
+        total += cost
 
-    for sentence in sentences:
-        sentence_tokens = token_count(sentence)
-        total_after = current_token_count + sentence_tokens + len(current_sentences)
-
-        if total_after > chunk_size and current_sentences:
-            chunk_text_str = " ".join(current_sentences)
-            chunks.append((chunk_text_str, start_char, start_char + len(chunk_text_str)))
-
-            overlap_count = min(len(current_sentences), 3)
-            if overlap_count > 0:
-                overlap_sents = current_sentences[-overlap_count:]
-                current_sentences = overlap_sents
-                current_token_count = sum(token_count(s)  for s in overlap_sents)
-                start_char = start_char + len(" ".join(current_sentences[:len(current_sentences) - overlap_count])) + 1
-                start_char = max(start_char, chunks[-1][2] - 200)
-            else:
-                current_sentences = []
-                current_token_count = 0
-
-        current_sentences.append(sentence)
-        current_token_count += sentence_tokens
-
-    if current_sentences:
-        chunks.append((" ".join(current_sentences), start_char, start_char + len(" ".join(current_sentences))))
-
+    if current:
+        start, end = current[0][0], current[-1][1]
+        chunks.append((text[start:end], start, end))
     return chunks
 
 
@@ -101,7 +131,9 @@ def chunk_by_topic_regions(
             continue
         raw_chunks = chunk_text(region["text"], chunk_size, overlap_tokens)
         for chunk_text_str, start, end in raw_chunks:
-            page = extract_page_for_chunk(chunk_text_str, region["text"], start)
+            if not _PAGE_MARKER_RE.sub("", chunk_text_str).strip():
+                continue  # a blank page: nothing but its marker
+            page = extract_page_for_chunk(chunk_text_str, region["text"], start, region.get("page_start"))
             chunks.append(Chunk(
                 text=chunk_text_str, page=page,
                 topic=region["topic"], section_heading=region["heading"],
@@ -110,10 +142,11 @@ def chunk_by_topic_regions(
     return chunks
 
 
-def extract_page_for_chunk(chunk_text: str, full_text: str, start_index: int) -> int:
+def extract_page_for_chunk(chunk_text: str, full_text: str, start_index: int, region_page: int | None = None) -> int:
     """
     Find the actual page number for a chunk by looking for the last [Page X] marker 
-    before or within the chunk.
+    before or within the chunk. ``region_page`` is the page full_text starts on: a region
+    that starts mid-page has no marker of its own before its first page break.
     """
     # Look for all [Page X] markers before the end of the chunk
     matches = list(re.finditer(r"\[Page (\d+)\]", full_text[:start_index + len(chunk_text)]))
@@ -133,7 +166,10 @@ def extract_page_for_chunk(chunk_text: str, full_text: str, start_index: int) ->
         if last_marker_before_or_at_start:
             return int(last_marker_before_or_at_start.group(1))
 
+        if region_page is not None:
+            return region_page
+
         # If no marker before start, but one inside, use the first one inside
         return int(matches[0].group(1))
 
-    return 1
+    return region_page or 1

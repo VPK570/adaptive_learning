@@ -1,11 +1,15 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useSyncExternalStore } from 'react';
-import { useRouter } from "next/navigation";
+import { useRouter } from 'next/navigation';
 import axios from 'axios';
-import { GraduationCap, Mail, Lock, ArrowRight, Shield, Eye, EyeOff, Info } from 'lucide-react';
 import { useAuthStore } from '@/lib/store/authStore';
 import { getErrorMessage } from '@/lib/errors';
+import FormField from './components/FormField';
+import Logo from './components/Logo';
+import ThemePicker from './components/ThemePicker';
+import { BoardLoading } from './components/StatusPage';
+import { Button, Mark, Notice } from './components/ui';
 import styles from './Login.module.css';
 
 function safeRedirect(value: string | null): string | null {
@@ -26,6 +30,9 @@ function useIsClient() {
 
 function loginErrorMessage(err: unknown): string {
   if (axios.isAxiosError(err) && err.response?.status === 429) {
+    // The login throttle says how long to wait; the generic rate limiter doesn't.
+    const detail = (err.response.data as { detail?: unknown } | undefined)?.detail;
+    if (typeof detail === 'string' && detail.startsWith('Too many failed')) return detail;
     return 'Too many sign-in attempts. Wait a minute and try again.';
   }
   return getErrorMessage(err, 'Sign in failed. Please try again.');
@@ -36,7 +43,6 @@ const validateEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value
 export default function Home() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState({ email: '', password: '' });
   const [serverError, setServerError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -65,9 +71,9 @@ export default function Home() {
     setServerError('');
 
     const newErrors = { email: '', password: '' };
-    if (!email.trim()) newErrors.email = 'Email address is required.';
-    else if (!validateEmail(email)) newErrors.email = 'Please enter a valid email address.';
-    if (!password) newErrors.password = 'Password is required.';
+    if (!email.trim()) newErrors.email = 'Enter your email address.';
+    else if (!validateEmail(email)) newErrors.email = 'Enter a full email address, like name@university.edu.';
+    if (!password) newErrors.password = 'Enter your password.';
     setErrors(newErrors);
     if (newErrors.email || newErrors.password) {
       document.getElementById(newErrors.email ? 'email' : 'password')?.focus();
@@ -87,137 +93,65 @@ export default function Home() {
   };
 
   // Already signed in (or just signed in): don't flash the form while redirecting.
-  if (isClient && hasHydrated && isAuthenticated) {
-    return (
-      <div className="page-container">
-        <p role="status" aria-live="polite" className={styles.redirecting}>Signing you in…</p>
-      </div>
-    );
-  }
+  if (isClient && hasHydrated && isAuthenticated) return <BoardLoading>Signing you in…</BoardLoading>;
 
   return (
-    <div className="page-container">
-      <div className="glow-bg"></div>
-      <main className="auth-card">
-        <header className="auth-header">
-          <div className="brand-logo" aria-hidden="true">
-            <GraduationCap size={24} />
-          </div>
-          <h1 className="auth-title">Vbook LM</h1>
-          <p className="auth-subtitle">University AI Platform</p>
-        </header>
+    <div className={styles.board}>
+      <div className={styles.brand}><Logo size={34} />Vbook LM</div>
 
-        {expired && (
-          <div className={styles.notice} role="status">
-            <Info size={16} aria-hidden="true" />
-            <span>Your session expired. Please sign in again.</span>
-          </div>
-        )}
+      <section className={styles.pitch}>
+        <p className={styles.claim}>A tutor that has read your course notes.</p>
+        {/* What an answer looks like: the words, and the page they came from. */}
+        <figure className={styles.example}>
+          <p className={styles.asked}>Why does an AVL tree rotate?</p>
+          <blockquote>
+            After an insertion, one side of a node can grow two levels taller than the other.{' '}
+            <Mark value={1} delay={500}>A rotation moves the taller side up</Mark>, so a search never has far to go.
+          </blockquote>
+          <figcaption>Trees and balancing.pdf, page 14</figcaption>
+        </figure>
+      </section>
 
-        <form className="auth-form" noValidate onSubmit={handleSubmit} aria-busy={isLoading}>
-          <div className="form-group">
-            <label htmlFor="email" className="form-label">Institutional Email</label>
-            <div className="input-wrapper">
-              <span className="input-icon" aria-hidden="true">
-                <Mail size={18} />
-              </span>
-              <input
-                type="email"
-                id="email"
-                name="email"
-                autoComplete="username"
-                inputMode="email"
-                autoCapitalize="none"
-                spellCheck={false}
-                className={`form-input ${errors.email ? 'is-invalid' : ''}`}
-                placeholder="name@university.edu"
-                required
-                value={email}
-                aria-invalid={!!errors.email}
-                aria-describedby={errors.email ? 'email-error' : undefined}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  if (errors.email) setErrors({ ...errors, email: '' });
-                }}
-              />
-            </div>
-            {errors.email && <span id="email-error" className="form-error is-visible">{errors.email}</span>}
-          </div>
+      <main className={styles.sheet}>
+        <h1 className={styles.title}>Sign in</h1>
+        {expired && <Notice tone="info">You were signed out after a while. Sign in to carry on where you were.</Notice>}
 
-          <div className="form-group">
-            <label htmlFor="password" className="form-label">Password</label>
-            <div className="input-wrapper">
-              <span className="input-icon" aria-hidden="true">
-                <Lock size={18} />
-              </span>
-              <input
-                type={showPassword ? 'text' : 'password'}
-                id="password"
-                name="password"
-                autoComplete="current-password"
-                className={`form-input ${styles.passwordInput} ${errors.password ? 'is-invalid' : ''}`}
-                placeholder="••••••••"
-                required
-                value={password}
-                aria-invalid={!!errors.password}
-                aria-describedby={errors.password ? 'password-error' : undefined}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  if (errors.password) setErrors({ ...errors, password: '' });
-                }}
-              />
-              <button
-                type="button"
-                className={styles.revealBtn}
-                onClick={() => setShowPassword(v => !v)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                aria-pressed={showPassword}
-                aria-controls="password"
-              >
-                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
-            </div>
-            {errors.password && <span id="password-error" className="form-error is-visible">{errors.password}</span>}
-          </div>
-
-          {serverError && (
-            <div className={`form-error is-visible ${styles.serverError}`} role="alert">{serverError}</div>
-          )}
-
-          <button
-            type="submit"
-            className={`btn btn-primary ${isLoading ? 'is-loading' : ''}`}
-            disabled={isLoading}
-          >
-            <span className="btn-text">{isLoading ? 'Signing in…' : 'Sign In'}</span>
-            {!isLoading ? (
-              <ArrowRight size={18} className="btn-icon" aria-hidden="true" />
-            ) : (
-              <span className="btn-loader btn-icon" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                  <path d="M12 2V6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                  <path d="M12 18V22" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                  <path d="M4.92993 4.93005L7.75993 7.76005" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                  <path d="M16.24 16.24L19.07 19.07" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                  <path d="M2 12H6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                  <path d="M18 12H22" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                  <path d="M4.92993 19.07L7.75993 16.24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                  <path d="M16.24 7.76005L19.07 4.93005" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                </svg>
-              </span>
-            )}
-          </button>
+        <form className={styles.form} noValidate onSubmit={handleSubmit} aria-busy={isLoading}>
+          <FormField
+            label="University email"
+            type="email"
+            id="email"
+            name="email"
+            autoComplete="username"
+            inputMode="email"
+            autoCapitalize="none"
+            spellCheck={false}
+            required
+            value={email}
+            error={errors.email}
+            onChange={e => { setEmail(e.target.value); setErrors(p => ({ ...p, email: '' })); }}
+          />
+          <FormField
+            label="Password"
+            type="password"
+            id="password"
+            name="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            error={errors.password}
+            onChange={e => { setPassword(e.target.value); setErrors(p => ({ ...p, password: '' })); }}
+          />
+          {serverError && <Notice>{serverError}</Notice>}
+          <Button type="submit" variant="primary" size="lg" wide busy={isLoading} disabled={isLoading}>
+            {isLoading ? 'Signing in…' : 'Sign in'}
+          </Button>
         </form>
 
-        <footer className="auth-footer">
-          <p className="auth-footer-text">
-            Accounts are provisioned by your administrator. Forgot your password? Ask your administrator to reset it.
-          </p>
-          <div className="trust-badge">
-            <Shield size={12} aria-hidden="true" />
-            <span>Your data stays within your institution&apos;s infrastructure</span>
-          </div>
-        </footer>
+        <p className={styles.help}>
+          Your university creates your account. No account, or forgot your password? Ask your administrator.
+        </p>
+        <div className={styles.theme}><ThemePicker surface="paper" /></div>
       </main>
     </div>
   );

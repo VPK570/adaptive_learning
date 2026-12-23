@@ -1,17 +1,18 @@
 "use client";
 
 import React, { useState } from 'react';
-import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { Check, X } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
-import StatTile from '@/app/components/StatTile';
+import DataTable from '@/app/components/DataTable';
+import { useToast } from '@/app/components/ToastContext';
+import { Button, ButtonLink, CoursePicker, Empty, Loading, Notice, PageHead, Segmented, Stroke, Tag } from '@/app/components/ui';
+import { analyticsApi } from '@/lib/api/analytics';
 import { downloadAuthenticatedFile } from '@/lib/api/client';
 import { coursesApi } from '@/lib/api/courses';
-import { analyticsApi } from '@/lib/api/analytics';
 import { getErrorMessage } from '@/lib/errors';
-import { BarChart3, Sparkles, CheckCircle, Clock, Zap, BookOpen, Check, X, ThumbsUp, AlertTriangle } from 'lucide-react';
-import { useToast } from '@/app/components/ToastContext';
+import { useCourseChoice } from '@/lib/queries';
+import DayChart from './DayChart';
 import styles from './Analytics.module.css';
 
 const DAY_MS = 86_400_000;
@@ -49,28 +50,19 @@ function formatTimestamp(ts: string | null): string {
   return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
-function joinNames(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? '';
-  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-}
-
 function weekOverWeekCaption(qpd: Record<string, number>): string | undefined {
   const keys = lastNDayKeys(14);
   const prev = keys.slice(0, 7).reduce((sum, k) => sum + (qpd[k] ?? 0), 0);
   const curr = keys.slice(7).reduce((sum, k) => sum + (qpd[k] ?? 0), 0);
-  if (prev === 0) return curr > 0 ? `${curr} in the last 7 days` : undefined;
+  if (prev === 0) return undefined;
   const pct = Math.round(((curr - prev) / prev) * 100);
-  return `${pct > 0 ? '+' : ''}${pct}% vs previous 7 days`;
+  return pct === 0 ? 'This week is level with last week' : `This week has ${Math.abs(pct)}% ${pct > 0 ? 'more' : 'fewer'} than last week`;
 }
 
 export default function FacultyAnalyticsPage() {
-  const [selectedCourse, setSelectedCourse] = useState('');
   const [period, setPeriod] = useState<'7D' | '30D'>('7D');
   const [downloading, setDownloading] = useState(false);
   const { showToast } = useToast();
-  const router = useRouter();
-  const courseParam = useSearchParams().get('course') || '';
-
   // Same key as the faculty dashboard, so adding a course there (which invalidates it) refreshes this list too.
   const {
     data: courses = [],
@@ -84,18 +76,9 @@ export default function FacultyAnalyticsPage() {
     staleTime: 30_000,
   });
 
-  const isKnown = (code: string) => courses.some(c => c.course_code === code);
-  const courseCode =
-    (isKnown(selectedCourse) && selectedCourse) ||
-    (isKnown(courseParam) && courseParam) ||
-    courses[0]?.course_code ||
-    '';
-  const currentCourse = courses.find(c => c.course_code === courseCode);
-
-  const handleCourseChange = (code: string) => {
-    setSelectedCourse(code);
-    router.replace(`/faculty/analytics?course=${encodeURIComponent(code)}`, { scroll: false });
-  };
+  // Nothing chosen yet: open on the course students use most.
+  const byActivity = [...courses].sort((a, b) => (b.total_queries ?? 0) - (a.total_queries ?? 0));
+  const [courseCode, setCourse] = useCourseChoice(byActivity);
 
   const {
     data: analytics,
@@ -112,382 +95,168 @@ export default function FacultyAnalyticsPage() {
   });
 
   const handleDownloadReport = async () => {
-    if (!courseCode) return;
+    if (!courseCode || downloading) return;
     setDownloading(true);
     try {
       await downloadAuthenticatedFile(`/analytics/report/${encodeURIComponent(courseCode)}`, `analytics-${courseCode}.json`);
     } catch (err) {
-      showToast(getErrorMessage(err, 'Failed to download report'), 'error');
+      showToast(getErrorMessage(err, 'Couldn’t download the report'), 'error');
     } finally {
       setDownloading(false);
     }
   };
 
-  const header = (
-    <div className={styles.pageHeader}>
-      <div className={styles.headerText}>
-        <h1 className={styles.pageTitle}>Faculty Analytics</h1>
-        <p className={styles.pageSubtitle}>
-          Deep insights into student engagement and conceptual gaps.
-        </p>
-      </div>
-      {courses.length > 0 && (
-        <div className={styles.courseSelect}>
-          <label htmlFor="analytics-course" className={styles.srOnly}>Course</label>
-          <select
-            id="analytics-course"
-            value={courseCode}
-            title={currentCourse ? `${currentCourse.course_code} - ${currentCourse.course_name}` : undefined}
-            onChange={(e) => handleCourseChange(e.target.value)}
-          >
-            {courses.map((c) => (
-              <option key={c.course_code} value={c.course_code}>
-                {c.course_code} - {c.course_name}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
-    </div>
-  );
-
   let content: React.ReactNode;
   if (coursesLoading || (analyticsLoading && !!courseCode)) {
-    content = (
-      <div className={styles.loadingContainer} role="status" aria-label="Loading analytics">
-        <div className={styles.spinner} />
-      </div>
-    );
-  } else if (coursesError) {
-    content = (
-      <div className={styles.errorContainer} role="alert">
-        <AlertTriangle size={24} />
-        <p>{getErrorMessage(coursesErr, 'Failed to load your courses.')}</p>
-        <button type="button" className={styles.retryBtn} onClick={() => refetchCourses()}>Try again</button>
-      </div>
-    );
+    content = <Loading label="Loading analytics" lines={8} />;
+  } else if (coursesError && courses.length === 0) {
+    content = <Notice onRetry={() => refetchCourses()}>{getErrorMessage(coursesErr, 'Couldn’t load your courses.')}</Notice>;
   } else if (courses.length === 0) {
     content = (
-      <div className={styles.errorContainer} style={{ color: 'var(--color-on-surface-variant)' }}>
-        <p>You don&apos;t have any courses yet. Create one to start seeing analytics.</p>
-        <Link href="/faculty/dashboard" className={styles.retryBtn}>Go to dashboard</Link>
-      </div>
+      <Empty title="No courses yet" action={<ButtonLink variant="primary" href="/faculty/dashboard">Go to your courses</ButtonLink>}>
+        Add a course and its analytics show up here.
+      </Empty>
     );
-  } else if (analyticsError) {
+  } else if (analyticsError && !analytics) {
     content = (
-      <div className={styles.errorContainer} role="alert">
-        <AlertTriangle size={24} />
-        <p>{getErrorMessage(analyticsErr, `Failed to load analytics for ${courseCode}.`)}</p>
-        <button type="button" className={styles.retryBtn} onClick={() => refetchAnalytics()} disabled={analyticsFetching}>
-          {analyticsFetching ? 'Retrying…' : 'Try again'}
-        </button>
-      </div>
+      <Notice onRetry={() => refetchAnalytics()} retrying={analyticsFetching}>
+        {getErrorMessage(analyticsErr, `Couldn’t load analytics for ${courseCode}.`)}
+      </Notice>
     );
   } else {
     const qpd: Record<string, number> = analytics?.questions_per_day || {};
     const periodDays = period === '7D' ? 7 : 30;
-    const windowKeys = lastNDayKeys(periodDays);
-    const recentQpd = windowKeys.map(k => [k, qpd[k] ?? 0] as const);
-    const periodTotal = recentQpd.reduce((sum, [, c]) => sum + c, 0);
-    const maxCount = Math.max(...recentQpd.map(([, c]) => c), 1);
+    const days = lastNDayKeys(periodDays).map(key => ({ key, count: qpd[key] ?? 0 }));
+    const periodTotal = days.reduce((sum, d) => sum + d.count, 0);
 
-    const totalQuestions = Object.values(qpd).reduce((a, b) => a + b, 0);
-    const weakTopics = analytics?.weak_topics || [];
-    const suggestedRevision = analytics?.suggested_revision || [];
+    // Both are syllabus topics without materials: weak_topics have been asked about, suggested_revision haven't.
+    const askedGaps = analytics?.weak_topics || [];
+    const quietGaps = analytics?.suggested_revision || [];
     const topQuestions = analytics?.top_questions || [];
     const recentQuestions = analytics?.recent_questions || [];
-    const topicCoverage = analytics?.topic_coverage || [];
+    const coverage = analytics?.topic_coverage || [];
+    const covered = coverage.filter(t => t.status === 'covered').length;
     const feedback = analytics?.feedback;
-    const coveredTopics = topicCoverage.filter(t => t.status === 'covered');
-
-    const weakShown = weakTopics.slice(0, 2);
-    const revisionShown = suggestedRevision.slice(0, 2);
+    const courseLink = `/faculty/course/${encodeURIComponent(courseCode)}`;
 
     content = (
       <>
-        <div className={styles.statGrid}>
-          <StatTile
-            iconName="BarChart3"
-            value={totalQuestions.toLocaleString()}
-            label="Total Questions"
-            caption={weekOverWeekCaption(qpd)}
-            accent="primary"
-          />
-          <StatTile
-            iconName="AlertTriangle"
-            value={String(weakTopics.length)}
-            label="Weak Topics"
-            caption={weakTopics.length > 0 ? 'High priority' : 'None flagged'}
-            accent="error"
-          />
-          <StatTile
-            iconName="Lightbulb"
-            value={String(suggestedRevision.length)}
-            label="Suggested Revisions"
-            caption="Based on trends"
-            accent="secondary"
-          />
-        </div>
-
-        <div className={styles.bentoGrid}>
-          <div className={styles.chartCard}>
-            <div className={styles.chartHeader}>
-              <h3 style={{ font: 'var(--text-headline-sm)', color: 'var(--color-on-surface)' }}>Questions Volume</h3>
-              <div className={styles.periodToggle} role="group" aria-label="Period">
-                <button
-                  type="button"
-                  aria-pressed={period === '7D'}
-                  className={`${styles.periodBtn} ${period === '7D' ? styles.periodBtnActive : ''}`}
-                  onClick={() => setPeriod('7D')}
-                >
-                  7D
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={period === '30D'}
-                  className={`${styles.periodBtn} ${period === '30D' ? styles.periodBtnActive : ''}`}
-                  onClick={() => setPeriod('30D')}
-                >
-                  30D
-                </button>
-              </div>
+        <section aria-labelledby="volume-title">
+          <div className={styles.head}>
+            <div>
+              <h2 id="volume-title" className={styles.lead}>
+                {periodTotal.toLocaleString()} {periodTotal === 1 ? 'question' : 'questions'} in {periodDays} days
+              </h2>
+              <p className={styles.muted}>{weekOverWeekCaption(qpd)}</p>
             </div>
-            <div className={period === '30D' ? `${styles.barList} ${styles.customScrollbar}` : undefined}>
-              {periodTotal > 0 && recentQpd.map(([date, count]) => {
-                const pct = (count / maxCount) * 100;
-                return (
-                  <div key={date} className={styles.barRow}>
-                    <div className={styles.barLabel}>
-                      <span>{dayLabel(date, period === '7D')}</span>
-                      <span className={styles.barCount}>{count} {count === 1 ? 'query' : 'queries'}</span>
-                    </div>
-                    <div className={styles.barTrack}>
-                      <div
-                        className={styles.barFill}
-                        style={{ '--bar-width': `${pct}%` } as React.CSSProperties}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-              {periodTotal === 0 && (
-                <p style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)', textAlign: 'center', padding: 'var(--space-10) 0' }}>
-                  No questions in the last {periodDays} days.
-                </p>
-              )}
-            </div>
+            <Segmented
+              label="Period"
+              options={[{ value: '7D', label: '7 days' }, { value: '30D', label: '30 days' }]}
+              value={period}
+              onChange={v => setPeriod(v)}
+            />
           </div>
+          {periodTotal > 0
+            ? <DayChart days={days} label={dayLabel} />
+            : <Empty>Questions show up here as students ask the tutor.</Empty>}
+        </section>
 
-          <div className={styles.trendingCard}>
-            <h3 style={{ font: 'var(--text-headline-sm)', color: 'var(--color-on-surface)', marginBottom: 'var(--space-6)' }}>
-              Trending Questions
-            </h3>
-            <div className={`${styles.trendingList} ${styles.customScrollbar}`}>
-              {topQuestions.map((q, i) => (
-                <div key={i} className={i === 0 ? styles.trendingItemActive : styles.trendingItem}>
-                  <p style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface)', marginBottom: 'var(--space-1)', overflowWrap: 'anywhere' }}>
-                    &ldquo;{q.question}&rdquo;
-                  </p>
-                  <div className={`${styles.questionCount} ${i === 0 ? styles.questionCountActive : ''}`} style={{ color: i === 0 ? undefined : 'var(--color-on-surface-variant)' }}>
-                    <span style={{ color: i === 0 ? 'inherit' : 'var(--color-on-surface-variant)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                      {i === 0 ? <Zap size={14} /> : <Clock size={14} />}
-                    </span>
-                    <span>Asked {q.count} {q.count === 1 ? 'time' : 'times'}</span>
-                  </div>
-                </div>
-              ))}
-              {topQuestions.length === 0 && (
-                <p style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)', textAlign: 'center', padding: 'var(--space-10) 0' }}>
-                  No trending questions yet.
-                </p>
-              )}
-            </div>
-            <button type="button" className={styles.downloadBtn} onClick={handleDownloadReport} disabled={!courseCode || downloading}>
-              {downloading ? 'Downloading...' : 'Download Report'}
-            </button>
-          </div>
-        </div>
-
-        <div className={styles.doubleGrid}>
-          <div className={styles.sectionCard}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', marginBottom: 'var(--space-6)' }}>
-              <BarChart3 size={20} style={{ color: 'var(--color-error)' }} />
-              <h3 style={{ font: 'var(--text-headline-sm)', color: 'var(--color-on-surface)' }}>Conceptual Gaps</h3>
-            </div>
-            <div className={styles.chipGroup}>
-              {weakTopics.map((t) => (
-                <span key={t} className={`${styles.tagChip} ${styles.tagChipError}`}>{t}</span>
-              ))}
-              {weakTopics.length === 0 && (
-                <span style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)' }}>No weak topics identified.</span>
-              )}
-            </div>
-            {weakTopics.length > 0 && (
-              <div className={`${styles.insightBox} ${styles.insightBoxError}`}>
-                <p className={styles.insightText}>
-                  <strong style={{ color: 'var(--color-error)' }}>Insight:</strong> Students are struggling with {joinNames(weakShown)}
-                  {weakTopics.length > weakShown.length ? ` (and ${weakTopics.length - weakShown.length} more)` : ''}.
-                  Consider reviewing {weakShown.length === 1 ? 'it' : 'these topics'} in the next session.
-                </p>
-              </div>
+        <div className={styles.columns}>
+          <section aria-labelledby="gaps-title">
+            <h2 id="gaps-title" className={styles.title}>Topics with no notes</h2>
+            {askedGaps.length + quietGaps.length === 0 ? (
+              <Empty>{coverage.length > 0 ? 'Every syllabus topic has notes.' : 'Upload a syllabus to see which topics are missing notes.'}</Empty>
+            ) : (
+              <>
+                <p className={styles.muted}>The tutor can’t answer these from your materials. Start with the ones students ask about.</p>
+                <ul className={styles.rows}>
+                  {askedGaps.map(t => <li key={t}><span>{t}</span><Tag tone="bad">Students are asking</Tag></li>)}
+                  {quietGaps.map(t => <li key={t}><span>{t}</span></li>)}
+                </ul>
+                <ButtonLink size="sm" variant="primary" href={courseLink}>Upload notes</ButtonLink>
+              </>
             )}
-          </div>
+          </section>
 
-          <div className={styles.sectionCard}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)', marginBottom: 'var(--space-6)' }}>
-              <Sparkles size={20} style={{ color: 'var(--color-secondary)' }} />
-              <h3 style={{ font: 'var(--text-headline-sm)', color: 'var(--color-on-surface)' }}>AI Suggested Actions</h3>
-            </div>
-            <div className={styles.chipGroup}>
-              {suggestedRevision.map((t) => (
-                <span key={t} className={`${styles.tagChip} ${styles.tagChipSecondary}`}>{t}</span>
-              ))}
-              {suggestedRevision.length === 0 && (
-                <span style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)' }}>Upload materials and tag them with topics to get AI suggestions.</span>
-              )}
-            </div>
-            {suggestedRevision.length > 0 && (
-              <div className={`${styles.insightBox} ${styles.insightBoxSecondary}`}>
-                <p className={styles.insightText}>
-                  <strong style={{ color: 'var(--color-secondary)' }}>Recommendation:</strong> Focus on {joinNames(revisionShown)}
-                  {suggestedRevision.length > revisionShown.length ? ` (and ${suggestedRevision.length - revisionShown.length} more)` : ''} to address coverage gaps before assessments.
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className={styles.sectionCard} style={{ marginBottom: 'var(--space-10)' }}>
-          <div className={styles.cardHeading}>
-            <ThumbsUp size={20} style={{ color: 'var(--color-secondary)', flexShrink: 0 }} />
-            <h3 style={{ font: 'var(--text-headline-sm)', color: 'var(--color-on-surface)' }}>Answer Helpfulness</h3>
-            <span className={styles.cardHeadingMeta}>
-              {feedback?.total ? `${feedback.percent}% of ${feedback.total} rated` : 'No ratings yet'}
-            </span>
-          </div>
-          {feedback?.total ? (
-            <>
-              <div className={styles.coverageBar}>
-                <div className={styles.coverageFill} style={{ width: `${feedback.percent ?? 0}%` }} />
-              </div>
-              <div className={styles.coverageList}>
-                {feedback.by_topic.map(item => (
-                  <div key={item.topic} className={styles.coverageItem}>
-                    <span className={styles.coverageTopic} title={item.topic}>{item.topic}</span>
-                    <span style={{ font: 'var(--text-label-md)', color: item.percent >= 70 ? 'var(--color-secondary)' : 'var(--color-error)', flexShrink: 0 }}>
-                      {item.percent}% helpful ({item.helpful}/{item.total})
-                    </span>
-                  </div>
+          <section aria-labelledby="top-title">
+            <h2 id="top-title" className={styles.title}>Asked most often</h2>
+            {topQuestions.length === 0 ? <Empty>No questions yet.</Empty> : (
+              <ul className={styles.rows}>
+                {topQuestions.map((q, i) => (
+                  <li key={i}><span className={styles.quote}>{q.question}</span><span className={styles.muted}>{q.count} {q.count === 1 ? 'time' : 'times'}</span></li>
                 ))}
-              </div>
-            </>
-          ) : (
-            <p style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)', textAlign: 'center', padding: 'var(--space-10) 0' }}>
-              Student thumbs-up/down ratings will appear here by topic.
-            </p>
-          )}
+              </ul>
+            )}
+          </section>
+
+          <section aria-labelledby="coverage-title">
+            <h2 id="coverage-title" className={styles.title}>Syllabus coverage</h2>
+            {coverage.length === 0 ? <Empty>Upload a syllabus to track which topics your notes cover.</Empty> : (
+              <>
+                <p className={styles.muted}>Your notes cover {covered} of {coverage.length} topics.</p>
+                <Stroke percent={(covered / coverage.length) * 100} label="Topics covered by your notes" colour="green" />
+<details className={styles.asTable}>
+<summary>See every topic</summary>
+                <ul className={styles.rows}>
+                  {coverage.map((t, i) => (
+                    <li key={`${i}-${t.topic_name}`}>
+                      <span className={styles.topic}>
+                        {t.status === 'covered'
+                          ? <Check size={18} strokeWidth={3} className={styles.yes} role="img" aria-label="Covered" />
+                          : <X size={18} strokeWidth={3} className={styles.no} role="img" aria-label="Not covered" />}
+                        {t.topic_name}
+                      </span>
+                      <span className={styles.muted}>{t.module_no != null && `Module ${t.module_no}`}</span>
+                    </li>
+                  ))}
+                </ul>
+</details>
+              </>
+            )}
+          </section>
+
+          <section aria-labelledby="helpful-title">
+            <h2 id="helpful-title" className={styles.title}>Were the answers helpful?</h2>
+            {!feedback?.total ? <Empty>Students’ thumbs up and down show up here by topic.</Empty> : (
+              <>
+                <p className={styles.muted}>{feedback.percent}% helpful, from {feedback.total} {feedback.total === 1 ? 'rating' : 'ratings'}.</p>
+                <Stroke percent={feedback.percent ?? 0} label="Answers rated helpful" colour="green" />
+                <ul className={styles.rows}>
+                  {feedback.by_topic.map(item => (
+                    <li key={item.topic}><span>{item.topic}</span><span className={styles.muted}>{item.helpful} of {item.total}</span></li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </section>
         </div>
 
-        <div className={styles.sectionCard} style={{ marginBottom: 'var(--space-10)' }}>
-          <div className={styles.cardHeading}>
-            <BookOpen size={20} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
-            <h3 style={{ font: 'var(--text-headline-sm)', color: 'var(--color-on-surface)' }}>Topic Coverage</h3>
-            {topicCoverage.length > 0 && (
-              <span className={styles.cardHeadingMeta}>
-                {coveredTopics.length} of {topicCoverage.length} topics covered
-              </span>
-            )}
+        <section aria-labelledby="recent-title">
+          <div className={styles.head}>
+            <h2 id="recent-title" className={styles.title}>Recent questions</h2>
+            <Button size="sm" onClick={handleDownloadReport} busy={downloading} disabled={downloading}>Download report</Button>
           </div>
-          {topicCoverage.length > 0 ? (
-            <>
-              <div className={styles.coverageBar}>
-                <div className={styles.coverageFill} style={{ width: `${(coveredTopics.length / topicCoverage.length) * 100}%` }} />
-              </div>
-              <div className={styles.coverageList}>
-                {topicCoverage.map((t, i) => (
-                  <div key={`${i}-${t.topic_name}`} className={styles.coverageItem}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', minWidth: 0 }}>
-                      {t.status === 'covered'
-                        ? <Check size={16} style={{ color: 'var(--color-secondary)', flexShrink: 0 }} aria-label="Covered" />
-                        : <X size={16} style={{ color: 'var(--color-error)', flexShrink: 0 }} aria-label="Not covered" />
-                      }
-                      <span className={styles.coverageTopic} title={t.topic_name}>{t.topic_name}</span>
-                      {t.module_no != null && (
-                        <span className={styles.coverageBloom} style={{ flexShrink: 0 }}>Module {t.module_no}</span>
-                      )}
-                    </div>
-                    <span style={{ font: 'var(--text-label-md)', color: 'var(--color-on-surface-variant)', flexShrink: 0 }}>
-                      {t.chunk_count} chunks
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </>
-          ) : (
-            <p style={{ font: 'var(--text-body-md)', color: 'var(--color-on-surface-variant)', textAlign: 'center', padding: 'var(--space-10) 0' }}>
-              Upload a curriculum PDF to extract topics and track coverage.
-            </p>
-          )}
-        </div>
-
-        <div className={styles.tableCard}>
-          <div className={styles.tableHeader}>
-            <h3 style={{ font: 'var(--text-headline-sm)', color: 'var(--color-on-surface)' }}>Recent Questions</h3>
-            {recentQuestions.length > 0 && (
-              <span style={{ font: 'var(--text-label-md)', color: 'var(--color-on-surface-variant)' }}>
-                Latest {recentQuestions.length}
-              </span>
-            )}
-          </div>
-          <div className={styles.tableScroll}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th scope="col">Asked</th>
-                  <th scope="col">Question</th>
-                  <th scope="col">Scope</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentQuestions.map((row, i) => {
-                  const inScope = !row.out_of_scope;
-                  const truncated = row.question.length > 80;
-                  return (
-                    <tr key={row.id || i} className={styles.tableRow}>
-                      <td className={styles.cellNowrap} style={{ color: 'var(--color-on-surface-variant)' }}>{formatTimestamp(row.timestamp)}</td>
-                      <td className={styles.cellQuestion} style={{ color: 'var(--color-on-surface)' }} title={truncated ? row.question : undefined}>
-                        &ldquo;{truncated ? `${row.question.slice(0, 80)}…` : row.question}&rdquo;
-                      </td>
-                      <td className={styles.cellNowrap}>
-                        <span className={inScope ? styles.statusResolved : styles.statusPending}>
-                          {inScope ? <CheckCircle size={16} /> : <Clock size={16} />}
-                          {inScope ? 'In scope' : 'Out of scope'}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-                {recentQuestions.length === 0 && (
-                  <tr>
-                    <td colSpan={3} style={{ textAlign: 'center', padding: 'var(--space-10)', color: 'var(--color-on-surface-variant)', font: 'var(--text-body-md)' }}>
-                      No questions yet.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+          <DataTable
+            ariaLabel="Recent questions"
+            columns={[
+              { key: 'question', label: 'Question', render: (v: string) => <span className={styles.quote}>{v}</span> },
+              { key: 'timestamp', label: 'Asked', render: (v: string | null) => <span className={styles.when}>{formatTimestamp(v)}</span> },
+              { key: 'out_of_scope', label: 'Scope', render: (v: boolean) => (v ? <Tag tone="warn">Off topic</Tag> : <span className={styles.muted}>In the course</span>) },
+            ]}
+            data={recentQuestions}
+            rowKey={(r: { id: string }) => r.id}
+            emptyMessage="No questions yet."
+          />
+        </section>
       </>
     );
   }
 
   return (
-    <AppShell navRole="faculty" activeNavKey="analytics" topBarVariant="search">
-      <div className={styles.container}>
-        {header}
-        {content}
-      </div>
+    <AppShell role="faculty" nav="analytics">
+      <PageHead title="Analytics">What students ask, and where your notes leave them stuck. Questions are anonymous.</PageHead>
+      {(courses.length > 0 || coursesLoading) && <CoursePicker courses={courses} value={courseCode} onChange={setCourse} />}
+      {content}
     </AppShell>
   );
 }

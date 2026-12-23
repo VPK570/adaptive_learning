@@ -1,12 +1,5 @@
 .tableContainer {
-  background-color: var(--color-surface-container-low);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-outline-variant);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
   min-width: 0;
-  max-width: 100%;
 }
 
 .tableWrapper {
@@ -20,80 +13,113 @@
 }
 
 .th {
-  background-color: var(--color-surface-container-lowest);
-  color: var(--color-on-surface-variant);
-  font: var(--text-label-md);
-  text-transform: uppercase;
-  padding: var(--space-4) var(--space-6);
-  border-bottom: 1px solid var(--color-outline-variant);
+  padding: 0 var(--s5) var(--s2) 0;
+  border-bottom: 2px solid var(--ink);
+  color: var(--ink-2);
+  font: var(--t-label);
   white-space: nowrap;
 }
 
-.tr {
-  border-bottom: 1px solid var(--color-outline-variant);
-  transition: background-color var(--transition-fast);
-}
-
-.tr:hover {
-  background-color: var(--color-surface-container);
-}
-
-.tr:last-child {
-  border-bottom: none;
-}
-
 .td {
-  padding: var(--space-4) var(--space-6);
-  color: var(--color-on-surface);
-  font: var(--text-body-md);
+  padding: 14px var(--s5) 14px 0;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.th:last-child,
+.td:last-child {
+  padding-right: 0;
 }
 
 .footer {
-  padding: var(--space-4);
-  display: flex;
-  justify-content: center;
-  border-top: 1px solid var(--color-outline-variant);
-}
-
-.viewAllBtn {
-  color: var(--color-primary);
-  font: var(--text-body-md);
-  font-weight: 500;
-  transition: color var(--transition-fast);
-}
-
-.viewAllBtn:hover {
-  color: var(--color-primary-hover);
+  padding-top: var(--s3);
 }
 
 .stateCell {
-  text-align: center;
-  padding: var(--space-10) var(--space-6);
-  color: var(--color-on-surface-variant);
-  font: var(--text-body-md);
+  padding: var(--s5) 0;
+  color: var(--ink-2);
 }
 
-.retryBtn {
-  margin-left: var(--space-3);
-  color: var(--color-primary);
-  font: var(--text-body-md);
-  font-weight: 500;
-}
-
-.retryBtn:hover {
-  color: var(--color-primary-hover);
+.stateCell > span {
+  margin-right: var(--s3);
 }
 
 .skeleton {
   display: block;
   height: 14px;
   width: 70%;
-  border-radius: var(--radius-sm);
-  background-color: var(--color-surface-container-high);
-  animation: tablePulse 1.5s ease-in-out infinite;
+  border-radius: 3px;
+  background-color: var(--paper-press);
+  animation: breathe 1.4s ease-in-out infinite;
 }
 
-@keyframes tablePulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
+/* On a phone each row becomes a small block with its headings alongside, so nothing scrolls sideways. */
+@media (max-width: 640px) {
+  .table thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+
+  .table,
+  .table tbody,
+  .table tr {
+    display: block;
+  }
+
+  .table tr {
+    padding: var(--s3) 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .table tr:first-child {
+    border-top: 2px solid var(--ink);
+  }
+
+  .td {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s3);
+    padding: 3px 0;
+    border: none;
+  }
+
+  .td[data-label]::before {
+    content: attr(data-label);
+    flex: 0 0 84px;
+    color: var(--ink-3);
+    font: var(--t-small);
+  }
+
+  /* The first cell names the row, so it needs no label. */
+  .td:first-child {
+    padding-bottom: 6px;
+  }
+
+  .td:first-child::before {
+    content: none;
+  }
+
+  .table tr:has(> .actions) {
+    position: relative;
+  }
+
+  .td.actions {
+    position: absolute;
+    top: var(--s3);
+    right: 0;
+    padding: 0;
+  }
+
+  .td.actions::before {
+    content: none;
+  }
+
+  .table tr:has(> .actions) .td:first-child {
+    padding-right: 52px;
+  }
+
+  .stateCell {
+    display: block;
+  }
 }

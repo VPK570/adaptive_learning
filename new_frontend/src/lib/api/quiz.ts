@@ -19,6 +19,8 @@ export interface OpenQuizSummary {
   course_code: string;
   topic: string;
   adaptive: boolean;
+  /** A repeat of a saved quiz, not a first attempt. */
+  retake?: boolean;
   reason?: string | null;
   bloom_levels?: number[];
   answered: number;
@@ -45,7 +47,7 @@ export const quizApi = {
   adaptive: (courseCode: string, count = 5, signal?: AbortSignal) =>
     api.post<GeneratedQuiz>('/quiz/adaptive', { course_code: courseCode, count }, { timeout: GENERATE_TIMEOUT_MS, signal })
       .then(r => r.data),
-  /** Grades one question and reveals its key; on a first attempt the first answer is locked server-side. */
+  /** Grades one question and reveals its key; the first answer to each question is locked server-side. */
   answer: (quizId: string, qIndex: number, answerIndex: number, latencyMs?: number) =>
     api.post<AnswerResult>('/quiz/answer', {
       quiz_id: quizId, q_index: qIndex, answer_index: answerIndex, latency_ms: latencyMs,
@@ -53,8 +55,11 @@ export const quizApi = {
   /** The server grades against its stored answer key; score/is_correct from the client are ignored. */
   save: (data: SaveQuizRequest) => api.post<SaveQuizResponse>('/quiz/save', data).then(r => r.data),
   listSaved: (course: string) => api.get<SavedQuizSummary[]>('/quiz/saved', { params: { course } }).then(r => r.data),
-  /** Questions of a saved quiz for a retake (no answer key). */
+  /** Questions of a saved quiz (no answer key), for a read-only preview. */
   getSaved: (id: string) => api.get<SavedQuizQuestions>(`/quiz/saved/${encodeURIComponent(id)}`).then(r => r.data),
+  /** Start a retake: a fresh server-side attempt whose answers lock like a first attempt's. */
+  startRetake: (id: string) =>
+    api.post<SavedQuizQuestions>(`/quiz/saved/${encodeURIComponent(id)}/retake`).then(r => r.data),
   /** The latest unsaved quiz of the course (last 24 hours), or null. */
   latestOpen: (course: string) => api.get<OpenQuizSummary | null>('/quiz/open', { params: { course } }).then(r => r.data),
   /** An unsaved quiz with the answers given so far, to resume it after a refresh. */

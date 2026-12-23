@@ -24,9 +24,13 @@ cat > "$T/env" <<'EOF'
 SURREAL_PASS=first
 export SURREAL_NS="quoted ns"
 SURREAL_PASS='s3cr=t'
+SURREAL_USER=admin   # the owner
+SURREAL_DB="a # b"  # quoted
 EOF
 check "read_env_key: last value wins, quotes stripped" test "$(read_env_key "$T/env" SURREAL_PASS)" = "s3cr=t"
 check "read_env_key: export prefix" test "$(read_env_key "$T/env" SURREAL_NS)" = "quoted ns"
+check "read_env_key: trailing comment stripped" test "$(read_env_key "$T/env" SURREAL_USER)" = "admin"
+check "read_env_key: '#' inside quotes kept" test "$(read_env_key "$T/env" SURREAL_DB)" = "a # b"
 check "read_env_key: missing key is empty" test -z "$(read_env_key "$T/env" NOPE)"
 check "read_env_key: missing file is empty" test -z "$(read_env_key "$T/nope" NOPE)"
 
@@ -40,6 +44,25 @@ mkdir -p "$stage"
 archive_files "$B" "$stage"
 check "files.tar lists storage and uploads" bash -c "tar -tf '$stage/files.tar' | grep -q 'storage/pdfs/CS101/doc.pdf' && tar -tf '$stage/files.tar' | grep -q 'uploads/chat/sess 1/img.png'"
 check "files.sha256 has one line per file" test "$(wc -l < "$stage/files.sha256")" -eq 2
+# An upload that lands after the tar was written must not be listed: the restore would miss it.
+mkdir -p "$T/late/bin" "$T/late/stage"
+cp -r "$B" "$T/late/backend"
+ln "$T/late/backend/storage/pdfs/CS101/doc.pdf" "$T/late/backend/storage/pdfs/CS101/hardlink.pdf"
+printf 'x' > "$T/late/backend/storage/pdfs/CS101/back\\slash.pdf"
+cat > "$T/late/bin/tar" <<EOF
+#!/usr/bin/env bash
+"$(command -v tar)" "\$@"; rc=\$?
+echo late > "$T/late/backend/storage/pdfs/CS101/late.pdf"
+exit \$rc
+EOF
+chmod +x "$T/late/bin/tar"
+(PATH="$T/late/bin:$PATH" archive_files "$T/late/backend" "$T/late/stage")
+check "files.sha256 lists what is in the tar, not later uploads" \
+  bash -c "test -e '$T/late/backend/storage/pdfs/CS101/late.pdf' && ! grep -q late.pdf '$T/late/stage/files.sha256'"
+mkdir "$T/late/out" && tar -C "$T/late/out" -xf "$T/late/stage/files.tar"
+check "sha256sum accepts files.sha256 (hard links, backslashes)" \
+  bash -c "cd '$T/late/out' && sha256sum --quiet -c '$T/late/stage/files.sha256' && test \$(wc -l < '$T/late/stage/files.sha256') -eq 4"
+
 printf 'OPTION IMPORT;\n' > "$stage/db.surql"
 echo '{"format_version": 1}' > "$stage/manifest.json"
 (cd "$stage" && sha256sum manifest.json db.surql files.tar files.sha256 > SHA256SUMS)
@@ -127,6 +150,34 @@ check "newer daily supersedes same-week weekly" \
   bash -c "test -e '$R/alp-backup-20261212T030000Z.tar.xz' && test ! -e '$R/alp-backup-20261211T030000Z.tar.xz' && test ! -e '$R/alp-backup-20261212T030000Z.tar.zst'"
 check "still 7 dailies" test "$(list_backups "$R" daily | wc -l)" -eq 7
 check "still 4 weeklies" test "$(list_backups "$R" weekly | wc -l)" -eq 4
+
+# A corrupt archive must not stop retention, nor cost the good archives of its week.
+make_daily 2026-12-20
+broken="$R/alp-backup-20261213T030000Z.tar.zst"   # Sun of W50, about to become that week's weekly
+printf 'X' | dd of="$broken" bs=1 seek=10 conv=notrunc status=none
+check_fails "retention reports an archive it cannot consolidate" apply_retention "$R" 7 4
+check "the week of a corrupt archive keeps its good weekly" test -e "$R/alp-backup-20261212T030000Z.tar.xz"
+rm -f "$broken" "$broken.sha256"
+
+# ── off-host copy ─────────────────────────────────────────────────────────────
+if command -v rsync >/dev/null 2>&1; then
+  mkdir -p "$T/offsite"
+  echo keep > "$T/offsite/other.txt"
+  # A local path stands in for the remote. backup.sh only runs main when executed directly.
+  offhost() { (BACKUP_DIR="$1" BACKUP_RSYNC_MAX_DELETE="$2" bash -c "source '$ROOT/scripts/backup.sh'; rsync_offhost '$T/offsite'") 2>/dev/null; }
+  count() { find "$T/offsite" -name "$BACKUP_PREFIX-*" | wc -l; }
+  check "off-host copy succeeds" offhost "$R" 10
+  full=$(count)
+  rm -f "$R/alp-backup-20261212T030000Z.tar.xz"*
+  check "off-host copy mirrors retention" offhost "$R" 10
+  check "the pruned archive and its sidecar are gone off-host" test "$(count)" -eq $((full - 2))
+  mkdir -p "$T/unmounted"
+  check_fails "an empty BACKUP_DIR fails the off-host copy" offhost "$T/unmounted" 10
+  check "and leaves the off-host archives alone" test "$(count)" -eq $((full - 2))
+  check "other files off-host are untouched" test -e "$T/offsite/other.txt"
+else
+  echo "skip - rsync is not installed; off-host copy not tested"
+fi
 
 echo "# $PASS passed, $FAIL failed"
 ((FAIL == 0))

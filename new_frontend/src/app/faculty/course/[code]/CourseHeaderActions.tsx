@@ -3,13 +3,12 @@
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { Pencil, Trash2 } from 'lucide-react';
+import { Button } from '@/app/components/ui';
 import type { Course } from '@/lib/api/types';
 import EditCourseModal from '@/app/faculty/dashboard/EditCourseModal';
 import DeleteCourseDialog from '@/app/faculty/dashboard/DeleteCourseDialog';
-import styles from './CourseHeaderActions.module.css';
 
-/** Edit / delete buttons for the course page header. */
+/** Edit / delete buttons for the course page head. */
 export default function CourseHeaderActions({ course }: { course: Course }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -17,16 +16,9 @@ export default function CourseHeaderActions({ course }: { course: Course }) {
   const [deleting, setDeleting] = useState(false);
 
   return (
-    <div className={styles.actions}>
-      <span className={styles.courseName}>
-        <span aria-hidden="true">{course.icon || '📚'}</span> {course.course_name}
-      </span>
-      <button type="button" className={styles.btn} onClick={() => setEditing(true)}>
-        <Pencil size={14} aria-hidden="true" /> Edit course
-      </button>
-      <button type="button" className={`${styles.btn} ${styles.danger}`} onClick={() => setDeleting(true)}>
-        <Trash2 size={14} aria-hidden="true" /> Delete course
-      </button>
+    <>
+      <Button onClick={() => setEditing(true)}>Edit course</Button>
+      <Button variant="quiet" onClick={() => setDeleting(true)}>Delete course</Button>
 
       {editing && (
         <EditCourseModal
@@ -48,6 +40,6 @@ export default function CourseHeaderActions({ course }: { course: Course }) {
           router.replace('/faculty/dashboard');
         }}
       />
-    </div>
+    </>
   );
 }

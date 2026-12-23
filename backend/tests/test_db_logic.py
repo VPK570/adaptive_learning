@@ -128,35 +128,6 @@ async def test_curriculum_ingestion_and_retrieval(surreal_db, mock_client, mock_
 
 
 @pytest.mark.asyncio
-async def test_curriculum_missing_field_auto_fix(surreal_db, mock_client, mock_file_hash, mock_pdf_extractor):
-    """Test the 'missing field' auto-fix logic in ingest_curriculum."""
-    from surrealdb.errors import InternalError
-
-    original_query = surreal_db.query
-    call_count = 0
-
-    async def side_effect(query_str, vars=None):
-        nonlocal call_count
-        if "INSERT INTO curriculum_chunk" in query_str and call_count == 0:
-            call_count += 1
-            raise InternalError("Internal", "Found field 'new_field', but no such field exists for table 'curriculum_chunk'")
-        return await original_query(query_str, vars)
-
-    with patch.object(surreal_db, 'query', side_effect=side_effect):
-        with patch("app.curriculum.get_db", return_value=surreal_db), \
-             patch("app.curriculum_extract.build_draft",
-                   new=AsyncMock(return_value={"method": "rules", "modules": [], "outcomes": []})):
-            mock_pdf_extractor.return_value = [
-                type('Page', (), {'text': 'Some text', 'page_num': 1})()
-            ]
-            from app.curriculum import CurriculumManager
-            manager = CurriculumManager()
-            result = await manager.ingest_curriculum("CSE102", "Syllabus", "dummy.pdf")
-            assert result["status"] == "success"
-            assert result["chunks_ingested"] == 1
-
-
-@pytest.mark.asyncio
 async def test_chat_history_manager(surreal_db):
     """Test chat history operations via the DB."""
     from app.chat_history import add_message, clear_course_history, get_course_history
@@ -403,7 +374,7 @@ async def test_quiz_save_multiple_same_bloom_no_race(surreal_db):
     with patch("server.get_user_cached", new=AsyncMock(return_value=user)):
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
             again = await ac.post("/quiz/save", json=payload, headers=headers)
-    assert again.status_code in (404, 409), again.text
+    assert again.status_code == 200 and again.json()["id"] == resp.json()["id"], again.text
     states = await db.query(
         "SELECT * FROM knowledge_state WHERE student_id = $sid AND course_code = $cc AND topic_id = $tid AND bloom_level = 3",
         {"sid": "test@test.com", "cc": "RACE101", "tid": "Race Topic"},

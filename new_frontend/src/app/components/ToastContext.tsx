@@ -1,5 +1,5 @@
 'use client'
-import React, { createContext, useContext, useState, useCallback, useRef, useEffect } from 'react'
+import React, { createContext, useContext, useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import Toast from './Toast'
 import styles from './Toast.module.css'
 
@@ -30,24 +30,50 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setToasts(list => list.filter(x => x.id !== id))
   }, [])
 
-  const showToast = useCallback((message: string, type: ToastType = 'info') => {
-    const id = nextId.current++
-    setToasts(list => [...list, { id, message, type }].slice(-MAX_VISIBLE))
+  const startTimer = useCallback(({ id, type }: ToastItem) => {
+    clearTimeout(timers.current.get(id))
     timers.current.set(id, setTimeout(() => dismiss(id), DURATION_MS[type]))
   }, [dismiss])
+
+  const showToast = useCallback((message: string, type: ToastType = 'info') => {
+    const toast = { id: nextId.current++, message, type }
+    // The same message again replaces the one on screen instead of stacking up.
+    setToasts(list => [...list.filter(t => t.message !== message || t.type !== type), toast].slice(-MAX_VISIBLE))
+    startTimer(toast)
+  }, [startTimer])
+
+  // A toast being read or operated (hover, keyboard focus) doesn't disappear.
+  const pause = () => { timers.current.forEach(clearTimeout); timers.current.clear() }
+  const resume = () => toasts.forEach(startTimer)
 
   useEffect(() => {
     const map = timers.current
     return () => { map.forEach(clearTimeout); map.clear() }
   }, [])
 
+  const value = useMemo(() => ({ showToast }), [showToast])
+
+  const close = (id: number) => {
+    dismiss(id)
+    // The closed toast can't report the pointer leaving it, so restart the paused ones here.
+    toasts.filter(t => t.id !== id).forEach(startTimer)
+  }
+
+  const renderToast = (t: ToastItem) => (
+    <Toast key={t.id} message={t.message} type={t.type} onClose={() => close(t.id)} />
+  )
+
   return (
-    <ToastContext.Provider value={{ showToast }}>
+    <ToastContext.Provider value={value}>
       {children}
-      <div className={styles.stack} aria-live="polite">
-        {toasts.map(t => (
-          <Toast key={t.id} message={t.message} type={t.type} onClose={() => dismiss(t.id)} />
-        ))}
+      <div className={styles.stack} onMouseEnter={pause} onMouseLeave={resume} onFocus={pause} onBlur={resume}>
+        {/* Both live regions exist before any message: screen readers ignore regions added with their text. */}
+        <div className={styles.region} role="status" aria-atomic="false">
+          {toasts.filter(t => t.type !== 'error').map(renderToast)}
+        </div>
+        <div className={styles.region} role="alert" aria-atomic="false">
+          {toasts.filter(t => t.type === 'error').map(renderToast)}
+        </div>
       </div>
     </ToastContext.Provider>
   )

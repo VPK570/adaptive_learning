@@ -1,33 +1,346 @@
-.appContainer {
-  display: flex;
-  min-height: 100vh;
-  background-color: var(--color-background);
+.board {
+  --page-x: clamp(20px, 4.2vw, 64px);
+  min-height: 100dvh;
+  padding: var(--gap) var(--gap) var(--gap) var(--side);
 }
 
-.mainContent {
-  flex: 1;
-  margin-left: var(--sidebar-width);
+.skip {
+  position: fixed;
+  top: var(--s2);
+  left: var(--s2);
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: var(--r-control);
+  background-color: var(--mark-yellow);
+  color: var(--ink);
+  font: var(--t-strong);
+  transform: translateY(-200%);
+}
+
+.skip:focus {
+  transform: none;
+}
+
+/* ── The board ── */
+.side {
+  --avatar: var(--board-raised);
+  --avatar-ink: var(--chalk);
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 10;
   display: flex;
   flex-direction: column;
-  min-width: 0;
-  min-height: 100vh;
-  min-height: 100dvh;
+  width: var(--side);
+  padding: 22px 0 18px;
+  color: var(--chalk);
 }
 
-.pageContent {
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  align-self: flex-start;
+  margin: 0 18px 26px;
+  border-radius: var(--r-control);
+  font: 700 1.1875rem/1 var(--font-ui);
+  letter-spacing: -0.015em;
+}
+
+.nav {
   flex: 1;
-  padding: var(--margin-desktop);
-  max-width: var(--container-max-width);
-  width: 100%;
-  margin: 0 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
 }
 
-@media (max-width: 1024px) {
-  .mainContent {
-    margin-left: 0;
+.navList {
+  display: grid;
+  gap: 2px;
+  padding: 12px 0 12px 12px;
+}
+
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  padding: 0 14px;
+  border-radius: 10px 0 0 10px;
+  color: var(--chalk-dim);
+  font: 600 1rem/1.2 var(--font-ui);
+  transition: color var(--quick);
+}
+
+.tab:hover {
+  color: var(--chalk);
+  background-color: var(--board-raised);
+}
+
+/* The open tab is cut from the same paper as the sheet. */
+.tab[aria-current] {
+  background-color: var(--paper);
+  color: var(--ink);
+}
+
+.tab[aria-current]::before,
+.tab[aria-current]::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  width: 10px;
+  height: 10px;
+  background: radial-gradient(circle at 0 0, transparent 9.5px, var(--paper) 10px);
+}
+
+.tab[aria-current]::before {
+  bottom: 100%;
+}
+
+.tab[aria-current]::after {
+  top: 100%;
+  transform: scaleY(-1);
+}
+
+.board :is(.brand, .tab, .me, .signOut):focus-visible {
+  outline-color: #ffe45c;
+  outline-offset: -3px;
+}
+
+.foot {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3) 12px 0;
+}
+
+.me {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--r-control);
+}
+
+.me:hover,
+.me[aria-current],
+.signOut:hover {
+  background-color: var(--board-raised);
+}
+
+.meText {
+  display: grid;
+  min-width: 0;
+}
+
+.meName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 0.9375rem/1.3 var(--font-ui);
+}
+
+.meHint {
+  color: var(--chalk-dim);
+  font: 400 0.8125rem/1.3 var(--font-ui);
+}
+
+.signOut {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: var(--r-control);
+  color: var(--chalk-dim);
+  font: 600 0.9375rem/1 var(--font-ui);
+}
+
+.signOut:hover {
+  color: var(--chalk);
+}
+
+/* ── The sheet ── */
+.sheet {
+  min-height: calc(100dvh - 2 * var(--gap));
+  border-radius: var(--r-sheet);
+  background-color: var(--paper);
+}
+
+.sheet:focus {
+  outline: none;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6);
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: clamp(28px, 4vw, 52px) var(--page-x) var(--s8);
+}
+
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  min-height: 32px;
+  margin: -8px 0 -20px -5px;
+  padding-right: 8px;
+  border-radius: 6px;
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.back:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.fill .sheet {
+  height: calc(100dvh - 2 * var(--gap));
+  overflow: hidden;
+}
+
+.fill .page {
+  height: 100%;
+  max-width: none;
+  padding: 0;
+  gap: 0;
+}
+
+/* ── Phone and tablet: tabs along the bottom ── */
+@media (max-width: 960px) {
+  .board {
+    --page-x: clamp(18px, 4vw, 40px);
+    padding: calc(56px + env(safe-area-inset-top)) 0 calc(64px + env(safe-area-inset-bottom));
   }
-  
-  .pageContent {
-    padding: var(--margin-mobile);
+
+  .side {
+    display: contents;
+  }
+
+  .brand {
+    position: absolute;
+    top: env(safe-area-inset-top);
+    left: 0;
+    height: 56px;
+    margin: 0 16px;
+    color: var(--chalk);
+  }
+
+  .foot {
+    position: absolute;
+    top: env(safe-area-inset-top);
+    right: 8px;
+    padding: 0;
+    color: var(--chalk);
+  }
+
+  .foot > :not(.me),
+  .meText {
+    display: none;
+  }
+
+  .me {
+    min-height: 56px;
+    align-content: center;
+  }
+
+  .me:hover,
+  .me[aria-current] {
+    background: none;
+  }
+
+  .nav {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 20;
+    overflow: visible;
+    padding-bottom: env(safe-area-inset-bottom);
+    background-color: var(--board);
+    color: var(--chalk);
+  }
+
+  .navList {
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 0;
+    padding: 0 6px;
+  }
+
+  .tab {
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    min-height: 64px;
+    padding: 0 2px;
+    border-radius: 0 0 12px 12px;
+    font-size: 0.75rem;
+    text-align: center;
+  }
+
+  .tab span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tab[aria-current] {
+    min-height: 58px;
+    margin-bottom: 6px;
+  }
+
+  .tab:hover:not([aria-current]) {
+    background: none;
+  }
+
+  .tab[aria-current]::before,
+  .tab[aria-current]::after {
+    display: none;
+  }
+
+  .sheet {
+    min-height: calc(100dvh - 120px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    border-radius: var(--r-sheet);
+  }
+
+  .page {
+    padding-bottom: var(--s7);
+  }
+
+  /* A conversation needs the whole screen; Back leads out of it. */
+  .fill {
+    padding-bottom: 0;
+  }
+
+  .fill .nav {
+    display: none;
+  }
+
+  .fill .sheet {
+    height: calc(100dvh - 56px - env(safe-area-inset-top));
+    min-height: 0;
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+  }
+}
+
+.short {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  .long {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+
+  .short {
+    display: block;
   }
 }

@@ -29,6 +29,47 @@ export interface AdminUpdateUserRequest {
   password?: string;
 }
 
+export interface AdminUserQuery {
+  q?: string;
+  role?: 'student' | 'faculty' | 'admin';
+  status?: 'active' | 'disabled';
+  sort?: 'newest' | 'name';
+  limit?: number;
+  offset?: number;
+}
+
+export interface AdminUserPage {
+  users: AdminUser[];
+  /** Matching users before paging. */
+  total: number;
+}
+
+/** One rejected line of a bulk-import CSV. */
+export interface BulkRowError {
+  line: number;
+  email: string | null;
+  errors: string[];
+}
+
+interface Lockout {
+  ip: string;
+  failures: number;
+  locked: boolean;
+  /** Seconds until unlocked; 0 when not locked. */
+  retry_after: number;
+}
+
+export interface Lockouts {
+  accounts: (Lockout & { email: string })[];
+  ips: Lockout[];
+  total_accounts: number;
+  total_ips: number;
+  limits: { per_account: number; per_ip: number; window_seconds: number };
+}
+
+/** Hashing up to 500 passwords can outlast the default 60s client timeout on a busy server. */
+const BULK_TIMEOUT_MS = 300_000;
+
 export interface BulkEnrolResult {
   course_code: string;
   dry_run: boolean;
@@ -53,7 +94,23 @@ export interface CourseEnrolment {
 export const MAX_BULK_ENROL = 1000;
 
 export const adminApi = {
-  listUsers: () => api.get<AdminUser[]>('/admin/users').then(r => r.data),
+  listUsers: (params: AdminUserQuery = {}, signal?: AbortSignal): Promise<AdminUserPage> =>
+    api.get<AdminUser[]>('/admin/users', { params, signal }).then(r => ({
+      users: r.data,
+      total: Number(r.headers['x-total-count'] ?? r.data.length),
+    })),
+  /** All or nothing: a 422/409 body carries `errors: BulkRowError[]`. */
+  bulkCreateUsers: (file: File) => {
+    const body = new FormData();
+    body.append('file', file);
+    return api.post<{ created: number; users: AdminUser[] }>('/admin/users/bulk', body, {
+      headers: { 'Content-Type': 'multipart/form-data' }, timeout: BULK_TIMEOUT_MS,
+    }).then(r => r.data);
+  },
+  signOutUser: (userId: string) => api.post(`/admin/users/${userId}/sign-out`).then(r => r.data),
+  getLockouts: (signal?: AbortSignal) => api.get<Lockouts>('/admin/users/lockouts', { signal }).then(r => r.data),
+  clearLockout: (target: { email?: string; ip?: string }) =>
+    api.post<{ cleared: number }>('/admin/users/lockouts/clear', target).then(r => r.data),
   getStats: () => api.get<AdminStats>('/admin/stats').then(r => r.data),
   createUser: (data: AdminCreateUserRequest) => api.post<AdminUser>('/admin/users', data).then(r => r.data),
   updateUser: (userId: string, data: AdminUpdateUserRequest) => api.patch<AdminUser>(`/admin/users/${userId}`, data).then(r => r.data),

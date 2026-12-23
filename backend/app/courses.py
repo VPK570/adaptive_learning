@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 import shutil
@@ -31,6 +32,11 @@ async def get_all_courses_data() -> List[Dict[str, Any]]:
     db = await get_db()
     result = await db.query("SELECT * FROM course ORDER BY created_at DESC")
     return result if isinstance(result, list) else []
+
+
+async def course_exists(course_code: str) -> bool:
+    db = await get_db()
+    return bool(await db.query("SELECT id FROM course WHERE course_code = $code LIMIT 1", {"code": course_code}))
 
 
 async def get_enrolled_course_codes(student_email: str) -> List[str]:
@@ -129,12 +135,18 @@ async def set_enrollments(student_email: str, course_codes: List[str], assigned_
             raise ValueError(
                 f"Assign a faculty owner before enrolling students in: {', '.join(sorted(unowned))}"
             )
-    await db.query("DELETE enrollment WHERE student_id = $email", {"email": student_email})
-    for code in codes:
-        await db.query(
-            "CREATE enrollment CONTENT { student_id: $email, course_code: $code, assigned_by: $by }",
-            {"email": student_email, "code": code, "by": assigned_by or ""},
-        )
+    # One transaction: a failure part way (or a concurrent save) can never leave the student
+    # with their old enrolments deleted and only some of the new ones created.
+    await run_transaction(
+        db,
+        "BEGIN TRANSACTION;"
+        " DELETE enrollment WHERE student_id = $email;"
+        " FOR $code IN $codes {"
+        "   CREATE enrollment CONTENT { student_id: $email, course_code: $code, assigned_by: $by };"
+        " };"
+        " COMMIT TRANSACTION;",
+        {"email": student_email, "codes": codes, "by": assigned_by or ""},
+    )
     return codes
 
 
@@ -269,12 +281,8 @@ async def build_course_context(course_code: str) -> Dict[str, Any]:
     minutes: it is read on every chat message but only changes on ingestion."""
     from app.cache import course_context_cache
 
-    cached = course_context_cache.get(course_code)
-    if cached is not None:
-        return cached
-    ctx = await _build_course_context(course_code)
-    course_context_cache.set(course_code, ctx)
-    return ctx
+    # get_or_load: a load overtaken by invalidate_course_context() must not be cached.
+    return await course_context_cache.get_or_load(course_code, lambda: _build_course_context(course_code))
 
 
 def invalidate_course_context(course_code: str | None = None) -> None:
@@ -368,7 +376,13 @@ async def create_course(
     }
     if owner_email:
         new_course["owner_email"] = sanitize_text(owner_email, 254).strip().lower()
-    await db.query("CREATE course CONTENT $content", {"content": new_course})
+    try:
+        await db.query("CREATE course CONTENT $content", {"content": new_course})
+    except Exception as e:
+        # Two requests passed the check above together; the unique index stopped the second.
+        if "course_code_idx" in str(e):
+            raise ValueError(f"Course with code {course_code} already exists") from e
+        raise
     return new_course
 
 async def update_course(
@@ -391,7 +405,6 @@ async def update_course(
     if owner_email is not None:
         update_data["owner_email"] = sanitize_text(owner_email, 254).strip().lower()
 
-    invalidate_course_context(course_code)
     if not update_data:
         res = await db.query("SELECT * FROM course WHERE course_code = $code", {"code": course_code})
         if not res:
@@ -406,6 +419,8 @@ async def update_course(
     if not res:
         raise ValueError(f"Course with code {course_code} not found")
 
+    # After the write, so a concurrent chat request cannot re-cache the old name.
+    invalidate_course_context(course_code)
     return res[0]
 
 def resolve_within(path: str | Path | None, root: str | Path) -> Path | None:
@@ -433,26 +448,51 @@ def remove_file_within(path: str | Path | None, root: str | Path) -> None:
         logger.warning("Could not delete %s: %s", p, e)
 
 
-class CourseDeleteError(RuntimeError):
+class TransactionError(RuntimeError):
+    """A transaction failed and was rolled back; nothing it contained was written."""
+
+
+class CourseDeleteError(TransactionError):
     """The course delete transaction failed; nothing was deleted."""
 
 
-def _raw_results(response: Any) -> List[Dict[str, Any]]:
-    """Per-statement results from AsyncSurreal.query_raw, raising if any statement failed.
-    (db.query only surfaces the last statement's error, which hides a failed DELETE.)"""
+def _raw_results(response: Any, error: type[TransactionError] = TransactionError) -> List[Dict[str, Any]]:
+    """Per-statement results from AsyncSurreal.query_raw, raising if any statement failed."""
     if not isinstance(response, dict):
-        raise CourseDeleteError(f"Unexpected response from database: {response!r}")
+        raise error(f"Unexpected response from database: {response!r}")
     if response.get("error"):
-        raise CourseDeleteError(str(response["error"]))
+        raise error(str(response["error"]))
     results = response.get("result")
     if not isinstance(results, list):
-        raise CourseDeleteError(f"Unexpected response from database: {response!r}")
+        raise error(f"Unexpected response from database: {response!r}")
     errors = [r.get("result") for r in results if not isinstance(r, dict) or r.get("status") != "OK"]
     if errors:
         # The first error is the cause; the rest are "not executed due to a failed transaction".
         real = [e for e in errors if "failed transaction" not in str(e) and "Cannot COMMIT" not in str(e)]
-        raise CourseDeleteError(str((real or errors)[0]))
+        raise error(str((real or errors)[0]))
     return results
+
+
+_TRANSACTION_ATTEMPTS = 4
+
+
+async def run_transaction(
+    db, sql: str, params: Dict[str, Any], error: type[TransactionError] = TransactionError,
+) -> List[Dict[str, Any]]:
+    """Run a BEGIN...COMMIT script and return its per-statement results; raise if it rolled back.
+
+    Never send a transaction through ``db.query``: the SDK only looks at the first
+    statement (BEGIN), so a rolled-back transaction returns None as if it had worked.
+    A write conflict with a concurrent transaction is retried, as SurrealDB asks.
+    """
+    for attempt in range(1, _TRANSACTION_ATTEMPTS + 1):
+        try:
+            return _raw_results(await db.query_raw(sql, params), error)
+        except TransactionError as e:
+            if attempt == _TRANSACTION_ATTEMPTS or "can be retried" not in str(e):
+                raise
+            await asyncio.sleep(0.05 * attempt)
+    raise AssertionError("unreachable")
 
 
 async def _defined_tables(db) -> set[str]:
@@ -480,7 +520,9 @@ async def delete_course(course_code: str):
         "DELETE course WHERE course_code = $code;",
         "COMMIT TRANSACTION;",
     ]
-    results = _raw_results(await db.query_raw("\n".join(statements), params))
+    results = await run_transaction(db, "\n".join(statements), params, CourseDeleteError)
+    # Again: a chat request may have cached the course while the delete was running.
+    invalidate_course_context(course_code)
     docs = results[1].get("result") or []
     sessions = results[2].get("result") or []
     session_ids = {r.get("session_id") for r in sessions if r.get("session_id")}

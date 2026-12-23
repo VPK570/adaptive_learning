@@ -8,12 +8,17 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from surrealdb.errors import ConnectionUnavailableError
+from websockets.exceptions import WebSocketException
 
 load_dotenv()
 
@@ -25,11 +30,12 @@ from app.metrics import metrics  # noqa: E402
 # Every log record carries request_id; LOG_FORMAT=json gives one JSON object per line.
 configure_logging(os.getenv("LOG_FORMAT", "text").lower())
 
-from app.auth import decode_token, get_user_cached  # noqa: E402
+from app.auth import decode_token, get_user_cached, token_revoked  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.curriculum import CurriculumManager  # noqa: E402
 from app.knowledge_state import KnowledgeStateManager  # noqa: E402
 from app.observability import HTTP_LATENCY, HTTP_REQUESTS, metrics_access_allowed  # noqa: E402
+from app.provider_router import ProviderTransientError  # noqa: E402
 from app.query_engine import QueryEngine  # noqa: E402
 from app.rag import RAGPipeline  # noqa: E402
 from app.routers import admin as admin_routes  # noqa: E402
@@ -80,8 +86,12 @@ async def lifespan(app: FastAPI):
     yield
     logger.info("Shutting down...")
     from app.provider_router import router as llm_router
-    await llm_router.aclose()
-    await SurrealDBManager.reset()
+    try:
+        await llm_router.aclose()
+    except Exception:
+        logger.exception("Could not close the LLM HTTP client")
+    finally:
+        await SurrealDBManager.reset()
 
 
 _is_prod = settings.ENV == "production"
@@ -106,48 +116,137 @@ def _rate_limit_key(request: Request) -> str:
     return "ip:" + get_remote_address(request)
 
 
-limiter = Limiter(key_func=_rate_limit_key, default_limits=[settings.RATE_LIMIT_DEFAULT], storage_uri=_rate_limit_uri)
+def _build_limiter(storage_uri: str) -> Limiter:
+    """Without the in-memory fallback, slowapi turns a Redis outage into a 500 on every request.
+    Its Redis calls are synchronous, so short socket timeouts keep a hung Redis from stalling
+    the event loop."""
+    options = {"socket_connect_timeout": 1, "socket_timeout": 1} if storage_uri.startswith("redis") else {}
+    return Limiter(
+        key_func=_rate_limit_key, default_limits=[settings.RATE_LIMIT_DEFAULT], storage_uri=storage_uri,
+        storage_options=options, in_memory_fallback_enabled=True,
+    )
+
+
+limiter = _build_limiter(_rate_limit_uri)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-app.add_middleware(SlowAPIMiddleware)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Modules whose plain ValueErrors are written for the person making the request.
+_USER_FACING_MODULES = ("app.auth", "app.collab", "app.courses", "app.validation")
+
+
+def _raising_module(exc: BaseException) -> str:
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    return tb.tb_frame.f_globals.get("__name__", "") if tb is not None else ""
+
+
+def _error_response(exc: Exception) -> JSONResponse:
+    """The response for an exception no handler dealt with. Details go to the log, not the client."""
+    if isinstance(exc, (ConnectionError, TimeoutError, ConnectionUnavailableError, WebSocketException)):
+        logger.error("Dependency unavailable: %s: %s", type(exc).__name__, exc, exc_info=exc)
+        return _unavailable()
+    if isinstance(exc, ProviderTransientError) or _raising_module(exc) == "app.provider_router":
+        logger.error("AI provider error: %s: %s", type(exc).__name__, exc, exc_info=exc)
+        return JSONResponse(status_code=502, content={
+            "detail": "The AI service could not complete this request. Please try again."})
+    logger.error("Unhandled exception: %s: %s", type(exc).__name__, exc, exc_info=exc)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
+
+def _unavailable() -> JSONResponse:
+    return JSONResponse(status_code=503, headers={"Retry-After": "5"}, content={
+        "detail": "The service is temporarily unavailable. Please try again in a moment."})
 
 
 @app.exception_handler(ValueError)
 async def value_error_handler(request: Request, exc: ValueError):
-    return JSONResponse(status_code=400, content={"detail": str(exc)})
+    """Only our own validation messages reach the client. Subclasses (pydantic's ValidationError,
+    JSONDecodeError, UnicodeError) and ValueErrors from anywhere else, such as a provider response
+    quoted in the message, are server errors."""
+    module = _raising_module(exc)
+    if type(exc) is ValueError and (module in _USER_FACING_MODULES or module.startswith("app.routers.")):
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+    return _error_response(exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_handler(request: Request, exc: RequestValidationError):
+    """FastAPI's own 422 body repeats what was submitted (`input`, `ctx`), passwords included."""
+    return JSONResponse(status_code=422, content={
+        "detail": [{"type": e["type"], "loc": e["loc"], "msg": e["msg"]} for e in exc.errors()],
+    })
 
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.exception("Unhandled exception: %s", exc)
-    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+    # Last resort, for a crash in the middleware itself; metrics_middleware handles the rest.
+    return _error_response(exc)
 
 
-@app.middleware("http")
-async def limit_upload_size(request: Request, call_next):
-    if request.method in ["POST", "PUT"]:
-        content_length = request.headers.get("content-length")
-        if content_length:
-            try:
-                too_big = int(content_length) > MAX_FILE_SIZE
-            except ValueError:
-                return Response(content="Invalid Content-Length", status_code=400)
-            if too_big:
-                return Response(content="File size exceeds limit", status_code=413)
-    return await call_next(request)
+# ---------------------------------------------------------------- middleware
+# Starlette runs the last one registered first. A request passes through:
+#   request ID -> CORS -> metrics/errors -> auth -> rate limit -> body limit -> route
+# CORS wraps everything that can answer early, so the browser can read 401, 429 and 500 responses.
 
+# Anything that isn't a file upload: JSON, login forms.
+MAX_BODY_SIZE = 2 * 1024 * 1024
+
+
+class BodyLimitMiddleware:
+    """413 for oversized bodies. Content-Length is only a claim, and a chunked request has none,
+    so the bytes are also counted as they arrive and reading stops at the limit."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        upload = headers.get("content-type", "").lower().startswith("multipart/form-data")
+        limit = MAX_FILE_SIZE if upload else MAX_BODY_SIZE
+        detail = (f"File size exceeds limit ({MAX_FILE_SIZE // (1024 * 1024)}MB)" if upload
+                  else "Request body is too large")
+        close = {"Connection": "close"}  # don't keep reading what's left of the body
+
+        declared = headers.get("content-length")
+        if declared is not None:
+            if not (declared.isascii() and declared.isdigit()):
+                await JSONResponse({"detail": "Invalid Content-Length"}, 400, close)(scope, receive, send)
+                return
+            if int(declared) > limit:
+                await JSONResponse({"detail": detail}, 413, close)(scope, receive, send)
+                return
+
+        received = 0
+
+        async def counted_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    # FastAPI re-raises an HTTPException from the body reader as is.
+                    raise HTTPException(status_code=413, detail=detail, headers=close)
+            return message
+
+        await self.app(scope, counted_receive, send)
+
+
+app.add_middleware(BodyLimitMiddleware)
+app.add_middleware(SlowAPIMiddleware)
 
 # Skip JWT auth for these. /metrics is not public: it does its own check
 # (internal network without a proxy hop, or METRICS_TOKEN) in the handler.
 PUBLIC_PREFIXES = ("/auth", "/health", "/healthz", "/readyz", "/metrics", "/docs", "/openapi.json", "/redoc")
+
+
+def _is_public(path: str) -> bool:
+    # Whole path segments only: "/auth" must not also open a future "/authors".
+    return any(path == p or path.startswith(p + "/") for p in PUBLIC_PREFIXES)
 
 
 @app.middleware("http")
@@ -155,7 +254,7 @@ async def auth_middleware(request: Request, call_next):
     path = request.url.path
     # GET /chat-images/... carries no bearer token (it is an <img src>); the route itself
     # requires a valid, unexpired signed URL instead (app/chat_images.py, #116).
-    if path.startswith(PUBLIC_PREFIXES) or request.method == "OPTIONS" or \
+    if _is_public(path) or request.method == "OPTIONS" or \
        (request.method == "GET" and path.startswith("/chat-images/")):
         return await call_next(request)
 
@@ -165,12 +264,18 @@ async def auth_middleware(request: Request, call_next):
 
     try:
         payload = decode_token(auth[len("Bearer "):])
-        user = await get_user_cached(payload.get("sub", ""))
-        if not user or not user.get("is_active", True):
-            return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
-        request.state.user = user
     except Exception:
         return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
+    try:
+        user = await get_user_cached(payload.get("sub", ""))
+    except Exception:
+        # Not a 401: the frontend signs the user out on those, so a database blip would
+        # end every open session.
+        logger.exception("Could not look up the user for an authenticated request")
+        return _unavailable()
+    if not user or not user.get("is_active", True) or token_revoked(payload, user):
+        return JSONResponse(status_code=401, content={"detail": "Not authenticated"})
+    request.state.user = user
 
     return await call_next(request)
 
@@ -186,14 +291,16 @@ def _route_label(request: Request) -> str:
 
 def _observe(request: Request, status: int, duration_s: float) -> None:
     rid = request_id_var.get()
-    metrics.record(request.method, request.url.path, status, duration_s * 1000, rid)
+    # The path arrives percent-decoded: escape control characters so it can't forge log lines.
+    path = request.url.path.encode("unicode_escape").decode("ascii")
+    metrics.record(request.method, path, status, duration_s * 1000, rid)
     route = _route_label(request)
     HTTP_REQUESTS.labels(method=request.method, route=route, status=str(status)).inc()
     HTTP_LATENCY.labels(method=request.method, route=route).observe(duration_s)
     if request.url.path not in _NO_ACCESS_LOG or status >= 400:
         logger.info(
-            "%s %s %s %.1fms", request.method, request.url.path, status, duration_s * 1000,
-            extra={"method": request.method, "path": request.url.path, "status": status,
+            "%s %s %s %.1fms", request.method, path, status, duration_s * 1000,
+            extra={"method": request.method, "path": path, "status": status,
                    "duration_ms": round(duration_s * 1000, 1)},
         )
 
@@ -203,11 +310,21 @@ async def metrics_middleware(request: Request, call_next):
     start = time.perf_counter()
     try:
         response = await call_next(request)
-    except Exception:
-        _observe(request, 500, time.perf_counter() - start)
-        raise
+    except Exception as exc:
+        # Answered here rather than by Starlette's outermost error handler, so that the
+        # response still gets its CORS headers and X-Request-ID.
+        response = _error_response(exc)
     _observe(request, response.status_code, time.perf_counter() - start)
     return response
+
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # Registered last so it is the outermost middleware: every log line and metric

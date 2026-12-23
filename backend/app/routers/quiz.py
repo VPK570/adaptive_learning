@@ -1,13 +1,24 @@
+import logging
+import re
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from app import evidence
 from app.adaptive import get_due_reviews, recommend_practice
 from app.auth import get_current_user_from_request
 from app.bloom_classifier import classify_bloom_levels
 from app.config import settings
-from app.courses import build_course_context, course_topic_by_id, ensure_course_access
+from app.courses import (
+    TransactionError,
+    build_course_context,
+    course_topic_by_id,
+    ensure_course_access,
+    run_transaction,
+)
 from app.db import get_db
 from app.events import log_event
-from app.knowledge_state import BLOOM_LABELS
+from app.knowledge_state import BLOOM_LABELS, _as_dt
 from app.llm_calls import bind_llm_context
 from app.llm_json import safe_json_parse
 from app.planner import heuristic_topic
@@ -15,6 +26,8 @@ from app.provider_router import router as client
 from app.rewards import award, item_key, merge_summaries, quiz_points
 from app.schemas import AdaptiveQuizRequest, AnswerQuestionRequest, QuizRequest, SaveQuizRequest
 from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -36,6 +49,13 @@ def _avg_latency(questions: list[dict]) -> int | None:
     values = [q["latency_ms"] for q in questions
               if isinstance(q, dict) and isinstance(q.get("latency_ms"), int) and q.get("user_answer_index", -1) >= 0]
     return round(sum(values) / len(values)) if values else None
+
+
+def is_record_id(value: str, *tables: str) -> bool:
+    """Whether a client-sent id names a record of one of `tables`. Anything else would make
+    type::record() fail the whole query, i.e. a 500 instead of a 404."""
+    table, _, key = (value or "").partition(":")
+    return table in tables and re.fullmatch(r"\w+|⟨[^⟨⟩\\]+⟩", key) is not None
 
 
 def _normalize_topic(topic: str, syllabus: list[str]) -> str:
@@ -62,29 +82,44 @@ def _public_questions(questions: list[dict]) -> list[dict]:
     return out
 
 
-def _valid_questions(result) -> list[dict]:
+def _valid_questions(result, count: int | None = None) -> list[dict]:
+    """The usable questions of a generated quiz, at most `count`: text, distinct options, a key
+    that points at one of them, a Bloom level in 1-6. Repeats of a question are dropped."""
     if isinstance(result, dict):
         result = result.get("questions", [])
     if not isinstance(result, list):
         return []
-    good = []
+    good: list[dict] = []
+    seen: set[str] = set()
     for q in result:
         if not isinstance(q, dict):
             continue
+        text = q.get("question")
         opts = q.get("options")
+        if not isinstance(text, str) or not text.strip() or not isinstance(opts, list):
+            continue
+        opts = [str(o).strip() for o in opts if o is not None]
+        # Repeated options make the key ambiguous: the student picks the right text and is marked wrong.
+        if not 2 <= len(opts) <= 10 or len(opts) != len(q["options"]) or not all(opts) or len(set(opts)) != len(opts):
+            continue
+        raw_key = q.get("correct_index")
         try:
-            ci = int(q.get("correct_index"))
-        except (TypeError, ValueError):
+            ci = int(raw_key)
+        except (TypeError, ValueError, OverflowError):
             continue
-        if not q.get("question") or not isinstance(opts, list) or len(opts) < 2 or not 0 <= ci < len(opts):
+        if isinstance(raw_key, bool) or (isinstance(raw_key, float) and raw_key != ci) or not 0 <= ci < len(opts):
             continue
+        key = item_key(text)
+        if key in seen:
+            continue
+        seen.add(key)
         try:
             bl = int(q.get("bloom_level") or 2)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             bl = 2
-        good.append({**q, "correct_index": ci, "bloom_level": min(6, max(1, bl)),
-                     "options": [str(o) for o in opts]})
-    return good
+        good.append({**q, "question": text.strip(), "correct_index": ci, "bloom_level": min(6, max(1, bl)),
+                     "options": opts})
+    return good if count is None else good[:count]
 
 
 async def _generate_questions(request: Request, course_code: str, topic: str, count: int,
@@ -120,14 +155,18 @@ Ensure the JSON is complete and valid. Do not truncate the output.
 MATERIALS:
 {context}
 """
-    response = await client.chat(
-        [{"role": "user", "content": prompt}],
-        model=settings.QUIZ_MODEL,
-        temperature=0.3,
-        max_tokens=4096,
-        purpose="quiz",
-    )
-    questions = _valid_questions(safe_json_parse(response))
+    try:
+        response = await client.chat(
+            [{"role": "user", "content": prompt}],
+            model=settings.QUIZ_MODEL,
+            temperature=0.3,
+            max_tokens=4096,
+            purpose="quiz",
+        )
+    except ValueError as e:  # provider failure: its message is not for students
+        logger.warning("quiz generation failed: %s", e)
+        raise HTTPException(502, "Quiz generation failed. Please try again.") from e
+    questions = _valid_questions(safe_json_parse(response), count)
     if not questions:
         raise HTTPException(502, "Quiz generation failed. Please try again.")
 
@@ -140,13 +179,16 @@ MATERIALS:
 
 
 async def _store_draft(user_email: str, course_code: str, topic: str, questions: list[dict],
-                       adaptive: bool, reason: str | None = None, bloom_levels: list[int] | None = None) -> str:
+                       adaptive: bool, reason: str | None = None, retake_of: str | None = None,
+                       bloom_levels: list[int] | None = None) -> str:
+    """An attempt in progress. Answers lock on first submission (/quiz/answer), for first
+    attempts and retakes alike, so a revealed key can never be used to change an answer."""
     db = await get_db()
     res = await db.query(
         "CREATE quiz_draft CONTENT { user_id: $uid, course_code: $cc, topic: $t, questions: $q, adaptive: $a, "
-        "reason: $r, answers: $ans, latencies: $lat, bloom_levels: $bls, created_at: time::now() } RETURN id",
+        "reason: $r, answers: $ans, latencies: $lat, retake_of: $ro, bloom_levels: $bls, created_at: time::now() } RETURN id",
         {"uid": user_email, "cc": course_code, "t": topic, "q": questions, "a": adaptive, "r": reason,
-         "ans": [-1] * len(questions), "lat": [None] * len(questions), "bls": bloom_levels or []},
+         "ans": [-1] * len(questions), "lat": [None] * len(questions), "ro": retake_of, "bls": bloom_levels or []},
     )
     return str(res[0]["id"])
 
@@ -210,17 +252,15 @@ async def review_due(course_code: str, request: Request, user: dict = Depends(ge
 
 
 def _source_table(source_id: str) -> str:
-    table = source_id.split(":", 1)[0] if ":" in source_id else ""
-    return table if table in ("quiz_draft", "quiz") else ""
+    return source_id.split(":", 1)[0] if is_record_id(source_id, "quiz_draft", "quiz") else ""
 
 
 async def _load_source_row(source_id: str, user_email: str) -> dict | None:
-    table = _source_table(source_id)
-    if not table:
+    if not _source_table(source_id):
         return None
     db = await get_db()
     rows = await db.query(
-        f"SELECT * FROM {table} WHERE id = type::record($id) AND user_id = $uid LIMIT 1",
+        "SELECT * FROM type::record($id) WHERE user_id = $uid",
         {"id": source_id, "uid": user_email},
     ) or []
     return rows[0] if rows else None
@@ -246,6 +286,15 @@ def _locked_answers(row: dict, n: int) -> list[int]:
     return out
 
 
+def _answer_index(raw, options: list) -> int:
+    """The option a client says it picked, or -1 (unanswered) for anything that is not one."""
+    try:
+        index = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return -1
+    return index if 0 <= index < len(options) else -1
+
+
 @router.post("/quiz/answer")
 async def answer_question(
     body: AnswerQuestionRequest,
@@ -254,6 +303,9 @@ async def answer_question(
     """Grade one question for immediate feedback. On a first attempt (quiz_draft) the first answer
     is locked, so the revealed key cannot be used to change it before /quiz/save."""
     user_email = user.get("email", "")
+    if _source_table(body.quiz_id) != "quiz_draft":
+        # Saved quizzes are retaken through POST /quiz/saved/{id}/retake, which starts a draft.
+        raise HTTPException(409, "Start a retake before answering this quiz")
     row = await _load_source_row(body.quiz_id, user_email)
     if row is None:
         raise HTTPException(404, "Quiz not found")
@@ -268,36 +320,35 @@ async def answer_question(
     answer = body.answer_index
     client_latency = _clamp_latency(body.latency_ms) if body.latency_ms is not None else None
     locked_now: dict | None = None
-    if _source_table(body.quiz_id) == "quiz_draft":
-        db = await get_db()
-        for _ in range(5):
-            locked = _locked_answers(row, len(questions))
-            if locked[body.q_index] >= 0:
-                answer = locked[body.q_index]
-                break
-            new = list(locked)
-            new[body.q_index] = body.answer_index
-            latencies = _stored_latencies(row, len(questions))
-            latencies[body.q_index] = client_latency
-            # compare-and-set so concurrent answers to the same draft cannot overwrite each other
-            # Server-side answer timing (#98): time since the previous locked answer, or since the
-            # quiz was generated for the first one.
-            updated = await db.query(
-                "UPDATE type::record($id) SET "
-                "answer_latency_ms = duration::millis(time::now() - (last_answer_at ?? created_at)), "
-                "last_answer_at = time::now(), answers = $new, latencies = $lat WHERE user_id = $uid AND "
-                "(answers = $old OR answers = NONE) RETURN AFTER",
-                {"id": body.quiz_id, "uid": user_email, "new": new, "lat": latencies,
-                 "old": row.get("answers") if isinstance(row.get("answers"), list) else locked},
-            )
-            if updated:
-                locked_now = updated[0] if isinstance(updated, list) else updated
-                break
-            row = await _load_source_row(body.quiz_id, user_email)
-            if row is None:
-                raise HTTPException(404, "Quiz not found")
-        else:
-            raise HTTPException(409, "Could not record the answer, please retry")
+    db = await get_db()
+    for _ in range(5):
+        locked = _locked_answers(row, len(questions))
+        if locked[body.q_index] >= 0:
+            answer = locked[body.q_index]
+            break
+        new = list(locked)
+        new[body.q_index] = body.answer_index
+        latencies = _stored_latencies(row, len(questions))
+        latencies[body.q_index] = client_latency
+        # compare-and-set so concurrent answers to the same draft cannot overwrite each other
+        # Server-side answer timing (#98): time since the previous locked answer, or since the
+        # quiz was generated for the first one.
+        updated = await db.query(
+            "UPDATE type::record($id) SET "
+            "answer_latency_ms = duration::millis(time::now() - (last_answer_at ?? created_at)), "
+            "last_answer_at = time::now(), answers = $new, latencies = $lat WHERE user_id = $uid AND "
+            "(answers = $old OR answers = NONE) RETURN AFTER",
+            {"id": body.quiz_id, "uid": user_email, "new": new, "lat": latencies,
+             "old": row.get("answers") if isinstance(row.get("answers"), list) else locked},
+        )
+        if updated:
+            locked_now = updated[0] if isinstance(updated, list) else updated
+            break
+        row = await _load_source_row(body.quiz_id, user_email)
+        if row is None:
+            raise HTTPException(404, "Quiz not found")
+    else:
+        raise HTTPException(409, "Could not record the answer, please retry")
 
     if locked_now is not None:
         options = q.get("options") or []
@@ -305,6 +356,7 @@ async def answer_question(
         await log_event(user_email, row.get("course_code"), "quiz_question_answered", {
             "quiz_id": body.quiz_id, "q_index": body.q_index, "item_id": item_key(q.get("question", "")),
             "topic": row.get("topic"), "bloom": q.get("bloom_level"), "adaptive": bool(row.get("adaptive")),
+            "retake": bool(row.get("retake_of")),
             "selected_index": answer, "correct_index": ci, "is_correct": answer == ci,
             "answer_given": str(options[answer])[:500],
             "answer_expected": str(options[ci])[:500] if isinstance(ci, int) and 0 <= ci < len(options) else None,
@@ -323,12 +375,54 @@ async def answer_question(
     }
 
 
+async def _saved_result(draft_id: str, user_email: str, course_code: str) -> dict | None:
+    """The /quiz/save response for a draft that was already saved, or None. `rewards` is empty: the
+    XP was paid by the save that stored the quiz."""
+    db = await get_db()
+    rows = await db.query(
+        "SELECT * FROM quiz WHERE user_id = $uid AND course_code = $cc AND draft_id = $did LIMIT 1",
+        {"uid": user_email, "cc": course_code, "did": draft_id},
+    )
+    if not rows:
+        return None
+    quiz = rows[0]
+    return {"id": str(quiz["id"]), "status": "saved", "score": quiz.get("score"), "total": quiz.get("total"),
+            "questions": quiz.get("questions") or [],
+            "avg_latency_ms": _avg_latency(quiz.get("questions") or []), "rewards": None}
+
+
+async def _claim_and_store(draft_id: str, user_email: str, quiz: dict) -> str | None:
+    """Turn a draft into a saved quiz in one transaction and return the quiz's id: of two concurrent
+    saves only one finds the draft (the other gets None), and a failed write leaves the draft in
+    place so the student can save again."""
+    try:
+        results = await run_transaction(
+            await get_db(),
+            "BEGIN TRANSACTION; "
+            "LET $claimed = (DELETE type::record($id) WHERE user_id = $uid RETURN BEFORE); "
+            "IF array::len($claimed) = 0 { THROW 'quiz_already_saved' }; "
+            "LET $saved = (CREATE quiz CONTENT object::extend($quiz, "
+            "{ created_at: time::now(), completed_at: time::now() })); "
+            "RETURN { saved_id: $saved[0].id }; "
+            "COMMIT TRANSACTION;",
+            {"id": draft_id, "uid": user_email, "quiz": quiz},
+        )
+    except TransactionError as e:
+        if "quiz_already_saved" in str(e):
+            return None
+        raise
+    return next(str(r["result"]["saved_id"]) for r in results
+                if isinstance(r.get("result"), dict) and r["result"].get("saved_id"))
+
+
 @router.post("/quiz/save")
 async def save_quiz(
     body: SaveQuizRequest,
     request: Request,
     user: dict = Depends(get_current_user_from_request),
 ):
+    """Grade and store an attempt. Idempotent per draft: a repeat (the first response was lost, or a
+    double submit) returns the stored result without touching mastery, XP or the event log again."""
     ks = request.app.state.knowledge_state
     course_code = validate_course_code(body.course_code)
     await ensure_course_access(user, course_code)
@@ -339,68 +433,79 @@ async def save_quiz(
         # Without a quiz id there is no stored answer key to grade against, and client-reported
         # correctness/score is never trusted.
         raise HTTPException(400, "quiz_id is required")
+    if _source_table(body.quiz_id) != "quiz_draft":
+        raise HTTPException(409, "Start a retake before saving this quiz")
     row = await _load_source_row(body.quiz_id, user_email)
+    if row is None:
+        saved = await _saved_result(body.quiz_id, user_email, course_code)
+        if saved:
+            return saved
     if row is None or (row.get("course_code") and row.get("course_code") != course_code):
         raise HTTPException(404, "Quiz not found")
     stored = list(row.get("questions") or [])
     topic = row.get("topic") or topic
-    retake = _source_table(body.quiz_id) == "quiz"
+    retake = bool(row.get("retake_of"))
 
     answers = [q.get("user_answer_index", -1) if isinstance(q, dict) else -1 for q in body.questions]
     if len(answers) != len(stored):
         raise HTTPException(400, "Answer count does not match the quiz")
-    latencies = [_clamp_latency(q.get("latency_ms")) if isinstance(q, dict) else None for q in body.questions]
-    if not retake:
-        # an answer locked by /quiz/answer (its key was already revealed) wins over what the client sends now,
-        # and so does the time recorded with it
-        locked = _locked_answers(row, len(stored))
-        answers = [lk if lk >= 0 else a for lk, a in zip(locked, answers)]
-        recorded = _stored_latencies(row, len(stored))
-        latencies = [r if r is not None else c for r, c in zip(recorded, latencies)]
+    # What /quiz/answer locked (its key was already revealed) wins over what the client sends now,
+    # and so does the time recorded with it.
+    locked = _locked_answers(row, len(stored))
+    answers = [lk if lk >= 0 else a for lk, a in zip(locked, answers)]
+    sent = [_clamp_latency(q.get("latency_ms")) if isinstance(q, dict) else None for q in body.questions]
+    latencies = [r if r is not None else c for r, c in zip(_stored_latencies(row, len(stored)), sent)]
 
     # Grade only from the stored key; client is_correct/score are ignored.
     graded: list[dict] = []
-    for q, ans, lat in zip(stored, answers, latencies):
-        try:
-            ans = int(ans)
-        except (TypeError, ValueError):
-            ans = -1
-        graded.append({**q, "user_answer_index": ans, "is_correct": ans == q.get("correct_index"),
-                       "latency_ms": lat if ans >= 0 else None})
+    for q, raw, latency in zip(stored, answers, latencies):
+        ans = _answer_index(raw, q.get("options") or [])
+        graded.append({**q, "user_answer_index": ans, "is_correct": ans >= 0 and ans == q.get("correct_index"),
+                       **({"latency_ms": latency} if ans >= 0 and latency is not None else {})})
 
     score = sum(1 for q in graded if q.get("is_correct"))
     source = "quiz_retake" if retake else "quiz"
 
-    db = await get_db()
-    if not retake:
-        # Claim the draft before touching mastery: of two concurrent saves only one gets the row back.
-        claimed = await db.query("DELETE type::record($id) RETURN BEFORE", {"id": body.quiz_id})
-        if not claimed:
-            raise HTTPException(409, "Quiz already saved")
-    for q in graded:
+    adaptive = bool(row.get("adaptive", body.adaptive))
+    saved_id = await _claim_and_store(body.quiz_id, user_email, {
+        "user_id": user_email, "course_code": course_code, "topic": topic,
+        "bloom_levels": body.bloom_levels or row.get("bloom_levels") or [], "questions": graded,
+        "score": score, "total": len(graded), "draft_id": body.quiz_id, "adaptive": adaptive,
+        **({"retake_of": row["retake_of"]} if retake else {}),
+    })
+    if saved_id is None:  # a concurrent save of the same draft won
+        saved = await _saved_result(body.quiz_id, user_email, course_code)
+        if saved:
+            return saved
+        raise HTTPException(404, "Quiz not found")
+    now = datetime.now(timezone.utc)
+    answered = await evidence.quiz_answers(user_email, body.quiz_id)
+    times = {i: _as_dt(a.get("timestamp")) or now for i, a in answered.items()}
+    turns = await evidence.recent_help(user_email, course_code, min(times.values(), default=now))
+    for i, q in enumerate(graded):
         bloom_level = q.get("bloom_level")
         if q.get("user_answer_index", -1) < 0:
             continue  # unanswered: no evidence either way
         if isinstance(bloom_level, int) and 1 <= bloom_level <= 6:
-            await ks.update_state(user_email, course_code, topic, bloom_level, bool(q.get("is_correct")), source=source)
-
-    result = await db.query(
-        "CREATE quiz CONTENT { user_id: $uid, course_code: $cc, topic: $t, bloom_levels: $bls, questions: $q, "
-        "score: $s, total: $tot, draft_id: $did, adaptive: $ad, created_at: time::now(), completed_at: time::now() }",
-        {"uid": user_email, "cc": course_code, "t": topic, "q": graded,
-         "bls": body.bloom_levels or row.get("bloom_levels") or [],
-         "s": score, "tot": len(graded), "did": body.quiz_id, "ad": body.adaptive},
-    )
-    saved_id = str(result[0]["id"]) if result else None
+            try:
+                await ks.update_state(user_email, course_code, topic, bloom_level, bool(q.get("is_correct")),
+                                      source=source, item_id=item_key(q.get("question", "")), evidence={
+                                          **evidence.help_before(turns, topic, times.get(i, now)),
+                                          "latency_ms": answered.get(i, {}).get("latency_ms"),
+                                          "quiz_id": saved_id, "q_index": i, "adaptive": adaptive,
+                                      })
+            except Exception:
+                # The quiz is saved; one lost observation must not turn that into an error.
+                logger.exception("mastery update failed (quiz=%s, topic=%s)", saved_id, topic)
     await log_event(user_email, course_code, "quiz_completed", {
-        "quiz_id": saved_id, "source_id": body.quiz_id,
+        "quiz_id": saved_id, "source_id": body.quiz_id, "retake_of": row.get("retake_of"),
         "topic": topic, "score": score, "total": len(graded), "trusted": True, "retake": retake,
-        "adaptive": bool(body.adaptive),
+        "adaptive": adaptive,
         "items": [{"item_id": item_key(q.get("question", "")), "bloom": q.get("bloom_level"),
                    "answer": q.get("user_answer_index"), "correct": bool(q.get("is_correct")),
                    "latency_ms": q.get("latency_ms")} for q in graded],
     })
-    rewards = await _award_quiz(user, course_code, graded, saved_id or body.quiz_id, retake)
+    rewards = await _award_quiz(user, course_code, graded, saved_id, retake)
     return {"id": saved_id, "status": "saved", "score": score, "total": len(graded), "questions": graded,
             "avg_latency_ms": _avg_latency(graded), "rewards": rewards}
 
@@ -408,7 +513,10 @@ async def save_quiz(
 async def _award_quiz(user: dict, course_code: str, graded: list[dict], quiz_id: str, retake: bool) -> dict | None:
     """XP for a graded quiz (#99). Each question pays 5 x Bloom the first time it is answered right,
     ever (keyed by its text), so a retake or a replayed save earns nothing new. Completing the quiz
-    counts toward the streak and the quiz badges."""
+    counts toward the streak and the quiz badges; a quiz handed in with every question blank is
+    not activity and counts toward nothing."""
+    if all(q.get("user_answer_index", -1) < 0 for q in graded):
+        return None
     summary = None
     for q in graded:
         if q.get("is_correct"):
@@ -439,6 +547,7 @@ def _resume_payload(row: dict) -> dict:
         "course_code": row.get("course_code"),
         "topic": row.get("topic"),
         "adaptive": bool(row.get("adaptive")),
+        "retake": bool(row.get("retake_of")),
         "reason": row.get("reason"),
         "bloom_levels": row.get("bloom_levels") or [],
         "answered": sum(1 for a in answers if a >= 0),
@@ -508,20 +617,28 @@ async def list_saved_quizzes(course: str = Query(...), user: dict = Depends(get_
     await ensure_course_access(user, course_code)
     db = await get_db()
     rows = await db.query(
-        "SELECT * FROM quiz WHERE course_code = $cc AND user_id = $uid ORDER BY created_at DESC",
+        "SELECT id, course_code, topic, score, total, bloom_levels, created_at, draft_id, retake_of, "
+        "array::len(questions ?? []) AS question_count, "
+        "questions.*.{ latency_ms, user_answer_index } AS timings "
+        "FROM quiz WHERE course_code = $cc AND user_id = $uid ORDER BY created_at DESC",
         {"cc": course_code, "uid": user["email"]},
     )
     rows = rows or []
-    # A retake is saved with draft_id = the quiz it retook; follow that chain to the first attempt so
-    # the history can show one row per quiz. If a link was deleted, its id still groups the rest.
+    # A retake names the quiz it retook; follow that chain to the first attempt so the history can
+    # show one row per quiz. If a link was deleted, its id still groups the rest.
     by_id = {str(r["id"]): r for r in rows}
+
+    def parent_of(r: dict) -> str:
+        # Retakes saved before `retake_of` existed carry the retaken quiz's id as their draft_id.
+        parent = str(r.get("retake_of") or r.get("draft_id") or "")
+        return parent if _source_table(parent) == "quiz" else ""
 
     def root_of(r: dict) -> str:
         rid, seen = str(r["id"]), set()
         while rid not in seen:
             seen.add(rid)
-            parent = str(by_id[rid].get("draft_id") or "") if rid in by_id else ""
-            if _source_table(parent) != "quiz":
+            parent = parent_of(by_id[rid]) if rid in by_id else ""
+            if not parent:
                 return rid
             rid = parent
         return rid
@@ -532,13 +649,13 @@ async def list_saved_quizzes(course: str = Query(...), user: dict = Depends(get_
         {
             "id": str(r["id"]),
             "root_id": root_of(r),
-            "retake": _source_table(str(r.get("draft_id") or "")) == "quiz",
-            "avg_latency_ms": _avg_latency(list(r.get("questions") or [])),
+            "retake": bool(parent_of(r)),
+            "avg_latency_ms": _avg_latency(r.get("timings") or []),
             "course_code": r.get("course_code"),
             "topic": r.get("topic"),
             "score": r.get("score"),
             "total": r.get("total"),
-            "question_count": len(r.get("questions") or []),
+            "question_count": r.get("question_count") or 0,
             "bloom_levels": r.get("bloom_levels"),
             "created_at": str(r.get("created_at")) if r.get("created_at") else None,
         }
@@ -564,11 +681,41 @@ async def get_saved_quiz(quiz_id: str, user: dict = Depends(get_current_user_fro
     }
 
 
+@router.post("/quiz/saved/{quiz_id}/retake")
+async def start_retake(quiz_id: str, user: dict = Depends(get_current_user_from_request)):
+    """Start a retake of a saved quiz: a fresh draft of the same questions, without the answer
+    key. Answers lock on first submission, exactly like a first attempt."""
+    if _source_table(quiz_id) != "quiz":
+        raise HTTPException(404, "Quiz not found")
+    user_email = user.get("email", "")
+    row = await _load_source_row(quiz_id, user_email)
+    if row is None:
+        raise HTTPException(404, "Quiz not found")
+    course_code = row.get("course_code") or ""
+    await ensure_course_access(user, course_code)
+    # Strip the previous attempt's grading; keep the key server-side only.
+    questions = [{k: v for k, v in q.items() if k not in ("user_answer_index", "is_correct")}
+                 for q in (row.get("questions") or []) if isinstance(q, dict)]
+    if not questions:
+        raise HTTPException(400, "This quiz has no questions to retake")
+    draft_id = await _store_draft(user_email, course_code, row.get("topic") or "", questions,
+                                  adaptive=bool(row.get("adaptive")), retake_of=str(row["id"]),
+                                  bloom_levels=row.get("bloom_levels") or [])
+    return {
+        "quiz_id": draft_id,
+        "topic": row.get("topic"),
+        "bloom_levels": row.get("bloom_levels") or [],
+        "questions": _public_questions(questions),
+    }
+
+
 @router.delete("/quiz/saved/{quiz_id}")
 async def delete_saved_quiz(quiz_id: str, user: dict = Depends(get_current_user_from_request)):
+    if _source_table(quiz_id) != "quiz":
+        raise HTTPException(404, "Quiz not found or not owned by you")
     db = await get_db()
     result = await db.query(
-        "DELETE quiz WHERE id = type::record($id) AND user_id = $uid RETURN BEFORE",
+        "DELETE type::record($id) WHERE user_id = $uid RETURN BEFORE",
         {"id": quiz_id, "uid": user["email"]},
     )
     if not result:

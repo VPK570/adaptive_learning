@@ -1,4 +1,6 @@
+import asyncio
 import copy
+import logging
 import re
 import uuid
 from typing import Any, Callable
@@ -9,10 +11,12 @@ from app.auth import require_role
 from app.courses import course_topics_by_id, ensure_course_access
 from app.db import get_db
 from app.llm_calls import bind_llm_context
-from app.paper_export import paper_to_latex, paper_to_pdf
-from app.paper_generator import generate_paper, generate_question
+from app.paper_export import paper_sections, paper_to_latex, paper_to_pdf
+from app.paper_generator import PaperMismatchError, generate_paper, generate_question
 from app.schemas import PaperExportRequest, PaperQuestionEdit, PaperRequest
 from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -201,8 +205,11 @@ async def create_paper(
             topic_distribution=topic_distribution,
             difficulty_distribution=difficulty_distribution,
         )
-    except ValueError as e:
+    except PaperMismatchError as e:
         raise HTTPException(502, f"Generated paper did not match the blueprint: {e}")
+    except ValueError as e:  # provider failure: its message is internal
+        logger.warning("paper generation failed: %s", e)
+        raise HTTPException(502, "Paper generation failed. Please try again.") from e
 
     # Every generated paper is kept (#170) so it survives leaving the page and can be edited.
     saved = await _save_paper(user, course_code, paper, _paper_title(sanitized_topics), {
@@ -319,8 +326,11 @@ async def regenerate_question(
             chunks=chunks,
             avoid=avoid,
         )
-    except ValueError as e:
-        raise HTTPException(502, f"Could not write a replacement question: {e}")
+    except PaperMismatchError as e:
+        raise HTTPException(502, f"Could not write a replacement question: {e}") from e
+    except ValueError as e:  # provider failure: its message is internal
+        logger.warning("question regeneration failed: %s", e)
+        raise HTTPException(502, "Could not write a replacement question. Please try again.") from e
 
     def replace(current: dict) -> dict:
         # Keep any fields we don't generate (e.g. extra metadata) and the stored topic as is.
@@ -345,9 +355,10 @@ async def export_paper(
         paper = body.paper
     else:
         raise HTTPException(400, "Give a paper_id or a paper to export.")
-    if not isinstance(paper.get("sections"), list) or not paper["sections"]:
+    if not paper_sections(paper):
         raise HTTPException(400, "Paper has no sections to export.")
-    course_code = str(paper.get("course_code") or "paper").replace("/", "-").replace("\\", "-")
+    # The paper comes from the client: only plain characters may reach the header.
+    course_code = re.sub(r"[^A-Za-z0-9._-]+", "-", str(paper.get("course_code") or "")).strip("-.")[:50] or "paper"
     filename = f"{course_code}-question-paper"
     if body.format == "latex":
         return Response(
@@ -356,7 +367,7 @@ async def export_paper(
             headers={"Content-Disposition": f'attachment; filename="{filename}.tex"'},
         )
     return Response(
-        content=paper_to_pdf(paper),
+        content=await asyncio.to_thread(paper_to_pdf, paper),
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'},
     )

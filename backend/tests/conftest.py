@@ -1,5 +1,6 @@
 """Pytest configuration — hermetic setup (SurrealDB, mocked embeddings)."""
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -31,7 +32,7 @@ _CLEANUP_TABLES = ("enrollment", "course", "text_chunk", "image_chunk", "chat_me
                    "quiz", "query_log", "knowledge_state", "topic_prerequisite",
                    "question_log", "document", "curriculum_chunk", "course_topic", "user", "chat_image",
                    "course_module", "course_outcome", "curriculum_draft", "curriculum_extract_cache",
-                   "learning_event", "llm_call", "reward_event", "student_reward", "user_badge", "quiz_draft",
+                   "learning_event", "llm_call", "reward_event", "student_reward", "user_badge", "quiz_draft", "learner_profile",
                    "project", "project_member", "notification", "question_paper")
 
 
@@ -51,20 +52,39 @@ def stub_embeddings(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def reset_login_throttle():
+    """Failed logins in one test must not lock accounts in the next."""
+    from app.login_throttle import login_throttle
+    login_throttle.reset()
+    yield
+    login_throttle.reset()
+
+
+async def _clean(db, statement: str) -> None:
+    """A failed cleanup leaks rows into this test, so only a missing table is ignored."""
+    for attempt in range(5):
+        try:
+            await db.query(statement)
+            return
+        except Exception as e:
+            message = str(e).lower()
+            if "does not exist" in message:
+                return
+            # Work the last test left running in the database can still hold these rows.
+            if "conflict" not in message or attempt == 4:
+                raise
+            await asyncio.sleep(0.05 * 2 ** attempt)
+
+
 @pytest_asyncio.fixture(scope="function")
 async def surreal_db():
     SurrealDBManager._instance = None
     db = await SurrealDBManager.get_db()
     for tbl in _CLEANUP_TABLES:
-        try:
-            await db.query(f"DELETE {tbl}")
-        except Exception:
-            pass
+        await _clean(db, f"DELETE {tbl}")
     for tbl in ("knowledge_state", "course_topic", "question_log", "curriculum_chunk"):
-        try:
-            await db.query(f"REMOVE TABLE {tbl}")
-        except Exception:
-            pass
+        await _clean(db, f"REMOVE TABLE IF EXISTS {tbl}")
     # The REMOVE TABLEs above dropped part of the schema: forget the applied migrations
     # and re-run them (the baseline is idempotent) to rebuild it.
     from app.migrate import migrate

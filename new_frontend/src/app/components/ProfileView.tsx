@@ -2,8 +2,12 @@
 
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import AppShell from './AppShell';
+import { LogOut } from 'lucide-react';
+import AppShell, { type Role } from './AppShell';
+import ThemePicker from './ThemePicker';
+import { Button, Loading, Notice, PageHead } from './ui';
 import FormField from './FormField';
+import ChangePasswordCard from './ChangePasswordCard';
 import { usersApi } from '@/lib/api/users';
 import { useAuthStore } from '@/lib/store/authStore';
 import { getErrorMessage } from '@/lib/errors';
@@ -12,10 +16,11 @@ import styles from './ProfileView.module.css';
 
 const MAX_NAME_LENGTH = 100;
 
-export default function ProfileView({ role, title }: { role: 'student' | 'faculty' | 'admin'; title: string }) {
+export default function ProfileView({ role }: { role: Role }) {
   // null = untouched, so the field shows the loaded value until the user edits it.
   const [draftName, setDraftName] = useState<string | null>(null);
   const { showToast } = useToast();
+  const logout = useAuthStore(s => s.logout);
   const queryClient = useQueryClient();
 
   const { data: profile, isLoading, isError, error, refetch, isFetching } = useQuery({
@@ -32,12 +37,12 @@ export default function ProfileView({ role, title }: { role: 'student' | 'facult
     onSuccess: (updated) => {
       queryClient.setQueryData(['users', 'me'], updated);
       setDraftName(null);
-      // Keep the top bar / greeting in sync without a re-login.
+      // Keep the sidebar and greeting in sync without a re-login.
       const current = useAuthStore.getState().user;
       if (current) useAuthStore.setState({ user: { ...current, name: updated.name } });
-      showToast('Profile updated', 'success');
+      showToast('Changes saved', 'success');
     },
-    onError: (err) => showToast(getErrorMessage(err, 'Failed to update profile'), 'error'),
+    onError: (err) => showToast(getErrorMessage(err, 'Couldn’t save your changes'), 'error'),
   });
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -47,25 +52,23 @@ export default function ProfileView({ role, title }: { role: 'student' | 'facult
   };
 
   return (
-    <AppShell navRole={role} activeNavKey="profile">
-      <div className={styles.container}>
-        <header className={styles.header}>
-          <h1 className={styles.pageTitle}>{title}</h1>
-          <p className={styles.pageSubtitle}>Manage your account information.</p>
-        </header>
+    <AppShell role={role} nav="profile">
+      <PageHead title="Profile" />
 
-        {profile ? (
-          <form className={styles.card} onSubmit={handleSubmit} noValidate>
-            <div className={styles.readRow}>
-              <span className={styles.label}>Email</span>
-              <span className={styles.value}>{profile.email}</span>
-            </div>
-            <div className={styles.readRow}>
-              <span className={styles.label}>Role</span>
-              <span className={`${styles.value} ${styles.capitalize}`}>{profile.role}</span>
-            </div>
+      {isError && !profile ? (
+        <Notice onRetry={() => refetch()} retrying={isFetching}>{getErrorMessage(error, 'Couldn’t load your profile.')}</Notice>
+      ) : isLoading ? (
+        <Loading label="Loading profile" lines={5} />
+      ) : profile && (
+        <div className={styles.columns}>
+          <form className={styles.form} onSubmit={handleSubmit} noValidate aria-labelledby="account-title">
+            <h2 id="account-title" className={styles.sectionTitle}>Your account</h2>
+            <dl className={styles.facts}>
+              <div><dt>Email</dt><dd>{profile.email}</dd></div>
+              <div><dt>Role</dt><dd className={styles.role}>{profile.role}</dd></div>
+            </dl>
             <FormField
-              label="Display Name"
+              label="Display name"
               name="name"
               autoComplete="name"
               value={name}
@@ -73,25 +76,18 @@ export default function ProfileView({ role, title }: { role: 'student' | 'facult
               onChange={e => setDraftName(e.target.value)}
               error={draftName !== null && !trimmed ? 'Name can’t be empty.' : undefined}
             />
-            <button
-              type="submit"
-              className={styles.saveBtn}
-              disabled={saveMutation.isPending || !trimmed || unchanged}
-            >
-              {saveMutation.isPending ? 'Saving...' : 'Save Changes'}
-            </button>
+            <Button type="submit" variant="primary" busy={saveMutation.isPending} disabled={saveMutation.isPending || !trimmed || unchanged}>
+              Save changes
+            </Button>
           </form>
-        ) : isError ? (
-          <div className={styles.card} role="alert">
-            <p className={styles.loading}>{getErrorMessage(error, 'Couldn’t load your profile.')}</p>
-            <button type="button" className={styles.saveBtn} onClick={() => refetch()} disabled={isFetching}>
-              {isFetching ? 'Retrying...' : 'Retry'}
-            </button>
-          </div>
-        ) : isLoading ? (
-          <p className={styles.loading} role="status">Loading profile...</p>
-        ) : null}
-      </div>
+          <ChangePasswordCard />
+        </div>
+      )}
+
+      <section className={styles.device} aria-label="This device">
+        <ThemePicker surface="paper" />
+        <Button onClick={() => logout()}><LogOut size={18} aria-hidden="true" />Sign out</Button>
+      </section>
     </AppShell>
   );
 }

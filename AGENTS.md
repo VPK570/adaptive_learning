@@ -29,7 +29,9 @@
 - **API proxy:** Next.js rewrites in `next.config.mjs` — not direct CORS. All backend routes are proxied.
 - **API client:** `src/lib/api/client.ts` — axios instance auto-attaches Bearer token from zustand auth store, logs out on 401.
 - **Auth store:** zustand with localStorage persistence (key: `uniauth`). Login sends `application/x-www-form-urlencoded` (OAuth2PasswordRequestForm).
-- **CSS:** Custom properties in `globals.css` + per-page CSS modules (`page.module.css`). No Tailwind.
+- **CSS:** Tokens in `src/app/globals.css` (light = paper on a green board, dark = chalkboard) + a CSS module per page or component. No Tailwind. Use the tokens, not raw colours.
+- **Shared UI:** `src/app/components/ui.tsx` (buttons, notices, empty/loading states, page heads, pickers) and `AppShell`. The highlighter stroke (`Mark`, `Stroke`) means "how much you know" or "this comes from your notes": don't use it as decoration. Green is correct, red is wrong or destructive.
+- **Copy:** sentence case, plain verbs, one name per action from button to toast.
 
 ## Commands
 

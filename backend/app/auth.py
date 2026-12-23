@@ -6,22 +6,19 @@ university infrastructure, per the project's privacy requirements.
 
 import asyncio
 import logging
+import math
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import bcrypt
-from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi import HTTPException, Request, status
 from jose import JWTError, jwt
 
 from app.config import settings
 from app.db import SurrealDBManager
 
 logger = logging.getLogger(__name__)
-
-# bcrypt for password hashing — never store raw passwords
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login", auto_error=False)
 
 VALID_ROLES = {"student", "faculty", "admin"}
 
@@ -51,8 +48,9 @@ def create_access_token(data: dict[str, Any], expires_minutes: Optional[int] = N
     """Create a signed JWT. `data` should include the subject and role."""
     to_encode = data.copy()
     minutes = expires_minutes if expires_minutes is not None else settings.JWT_EXPIRE_MINUTES
-    expire = datetime.now(timezone.utc) + timedelta(minutes=minutes)
-    to_encode.update({"exp": expire})
+    now = datetime.now(timezone.utc)
+    # iat lets the auth middleware reject tokens issued before the last password change.
+    to_encode.update({"exp": now + timedelta(minutes=minutes), "iat": int(now.timestamp())})
     return jwt.encode(to_encode, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
@@ -88,7 +86,86 @@ async def get_user_by_email(email: str) -> Optional[dict[str, Any]]:
         "name": u.get("name"),
         "is_active": u.get("is_active", True),
         "created_at": str(u.get("created_at")) if u.get("created_at") else None,
+        "password_changed_at": _epoch(u.get("password_changed_at")),
     }
+
+
+def _epoch(value: Any) -> Optional[float]:
+    """A SurrealDB datetime (datetime, or an ISO string from older drivers) as epoch seconds."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def token_revoked(payload: dict[str, Any], user: dict[str, Any]) -> bool:
+    """True when the token was issued before the user's last password change.
+
+    `iat` has whole-second resolution, so a token minted in the same second as the change
+    (the one returned by the change itself) still passes. Tokens without `iat` predate this
+    check and are treated as revoked only once the user has changed their password."""
+    changed = user.get("password_changed_at")
+    if not changed:
+        return False
+    iat = payload.get("iat")
+    if not isinstance(iat, (int, float)):
+        return True
+    return iat < int(changed)
+
+
+# Hash of a random password: verified against when the email is unknown, so a login for a
+# missing account costs the same bcrypt time as a wrong password (no user enumeration by timing).
+_DUMMY_HASH = bcrypt.hashpw(uuid.uuid4().bytes, bcrypt.gensalt()).decode()
+
+
+async def authenticate(email: str, password: str) -> Optional[dict[str, Any]]:
+    """The user for these credentials, or None. Always pays one bcrypt verification."""
+    user = await get_user_by_email(email)
+    hashed = (user or {}).get("hashed_password") or _DUMMY_HASH
+    ok = await averify_password(password, hashed)
+    return user if user and ok else None
+
+
+MIN_PASSWORD_LENGTH = 8
+MAX_PASSWORD_BYTES = 72  # bcrypt ignores everything past 72 bytes
+
+
+def validate_new_password(password: str) -> None:
+    """Raise ValueError with a user-facing message if `password` is not acceptable."""
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters")
+    if len(password.encode()) > MAX_PASSWORD_BYTES:
+        raise ValueError(f"Password must be at most {MAX_PASSWORD_BYTES} bytes")
+    if not password.strip():
+        raise ValueError("Password can't be only whitespace")
+
+
+async def set_password(email: str, new_password: str) -> None:
+    """Store a new password hash and revoke every token issued before now."""
+    from app.cache import user_cache
+    db = await SurrealDBManager.get_db()
+    await db.query(
+        "UPDATE user SET hashed_password = $pw, password_changed_at = $at WHERE email = $email",
+        # App clock, not time::now(): the same clock stamps the token `iat` it is compared with.
+        {"pw": await ahash_password(new_password), "at": datetime.now(timezone.utc), "email": email.lower().strip()},
+    )
+    user_cache.invalidate(email.lower().strip())
+
+
+def revoke_all_before() -> datetime:
+    """`password_changed_at` value that revokes every token issued up to and including now.
+
+    `iat` has whole-second resolution and token_revoked() lets the current second through (for the
+    fresh token a self-service change returns), so round up: a token minted this second goes too."""
+    return datetime.fromtimestamp(math.floor(datetime.now(timezone.utc).timestamp()) + 1, timezone.utc)
 
 
 async def get_user_cached(email: str) -> Optional[dict[str, Any]]:
@@ -105,6 +182,11 @@ async def get_user_cached(email: str) -> Optional[dict[str, Any]]:
     return user
 
 
+def is_duplicate_email_error(e: Exception) -> bool:
+    """True for a violation of the unique email index (two requests creating one account at once)."""
+    return "user_email_idx" in str(e)
+
+
 async def _create_user(
     email: str,
     hashed_password: str,
@@ -115,46 +197,23 @@ async def _create_user(
     db = await SurrealDBManager.get_db()
     user_id = str(uuid.uuid4())
     display_name = (name or "").strip() or email.split("@")[0]
-    result = await db.query(
-        "CREATE user CONTENT { user_id: $uid, email: $email, hashed_password: $pw, role: $role, name: $name, is_active: $active }",
-        {
-            "uid": user_id,
-            "email": email.lower().strip(),
-            "pw": hashed_password,
-            "role": role,
-            "name": display_name,
-            "active": is_active,
-        },
-    )
+    try:
+        result = await db.query(
+            "CREATE user CONTENT { user_id: $uid, email: $email, hashed_password: $pw, role: $role, name: $name, is_active: $active }",
+            {
+                "uid": user_id,
+                "email": email.lower().strip(),
+                "pw": hashed_password,
+                "role": role,
+                "name": display_name,
+                "active": is_active,
+            },
+        )
+    except Exception as e:
+        if is_duplicate_email_error(e):
+            raise ValueError("An account with this email already exists") from None
+        raise
     return result[0]
-
-
-async def get_current_user(token: Optional[str] = Depends(oauth2_scheme)) -> dict[str, Any]:
-    """Dependency: returns the current user from the bearer token, or 401.
-
-    Attach to a route to protect it:
-        async def my_route(user = Depends(get_current_user)): ...
-    """
-    if not token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    payload = decode_token(token)
-    email = payload.get("sub")
-    if not email:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload",
-        )
-    user = await get_user_by_email(email)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User no longer exists",
-        )
-    return user
 
 
 async def get_current_user_from_request(request: Request) -> dict[str, Any]:
