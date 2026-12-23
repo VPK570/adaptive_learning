@@ -12,8 +12,9 @@ from app.analytics import (
     get_unanswered_questions,
 )
 from app.auth import get_current_user_from_request, require_role
-from app.courses import ensure_course_access
+from app.courses import build_course_context, ensure_course_access
 from app.gap_detection import detect_gaps
+from app.study_plan import build_study_plan
 from app.topics import get_topic_coverage
 from app.validation import validate_course_code
 
@@ -23,6 +24,14 @@ router = APIRouter()
 @router.get("/students/me/stats")
 async def my_stats(current_user: dict = Depends(get_current_user_from_request)):
     return await get_student_stats(current_user["email"])
+
+
+@router.get("/students/me/study-plan")
+async def my_study_plan(course_code: str, current_user: dict = Depends(get_current_user_from_request)):
+    course_code = validate_course_code(course_code)
+    await ensure_course_access(current_user, course_code)
+    topics = (await build_course_context(course_code)).get("topic_names") or []
+    return {"course_code": course_code, "items": await build_study_plan(current_user["email"], course_code, topics)}
 
 
 @router.get("/analytics/me")

@@ -9,7 +9,7 @@ import { analyticsApi } from '@/lib/api/analytics';
 import { coursesApi } from '@/lib/api/courses';
 import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
-import { courseHref, courseMapQuery, practiceHref, reviewQueueQuery, useCourseChoice, useCourses, useMyStats } from '@/lib/queries';
+import { courseMapQuery, planAction, practiceHref, reviewQueueQuery, studyPlanQuery, useCourseChoice, useCourses, useMyStats } from '@/lib/queries';
 import styles from './Progress.module.css';
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -28,6 +28,7 @@ export default function ProgressPage() {
     enabled: !!code,
     staleTime: 300_000,
   });
+  const plan = useQuery({ ...studyPlanQuery(code), enabled: !!code });
   const review = useQuery({ ...reviewQueueQuery(code), enabled: !!code });
   const analytics = useQuery({
     queryKey: ['analytics', code],
@@ -44,7 +45,6 @@ export default function ProgressPage() {
     curriculum.data?.modules.find(m => m.module_no === no)?.title ?? (no === null ? 'Other topics' : `Module ${no}`);
   const mastered = topics.filter(t => t.status === 'mastered').length;
   const weak = [...new Set(analytics.data?.weak_topics ?? [])];
-  const revise = [...new Set(analytics.data?.suggested_revision ?? [])];
 
   return (
     <AppShell role="student" nav="progress">
@@ -108,6 +108,26 @@ export default function ProgressPage() {
             </section>
 
             <aside className={styles.aside}>
+              {plan.isError ? (
+                <Notice onRetry={() => plan.refetch()} retrying={plan.isFetching}>
+                  {getErrorMessage(plan.error, 'Couldn’t load what to do next.')}
+                </Notice>
+              ) : !!plan.data?.items.length && (
+                <section>
+                  <h2 className={styles.sectionTitle}>Do next</h2>
+                  <ul className={styles.rows}>
+                    {plan.data.items.map(item => {
+                      const { href, label } = planAction(code, item);
+                      return (
+                        <li key={item.topic}>
+                          <span>{item.topic}<small className={styles.reason}>{item.reason}</small></span>
+                          <ButtonLink size="sm" href={href} aria-label={`${label}: ${item.topic}`}>{label}</ButtonLink>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
               {analytics.isError ? (
                 <Notice onRetry={() => analytics.refetch()} retrying={analytics.isFetching}>
                   {getErrorMessage(analytics.error, 'Couldn’t load your weak topics.')}
@@ -133,19 +153,6 @@ export default function ProgressPage() {
                       </ul>
                     )}
                   </section>
-                  {revise.length > 0 && (
-                    <section>
-                      <h2 className={styles.sectionTitle}>Worth asking the tutor about</h2>
-                      <ul className={styles.rows}>
-                        {revise.map(t => (
-                          <li key={t}>
-                            <span>{t}</span>
-                            <ButtonLink size="sm" href={`${courseHref(code)}?ask=${encodeURIComponent(`Help me revise: ${t}`)}`} aria-label={`Ask about ${t}`}>Ask</ButtonLink>
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  )}
                 </>
               )}
             </aside>

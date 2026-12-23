@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { analyticsApi } from './api/analytics';
 import { coursesApi } from './api/courses';
 import { quizApi } from './api/quiz';
+import type { PlanItem } from './api/types';
 
 export const useCourses = () => useQuery({
   queryKey: ['courses'],
@@ -22,6 +23,13 @@ export const useMyStats = () => useQuery({
 export const reviewQueueQuery = (courseCode: string) => ({
   queryKey: ['analytics', 'review', courseCode],
   queryFn: () => quizApi.reviewQueue(courseCode),
+  staleTime: 60_000,
+});
+
+/** What to do next in a course, in order. */
+export const studyPlanQuery = (courseCode: string) => ({
+  queryKey: ['analytics', 'plan', courseCode],
+  queryFn: () => analyticsApi.getStudyPlan(courseCode),
   staleTime: 60_000,
 });
 
@@ -65,7 +73,7 @@ export function useCourseChoice(courses: { course_code: string }[]) {
   const choose = useCallback((next: string) => {
     setPicked(next);
     rememberCourse(next);
-    setUrlParams({ course: next, topic: null });
+    setUrlParams({ course: next, topic: null, level: null });
   }, []);
   return [wanted ?? courses[0]?.course_code ?? '', choose] as const;
 }
@@ -85,5 +93,15 @@ export const topicsQuery = (courseCode: string) => ({
 
 export const practiceHref = (course: string, topic: string) =>
   `/student/quiz?course=${encodeURIComponent(course)}&topic=${encodeURIComponent(topic)}`;
+
+/** Where a study plan step is done, and the name of its button. */
+export function planAction(course: string, item: PlanItem): { href: string; label: string } {
+  const query = `course=${encodeURIComponent(course)}&topic=${encodeURIComponent(item.topic)}`;
+  if (item.action === 'chat') {
+    return { href: `${courseHref(course)}?ask=${encodeURIComponent(`Explain ${item.topic} from the beginning`)}`, label: 'Ask the tutor' };
+  }
+  if (item.action === 'flashcards') return { href: `/student/flashcards?${query}`, label: 'Make flashcards' };
+  return { href: `/student/quiz?${query}${item.bloom_levels.map(l => `&level=${l}`).join('')}`, label: 'Practise' };
+}
 
 export const courseHref = (course: string) => `/student/courses/${encodeURIComponent(course)}`;

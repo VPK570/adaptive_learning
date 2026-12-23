@@ -258,24 +258,13 @@ async def test_gap_detection_identifies_drop(surreal_db):
         await ksm._log_question(sid, cc, tid, 2, False, source="quiz")
 
     gaps = await detect_gaps(sid, cc, tid)
-    assert len(gaps) >= 0
+    assert [g["bloom_level"] for g in gaps] == [2]
 
 
-@pytest.mark.asyncio
-async def test_should_trigger_diagnostic(surreal_db):
-    from app.gap_detection import should_trigger_diagnostic
-    result = await should_trigger_diagnostic("nonexistent", "CS101")
-    assert result is False
-
-
-@pytest.mark.asyncio
-async def test_build_diagnostic_preamble():
-    from app.gap_detection import build_diagnostic_preamble
-    gaps = [{"bloom_label": "Apply"}, {"bloom_label": "Evaluate"}]
-    result = build_diagnostic_preamble("LogicGates", gaps)
-    assert "Apply" in result
-    assert "Evaluate" in result
-    assert "LogicGates" not in result  # it's topic_id, not shown
+def test_gap_note_names_both_levels_but_no_scores():
+    from app.gap_detection import gap_note
+    note = gap_note("Logic gates", [{"bloom_level": 3, "bloom_label": "Apply", "accuracy": 0.2}])
+    assert "Logic gates" in note and "Understand" in note and "Apply" in note and "0.2" not in note
 
 
 @pytest.mark.asyncio

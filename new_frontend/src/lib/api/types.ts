@@ -189,6 +189,23 @@ export interface ReviewQueue {
   recommended: PracticeRecommendation;
 }
 
+/** One step of the study plan, with the server's reason in words. */
+export interface PlanItem {
+  type: 'review' | 'learn' | 'level' | 'mistakes';
+  topic: string;
+  reason: string;
+  action: 'quiz' | 'flashcards' | 'chat';
+  bloom_levels: number[];
+  mastery: number;
+  /** Only on reviews. */
+  overdue_days?: number;
+}
+
+export interface StudyPlan {
+  course_code: string;
+  items: PlanItem[];
+}
+
 export interface QuizRequest {
   course_code: string;
   /** Free-text topic (or the picked topic's name); the backend uses `topic_id` when given. */
