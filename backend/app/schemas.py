@@ -12,6 +12,9 @@ from app.validation import (
     MAX_TOPIC_LENGTH,
 )
 
+# A course_topic record id ("course_topic:<key>") from GET /courses/{code}/curriculum.
+MAX_TOPIC_ID_LENGTH = 100
+
 
 class QueryRequest(BaseModel):
     question: str = Field(..., max_length=MAX_QUESTION_LENGTH)
@@ -49,6 +52,10 @@ class PaperRequest(BaseModel):
     difficulty: str = Field("Medium", max_length=20)
     topics: List[str] = []
     topic_distribution: dict[str, int] = Field(default_factory=dict)
+    # Topic ids from the curriculum picker; resolved server-side and added to ``topics``.
+    topic_ids: List[str] = Field(default_factory=list, max_length=200)
+    # Marks per topic id (the id-keyed form of ``topic_distribution``).
+    topic_id_distribution: dict[str, int] = Field(default_factory=dict)
     difficulty_distribution: dict[str, int] = Field(default_factory=dict)
     sections: list[PaperSectionSpec] = Field(..., min_length=1, max_length=10)
     top_k: int = Field(10, ge=1, le=50)
@@ -67,7 +74,18 @@ class PaperRequest(BaseModel):
 
 class PaperExportRequest(BaseModel):
     format: Literal["pdf", "latex"]
-    paper: dict
+    # A saved paper (#170) is exported from the stored, edited copy; ``paper`` is the legacy
+    # inline form.
+    paper_id: str | None = Field(None, max_length=64)
+    paper: dict | None = None
+
+
+class PaperQuestionEdit(BaseModel):
+    """Inline edit of one question of a saved paper (#170). Omitted fields stay as they are."""
+    question: str | None = Field(None, min_length=1, max_length=5000)
+    marks: int | None = Field(None, ge=1, le=50)
+    answer: str | None = Field(None, max_length=5000)
+    options: list[str] | None = Field(None, min_length=2, max_length=6)
 
 
 class CourseCreate(BaseModel):
@@ -75,6 +93,8 @@ class CourseCreate(BaseModel):
     course_name: str = Field(..., max_length=MAX_COURSE_NAME_LENGTH)
     description: str = Field(..., max_length=MAX_DESCRIPTION_LENGTH)
     icon: str = Field("📚", max_length=10)
+    # Admin only: the faculty who owns the new course (faculty always own what they create).
+    owner_email: str | None = Field(None, max_length=254)
 
 
 class CourseUpdate(BaseModel):
@@ -86,14 +106,17 @@ class CourseUpdate(BaseModel):
 
 class FlashcardRequest(BaseModel):
     course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
-    topic: str = Field(..., max_length=MAX_TOPIC_LENGTH)
+    # Free-text topic; ignored when ``topic_id`` names a curriculum topic.
+    topic: str = Field("", max_length=MAX_TOPIC_LENGTH)
+    topic_id: str | None = Field(None, max_length=MAX_TOPIC_ID_LENGTH)
     count: int = Field(5, ge=1, le=20)
     bloom_levels: list[int] | None = Field(None, min_length=1, max_length=6)
 
 
 class SaveFlashcardRequest(BaseModel):
     course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
-    topic: str = Field(..., max_length=MAX_TOPIC_LENGTH)
+    topic: str = Field("", max_length=MAX_TOPIC_LENGTH)
+    topic_id: str | None = Field(None, max_length=MAX_TOPIC_ID_LENGTH)
     cards: list[dict]
 
 
@@ -120,7 +143,9 @@ class ChatFeedbackRequest(BaseModel):
 
 class QuizRequest(BaseModel):
     course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
-    topic: str = Field(..., max_length=MAX_TOPIC_LENGTH)
+    # Free-text topic; ignored when ``topic_id`` names a curriculum topic.
+    topic: str = Field("", max_length=MAX_TOPIC_LENGTH)
+    topic_id: str | None = Field(None, max_length=MAX_TOPIC_ID_LENGTH)
     count: int = Field(5, ge=1, le=20)
     bloom_levels: list[int] | None = Field(None, min_length=1, max_length=6)
 
@@ -134,6 +159,8 @@ class AnswerQuestionRequest(BaseModel):
     quiz_id: str = Field(..., max_length=100)
     q_index: int = Field(..., ge=0, le=49)
     answer_index: int = Field(..., ge=0, le=9)
+    # ms from showing the question to answering it, measured by the client; the server clamps it
+    latency_ms: int | None = None
 
 
 class SaveQuizRequest(BaseModel):

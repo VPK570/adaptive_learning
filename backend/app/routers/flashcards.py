@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from app import evidence, rewards
 from app.auth import get_current_user_from_request
 from app.config import settings
-from app.courses import build_course_context, ensure_course_access
+from app.courses import build_course_context, course_topic_by_id, ensure_course_access
 from app.db import get_db
 from app.events import log_event_once
 from app.knowledge_state import BLOOM_LABELS, KnowledgeStateManager
@@ -66,12 +66,18 @@ async def generate_flashcards(
     course_code = validate_course_code(body.course_code)
     await ensure_course_access(user, course_code)
     bind_llm_context(user.get("email"), course_code)
-    topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
+    module = ""
+    if body.topic_id:
+        picked = await course_topic_by_id(course_code, body.topic_id)
+        topic, module = picked["topic_name"], picked["module_title"]
+    else:
+        topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
     if not topic:
         raise HTTPException(400, "Flashcard topic cannot be empty.")
 
-    all_chunks = await request.app.state.rag.retrieve_many(
-        [topic, f"{topic} key concepts and definitions"], course_code=course_code, top_k=5)
+    # A curriculum topic's module goes into the rephrasing so same-named topics in two modules differ.
+    second = f"{topic} {module} key concepts and definitions" if module else f"{topic} key concepts and definitions"
+    all_chunks = await request.app.state.rag.retrieve_many([topic, second], course_code=course_code, top_k=5)
 
     if not all_chunks:
         raise HTTPException(404, "No materials found to generate flashcards.")
@@ -84,7 +90,8 @@ async def generate_flashcards(
         labels = [BLOOM_LABELS.get(bl, f"Level {bl}") for bl in body.bloom_levels]
         bloom_instruction = f" Generate flashcards at these Bloom's Taxonomy levels: {', '.join(labels)}."
 
-    prompt = f"""Based on the following course materials, generate {body.count} flashcards for the topic: {topic}.
+    topic_text = f"{topic} ({module})" if module else topic
+    prompt = f"""Based on the following course materials, generate {body.count} flashcards for the topic: {topic_text}.
 {bloom_instruction}Return ONLY a JSON array of objects, each with 'question', 'answer', and 'bloom_level' (integer 1-6) fields.
 Ensure the JSON is complete and valid. Do not truncate the output.
 
@@ -119,16 +126,21 @@ async def save_flashcards(
 ):
     course_code = validate_course_code(body.course_code)
     await ensure_course_access(user, course_code)
-    topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
     cards = _clean_cards(body.cards)
-    if not topic or not cards or len(cards) != len(body.cards):
+    if not cards or len(cards) != len(body.cards):
         raise HTTPException(400, "A flashcard set needs a topic, and every card a question and an answer.")
     if len(cards) > MAX_CARDS:
         raise HTTPException(400, f"A flashcard set can hold at most {MAX_CARDS} cards.")
     user_email = user.get("email", "")
-    course_ctx = await build_course_context(course_code)
-    match = heuristic_topic(topic, course_ctx.get("topic_names") or [])
-    topic = match if match != "general" else topic
+    if body.topic_id:
+        topic = (await course_topic_by_id(course_code, body.topic_id))["topic_name"]
+    else:
+        topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
+        if not topic:
+            raise HTTPException(400, "A flashcard set needs a topic, and every card a question and an answer.")
+        course_ctx = await build_course_context(course_code)
+        match = heuristic_topic(topic, course_ctx.get("topic_names") or [])
+        topic = match if match != "general" else topic
 
     db = await get_db()
     result = await db.query(

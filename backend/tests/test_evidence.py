@@ -1,4 +1,4 @@
-"""Evidence context stored with each mastery update (migration 0005)."""
+"""Evidence context stored with each mastery update (migration 0007)."""
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 

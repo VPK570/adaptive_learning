@@ -9,6 +9,11 @@ export type MultiSelectOption = {
   label: string;
   /** Optional secondary line (e.g. subtopics). Also searched by the filter. */
   description?: string;
+  /**
+   * Heading the option is listed under (e.g. "Module 2: Kinematics"). Options sharing a group must
+   * be adjacent in `options`. Searching a group's name shows all of its options.
+   */
+  group?: string;
 };
 
 export type MultiSelectProps = {
@@ -75,9 +80,20 @@ export default function MultiSelect({
     const q = query.trim().toLowerCase();
     if (!q) return options;
     return options.filter(o =>
-      o.label.toLowerCase().includes(q) || (o.description || '').toLowerCase().includes(q),
+      [o.label, o.description || '', o.group || ''].some(t => t.toLowerCase().includes(q)),
     );
   }, [options, query]);
+
+  // Adjacent options sharing a group render under one heading; keyboard indices stay flat.
+  const runs = useMemo(() => {
+    const out: { group?: string; items: { option: MultiSelectOption; index: number }[] }[] = [];
+    filtered.forEach((option, index) => {
+      const last = out[out.length - 1];
+      if (last && option.group !== undefined && last.group === option.group) last.items.push({ option, index });
+      else out.push({ group: option.group, items: [{ option, index }] });
+    });
+    return out;
+  }, [filtered]);
 
   const close = useCallback((returnFocus = true) => {
     setOpen(false);
@@ -285,28 +301,42 @@ export default function MultiSelect({
                 {filtered.length === 0 ? (
                   <li className={styles.noResults} role="presentation">{noResultsText}</li>
                 ) : (
-                  filtered.map((o, i) => {
-                    const isSelected = selected.has(o.value);
+                  runs.map(run => {
+                    const rendered = run.items.map(({ option: o, index: i }) => {
+                      const isSelected = selected.has(o.value);
+                      return (
+                        <li
+                          key={o.value}
+                          id={`${baseId}-opt-${i}`}
+                          data-index={i}
+                          role="option"
+                          aria-selected={isSelected}
+                          className={`${styles.option} ${i === clampedActive ? styles.optionActive : ''}`}
+                          onMouseDown={e => e.preventDefault()}
+                          onMouseEnter={() => setActiveIndex(i)}
+                          onClick={() => { setActiveIndex(i); toggle(o.value); searchRef.current?.focus(); }}
+                          title={o.label}
+                        >
+                          <span className={`${styles.checkbox} ${isSelected ? styles.checkboxOn : ''}`} aria-hidden="true">
+                            {isSelected && <Check size={12} strokeWidth={3} />}
+                          </span>
+                          <span className={styles.optionText}>
+                            <span className={styles.optionLabel}>{o.label}</span>
+                            {o.description && <span className={styles.optionDesc}>{o.description}</span>}
+                          </span>
+                        </li>
+                      );
+                    });
+                    if (run.group === undefined) return rendered;
+                    const headingId = `${baseId}-grp-${run.items[0].index}`;
                     return (
-                      <li
-                        key={o.value}
-                        id={`${baseId}-opt-${i}`}
-                        data-index={i}
-                        role="option"
-                        aria-selected={isSelected}
-                        className={`${styles.option} ${i === clampedActive ? styles.optionActive : ''}`}
-                        onMouseDown={e => e.preventDefault()}
-                        onMouseEnter={() => setActiveIndex(i)}
-                        onClick={() => { setActiveIndex(i); toggle(o.value); searchRef.current?.focus(); }}
-                        title={o.label}
-                      >
-                        <span className={`${styles.checkbox} ${isSelected ? styles.checkboxOn : ''}`} aria-hidden="true">
-                          {isSelected && <Check size={12} strokeWidth={3} />}
-                        </span>
-                        <span className={styles.optionText}>
-                          <span className={styles.optionLabel}>{o.label}</span>
-                          {o.description && <span className={styles.optionDesc}>{o.description}</span>}
-                        </span>
+                      <li key={`group-${run.items[0].index}`} role="none" className={styles.groupItem}>
+                        <ul role="group" aria-labelledby={headingId}>
+                          <li role="presentation" id={headingId} className={styles.groupLabel} title={run.group}>
+                            {run.group}
+                          </li>
+                          {rendered}
+                        </ul>
                       </li>
                     );
                   })

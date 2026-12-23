@@ -77,3 +77,55 @@
   display: block;
   line-height: 1.2;
 }
+
+.tools {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tools button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-control);
+  color: var(--ink-3);
+}
+
+.tools button:hover:not(:disabled) {
+  background-color: var(--paper-press);
+  color: var(--ink);
+}
+
+.tools button:disabled {
+  opacity: 0.4;
+}
+
+.status {
+  margin-top: var(--s2);
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.edit {
+  display: grid;
+  grid-column: 2 / -1;
+  gap: var(--s4);
+  font: var(--t-body);
+}
+
+.label {
+  display: block;
+  margin-bottom: 6px;
+  font: var(--t-label);
+}
+
+.editMarks {
+  width: 110px;
+}
+
+.editActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s2);
+}

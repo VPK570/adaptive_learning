@@ -66,6 +66,21 @@
   gap: var(--s1);
 }
 
+.iconBtn {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-control);
+  color: var(--ink-3);
+}
+
+.iconBtn:hover:not(:disabled) {
+  background-color: var(--paper-press);
+  color: var(--ink);
+}
+
 .modalForm {
   display: grid;
   gap: var(--s5);

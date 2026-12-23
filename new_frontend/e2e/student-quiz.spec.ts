@@ -1,17 +1,13 @@
 import { test, expect, type Page } from '@playwright/test';
-import { apiPath, loadRun, pickCourseAndTypeTopic } from './support';
-
-const topic = (topic_name: string, order_index: number) => ({
-  topic_name, order_index, module_no: null, subtopics: [], prerequisites: [], learning_objectives: [],
-});
+import { apiPath, curriculum, loadRun, pickCourseAndTypeTopic } from './support';
 
 /** The run's courses have no curriculum, so give each its own topic list. */
 async function mockTopics(page: Page) {
   const [first, second] = loadRun().courses;
-  await page.route(apiPath(`/courses/${first.code}/topics`), route =>
-    route.fulfill({ json: [topic('Sorting', 0), topic('Graph Search', 1)] }));
-  await page.route(apiPath(`/courses/${second.code}/topics`), route =>
-    route.fulfill({ json: [topic('Set Theory', 0)] }));
+  await page.route(apiPath(`/courses/${first.code}/curriculum`), route =>
+    route.fulfill({ json: curriculum('Sorting', 'Graph Search') }));
+  await page.route(apiPath(`/courses/${second.code}/curriculum`), route =>
+    route.fulfill({ json: curriculum('Set Theory') }));
 }
 
 test.describe('Student Quiz', () => {
@@ -79,6 +75,42 @@ test.describe('Student Quiz', () => {
     await expect(page.getByRole('button', { name: 'Retake Sorting' })).toBeEnabled();
   });
 
+  test('retakes are grouped under one quiz', async ({ page }) => {
+    const row = { course_code: loadRun().courses[0].code, topic: 'Sorting', total: 4, question_count: 4, bloom_levels: [], root_id: 'quiz:1' };
+    await page.route(apiPath('/quiz/saved'), route => route.fulfill({ json: [
+      { ...row, id: 'quiz:2', score: 1, created_at: '2026-01-16T10:00:00Z' },
+      { ...row, id: 'quiz:1', score: 3, created_at: '2026-01-15T10:00:00Z' },
+    ] }));
+    await page.reload();
+    await expect(page.getByText('2 attempts, best 75%')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: 'Retake Sorting' })).toHaveCount(1);
+  });
+
+  test('an unfinished quiz can be continued, also after a reload', async ({ page }) => {
+    const [course] = loadRun().courses;
+    const open = {
+      quiz_id: 'quiz_draft:e2e', course_code: course.code, topic: 'Sorting', adaptive: false, bloom_levels: [], answered: 1, total: 2,
+    };
+    await page.route(apiPath('/quiz/open'), route => route.fulfill({ json: open }));
+    await page.route(apiPath('/quiz/open/quiz_draft%3Ae2e'), route => route.fulfill({ json: { ...open, questions: [
+      { question: 'Which sort is stable?', options: ['Merge sort', 'Heap sort'], user_answer_index: 0, is_correct: true, correct_index: 0, explanation: 'E', latency_ms: 61_000 },
+      { question: 'Best case of bubble sort?', options: ['Quadratic', 'Linear'] },
+    ] } }));
+    await page.reload();
+    await expect(page.getByText('1 of 2 answered.')).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: 'Continue quiz' }).click();
+    await expect(page.getByText('Question 2 of 2')).toBeVisible();
+    await expect(page.getByText(/^1 min 0\d s$/)).toBeVisible(); // the clock carries on
+    await expect(page).toHaveURL(/quiz=quiz_draft/);
+    page.on('dialog', d => void d.accept());
+    await page.reload();
+    await expect(page.getByText('Question 2 of 2')).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: 'Exit quiz' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Exit quiz' }).click();
+    await expect(page.getByRole('button', { name: 'Continue quiz' })).toBeVisible();
+    await expect(page).not.toHaveURL(/quiz=/);
+  });
+
   test('generate button exists', async ({ page }) => {
     await expect(page.getByRole('button', { name: 'Start quiz' })).toBeEnabled();
   });
@@ -92,7 +124,7 @@ test.describe('Student Quiz', () => {
     const key = [0, 1];
     const graded: object[] = [];
     await page.route(apiPath('/quiz'), async (route) => {
-      expect(route.request().postDataJSON()).toMatchObject({ course_code: course.code, topic: 'Sorting', count: 10 });
+      expect(route.request().postDataJSON()).toMatchObject({ course_code: course.code, topic: 'Sorting', topic_id: 'course_topic:Sorting', count: 10 });
       await route.fulfill({ json: { quiz_id: 'e2e-quiz', topic: 'Sorting', adaptive: false, questions } });
     });
     await page.route(apiPath('/quiz/answer'), async (route) => {

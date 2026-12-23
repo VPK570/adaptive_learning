@@ -11,11 +11,11 @@ from app.chat_history import (
     RECORD_ID_RE,
     add_message,
     clear_course_history,
-    get_answer_sources,
     get_course_history,
     list_course_sessions,
     set_message_feedback,
 )
+from app.citation import resolve_document_urls
 from app.courses import ensure_course_access
 from app.db import get_db
 from app.events import log_event
@@ -75,15 +75,11 @@ async def get_history(
     user_email = user.get("email", "")
     await ensure_course_access(user, course_code)
     history = await get_course_history(course_code, session_id, user_id=user_email or None)
-    if user_email and history:
-        try:
-            sources = await get_answer_sources(course_code, session_id, user_email, history)
-        except Exception as e:  # the conversation matters more than its source links
-            logger.warning("chat history sources failed: %s", e)
-            sources = {}
-        for m in history:
-            if m["role"] == "assistant":
-                m["sources"] = sources.get(m["id"], [])
+    # Links stored with an answer go stale when its document is replaced or deleted.
+    cited = [s for m in history for s in m["sources"]]
+    urls = await resolve_document_urls([s.get("source_title", "") for s in cited], course_code)
+    for s in cited:
+        s["file_url"] = urls.get(s.get("source_title", ""))
     return await _attach_image_urls(history, user_email, course_code)
 
 

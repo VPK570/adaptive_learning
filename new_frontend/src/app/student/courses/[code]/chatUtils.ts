@@ -23,6 +23,12 @@ export function historyMessages(history: ChatMessage[]): Msg[] {
       imageIds: user ? user.images : undefined,
       // Same shape as a streamed answer's: the title is what citations are matched against.
       sources: user ? undefined : h.sources?.map(s => ({ ...s, file: s.source_title || s.file })),
+      ...(user ? {} : {
+        verified: h.verified ?? undefined,
+        verificationReason: h.verification_reason || undefined,
+        redacted: h.redacted || undefined,
+        stopped: h.stopped || undefined,
+      }),
       helpful: h.helpful ?? null,
       saved: h.id != null,
     };

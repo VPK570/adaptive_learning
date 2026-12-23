@@ -374,16 +374,22 @@ class TestQueryWebSocketLifecycle:
         user = {"email": "stud@uni.edu", "role": "student", "is_active": True}
         monkeypatch.setattr(server.app.state, "engine", self._engine(), raising=False)
         persisted = []
+        self.stopped = []
 
         async def fake_persist(data, *a, **k):
             persisted.append(data["question"])
             return f"msg-{len(persisted)}"
 
+        async def fake_persist_stopped(data, uid, partial, *a, **k):
+            self.stopped.append((data["question"], partial))
+            return f"stopped-{len(self.stopped)}"
+
         with patch("app.auth.decode_token", return_value={"sub": user["email"]}), \
              patch("app.auth.get_user_by_email", new=AsyncMock(return_value=user)), \
              patch("app.routers.query.ensure_course_access", new=AsyncMock()), \
              patch("app.chat_history.get_course_history", new=AsyncMock(return_value=[])), \
-             patch("app.routers.query._persist_turn", new=fake_persist):
+             patch("app.routers.query._persist_turn", new=fake_persist), \
+             patch("app.routers.query._persist_stopped_turn", new=fake_persist_stopped):
             client = _client()
             if two_sockets:
                 script(client)
@@ -457,6 +463,30 @@ class TestQueryWebSocketLifecycle:
             self._sync(ws)
 
         assert self._run(monkeypatch, script) == ["fast"]
+        # Stop keeps the partial answer as a stopped turn (#165), never as a completed one.
+        assert self.stopped == [("slow-one", "answer:slow-one")]
+
+    def test_stop_saves_partial_answer_once(self, monkeypatch):
+        def script(ws):
+            self._query(ws, "slow-one")
+            assert ws.receive_json()["content"] == "answer:slow-one"
+            ws.send_json({"type": "cancel"})
+            assert ws.receive_json() == {"type": "stopped", "message_id": "stopped-1"}
+            ws.send_json({"type": "cancel"})  # a second Stop must not save another copy
+            self.release.set()
+            self._sync(ws)
+
+        assert self._run(monkeypatch, script) == []
+        assert self.stopped == [("slow-one", "answer:slow-one")]
+
+    def test_disconnect_mid_answer_does_not_save_partial(self, monkeypatch):
+        def script(ws):
+            self._query(ws, "slow-one")
+            assert ws.receive_json()["content"] == "answer:slow-one"
+            # leaving the script closes the socket mid-answer: that is not a Stop
+
+        assert self._run(monkeypatch, script) == []
+        assert self.stopped == []
 
     def test_query_while_running_is_busy_and_socket_stays_open(self, monkeypatch):
         def script(ws):

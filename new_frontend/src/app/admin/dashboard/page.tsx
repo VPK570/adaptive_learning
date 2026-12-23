@@ -18,7 +18,9 @@ import type { Course } from '@/lib/api/types';
 import { copyText } from '@/lib/copyText';
 import { getErrorMessage } from '@/lib/errors';
 import { useAuthStore } from '@/lib/store/authStore';
+import AddCourseModal from '@/app/faculty/dashboard/AddCourseModal';
 import BulkImportModal from './BulkImportModal';
+import { BulkEnrolModal, CourseStudentsModal } from './EnrolmentModals';
 import LockoutsPanel from './LockoutsPanel';
 import RowMenu from './RowMenu';
 import styles from './Admin.module.css';
@@ -424,7 +426,7 @@ function CreateUserModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => 
 const TABS: Record<TabKey, { title: string; lede: string }> = {
   overview: { title: 'Overview', lede: 'Who’s here and what they’re using.' },
   users: { title: 'People', lede: 'Add people, change roles, reset passwords and control access.' },
-  courses: { title: 'Courses', lede: 'Every course, and the faculty member who owns it.' },
+  courses: { title: 'Courses', lede: 'Every course, its faculty owner and its students.' },
   lockouts: { title: 'Lockouts', lede: 'Failed sign-ins on record, and who is locked out right now.' },
 };
 
@@ -443,7 +445,12 @@ export default function AdminDashboard() {
   const [statusConfirm, setStatusConfirm] = useState<PendingStatus | null>(null);
   const [ownerConfirm, setOwnerConfirm] = useState<PendingOwner | null>(null);
   const [signOutUser, setSignOutUser] = useState<AdminUser | null>(null);
+  const [deleteUser, setDeleteUser] = useState<AdminUser | null>(null);
   const [showImport, setShowImport] = useState(false);
+  const [showAddCourse, setShowAddCourse] = useState(false);
+  // undefined: closed; '': open with no course picked
+  const [enrolCourse, setEnrolCourse] = useState<string | undefined>(undefined);
+  const [studentsCourse, setStudentsCourse] = useState<Course | null>(null);
   const [userQuery, setUserQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | Role>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
@@ -516,6 +523,21 @@ export default function AdminDashboard() {
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: (row: AdminUser) => adminApi.deleteUser(row.id),
+    onSuccess: (data, row) => {
+      const freed = data.unassigned_courses ?? [];
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
+      queryClient.invalidateQueries({ queryKey: ['courses'] });
+      showToast(
+        freed.length ? `${row.name} deleted. ${freed.join(', ')} ${freed.length === 1 ? 'has' : 'have'} no owner now.` : `${row.name} deleted`,
+        'success',
+      );
+      setDeleteUser(null);
+    },
+  });
+
   const ownerMutation = useMutation({
     mutationFn: async ({ course, ownerEmail }: PendingOwner): Promise<void> => {
       if (ownerEmail) await coursesApi.update(course.course_code, { owner_email: ownerEmail });
@@ -555,6 +577,8 @@ export default function AdminDashboard() {
                 danger: row.status === 'active',
                 onSelect: () => { statusMutation.reset(); setStatusConfirm({ user: row }); },
               },
+              // The server refuses to delete the last admin.
+              { label: 'Delete account', danger: true, onSelect: () => { deleteMutation.reset(); setDeleteUser(row); } },
             ]}
           />
         );
@@ -603,6 +627,26 @@ export default function AdminDashboard() {
         );
       },
     },
+    {
+      key: 'course_code',
+      label: 'Students',
+      actions: true,
+      render: (_val: string, row: Course) => (
+        <div className={styles.rowActions}>
+          <Button size="sm" onClick={() => setStudentsCourse(row)} aria-label={`Students in ${row.course_code}`}>Students</Button>
+          <Button
+            size="sm"
+            variant="quiet"
+            onClick={() => setEnrolCourse(row.course_code)}
+            disabled={!row.owner_email}
+            title={row.owner_email ? undefined : 'Assign a faculty owner first'}
+            aria-label={`Enrol students in ${row.course_code}`}
+          >
+            Enrol
+          </Button>
+        </div>
+      ),
+    },
   ];
 
   const filteredCourses = useMemo(() => {
@@ -630,7 +674,12 @@ export default function AdminDashboard() {
     <AppShell role="admin" nav={activeTab}>
       <PageHead
         title={tab.title}
-        actions={activeTab === 'users' && (
+        actions={activeTab === 'courses' ? (
+          <>
+            <Button onClick={() => setEnrolCourse('')} disabled={!courses.some(c => c.owner_email)}>Enrol students</Button>
+            <Button variant="primary" onClick={() => setShowAddCourse(true)}><Plus size={18} aria-hidden="true" />Add course</Button>
+          </>
+        ) : activeTab === 'users' && (
           <>
             <Button onClick={() => setShowImport(true)}>Import CSV</Button>
             <Button variant="primary" onClick={() => setShowCreateModal(true)}><Plus size={18} aria-hidden="true" />Add person</Button>
@@ -782,7 +831,7 @@ export default function AdminDashboard() {
               isLoading={coursesQuery.isLoading}
               error={coursesError}
               onRetry={() => coursesQuery.refetch()}
-              emptyMessage={courses.length === 0 ? 'No courses yet. Faculty create courses from their dashboard.' : 'No courses match your search.'}
+              emptyMessage={courses.length === 0 ? 'No courses yet. Add one here, or faculty can add their own.' : 'No courses match your search.'}
             />
           </section>
         )}
@@ -847,6 +896,42 @@ export default function AdminDashboard() {
           onClose={() => setOwnerConfirm(null)}
         />
       )}
+
+      {deleteUser && (() => {
+        const owned = courses.filter(c => c.owner_email?.toLowerCase() === deleteUser.email.toLowerCase()).map(c => c.course_code);
+        return (
+          <ConfirmModal
+            title={`Delete ${deleteUser.name}?`}
+            message={`${deleteUser.email} won’t be able to sign in, and their course enrolments go too.${owned.length ? ` ${owned.join(', ')} will have no owner until you pick a new one.` : ''} This can’t be undone.`}
+            confirmLabel="Delete account"
+            danger
+            pending={deleteMutation.isPending}
+            error={deleteMutation.isError ? getErrorMessage(deleteMutation.error, 'Couldn’t delete the account') : undefined}
+            onConfirm={() => deleteMutation.mutate(deleteUser)}
+            onClose={() => setDeleteUser(null)}
+          />
+        );
+      })()}
+
+      {enrolCourse !== undefined && (
+        <BulkEnrolModal courses={courses} initialCourse={enrolCourse} onClose={() => setEnrolCourse(undefined)} />
+      )}
+      {studentsCourse && (
+        <CourseStudentsModal
+          course={studentsCourse}
+          onClose={() => setStudentsCourse(null)}
+          onAddStudents={() => { setEnrolCourse(studentsCourse.course_code); setStudentsCourse(null); }}
+        />
+      )}
+      <AddCourseModal
+        isOpen={showAddCourse}
+        onClose={() => setShowAddCourse(false)}
+        onSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: ['courses'] });
+          queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
+        }}
+        owners={facultyUsers}
+      />
 
       {showImport && <BulkImportModal onClose={() => setShowImport(false)} />}
       <CreateUserModal isOpen={showCreateModal} onClose={() => setShowCreateModal(false)} />

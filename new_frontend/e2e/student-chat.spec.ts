@@ -74,6 +74,25 @@ test.describe('Student Chat', () => {
     await expect.poll(() => sent.map(m => m.type)).toEqual(['query', 'cancel']);
   });
 
+  test('a stopped answer takes the id it was saved under', async ({ page }) => {
+    await page.routeWebSocket(url => url.pathname === '/query/ws', (ws) => {
+      ws.onMessage((raw) => {
+        const { type } = JSON.parse(String(raw));
+        if (type === 'query') send(ws, { type: 'content', content: 'The first half of an answer' });
+        if (type === 'cancel') send(ws, { type: 'content', content: ' that must not show' }, { type: 'stopped', message_id: 'e2e-stopped' });
+      });
+      send(ws, { type: 'auth_ok' });
+    });
+    await openChat(page);
+    await ask(page, 'Explain heaps');
+    const chat = conversation(page);
+    await expect(chat.getByText('The first half of an answer')).toBeVisible();
+    await page.getByRole('button', { name: /^Stop/ }).click();
+    await expect(chat.getByText('Stopped', { exact: true })).toBeVisible();
+    await expect(chat.getByRole('button', { name: 'Helpful', exact: true })).toBeVisible(); // only saved answers take feedback
+    await expect(chat.getByText('that must not show')).toBeHidden();
+  });
+
   test('chat taken over by another tab can be continued here', async ({ page }) => {
     const sent = await mockTutor(page, (ws, _query, turn) => {
       if (turn === 1) void ws.close({ code: 4000, reason: 'replaced' });

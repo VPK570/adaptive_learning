@@ -83,6 +83,7 @@ Fields:
 - `file` — PDF file
 - `course_code` (default: `"BAECE102"`)
 - `topic` (default: `""`)
+- `topic_id` (optional) — a curriculum topic id (`id` from `GET /courses/{course_code}/curriculum`); when given it is resolved to that topic's name and wins over `topic`. `400` if it is not a topic of this course.
 
 Response:
 ```json
@@ -168,6 +169,8 @@ Request body:
 { "course_code": "BAECE102", "topic": "Flip-flops", "count": 5 }
 ```
 
+Pickers send `topic_id` (a curriculum topic id) instead of, or alongside, `topic`; the server resolves it to the topic and its module, and answers `400` when the id is not a topic of this course. Without `topic_id`, `topic` must be non-empty.
+
 Response:
 ```json
 {
@@ -199,26 +202,29 @@ Query param `course_code`. Returns `{ "due": [{topic, mastery, overdue_days, blo
 
 **`POST /quiz/save`**
 
-Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answer_index`), and `quiz_id` (the `quiz_draft:*` id of the attempt: a newly generated quiz, or a retake started with `POST /quiz/saved/{quiz_id}/retake`). A `quiz:*` id gets `409`. The **server grades** against its stored answer key and only then updates knowledge state (BKT + forgetting; retakes count as weaker evidence). `score` / `is_correct` sent by the client are ignored. A request without `quiz_id` is rejected (400); saving is idempotent per draft: a repeat (e.g. a retry after a lost response) returns the stored result with `rewards: null` and changes nothing. Response: `{id, status, score, total, questions, rewards}` with server-graded questions; `rewards` is the XP summary (see Rewards).
+Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answer_index`), and `quiz_id` (the `quiz_draft:*` id of the attempt: a newly generated quiz, or a retake started with `POST /quiz/saved/{quiz_id}/retake`). A `quiz:*` id gets `409`. The **server grades** against its stored answer key and only then updates knowledge state (BKT + forgetting; retakes count as weaker evidence). `score` / `is_correct` sent by the client are ignored. Each question may carry `latency_ms`; the time recorded by `/quiz/answer` wins. The response includes `avg_latency_ms`. A request without `quiz_id` is rejected (400); saving is idempotent per draft: a repeat (e.g. a retry after a lost response) returns the stored result with `rewards: null` and changes nothing. Response: `{id, status, score, total, questions, rewards}` with server-graded questions; `rewards` is the XP summary (see Rewards).
 
 **`POST /quiz/answer`**
 
-Body `{quiz_id, q_index, answer_index}`. Grades one question and reveals its key and explanation. `quiz_id` must be a `quiz_draft:*` attempt (a saved `quiz:*` id gets `409`: start a retake first). The first answer to each question is locked (first attempts and retakes alike, so a revealed key can't be used to change it) and logged once as a `quiz_question_answered` learning event with the server-measured time since the previous answer (or since generation). Earns no XP by itself: XP comes from the graded save.
+Body `{quiz_id, q_index, answer_index, latency_ms?}`. Grades one question and reveals its key and explanation. `quiz_id` must be a `quiz_draft:*` attempt (a saved `quiz:*` id gets `409`: start a retake first). The first answer to each question is locked (first attempts and retakes alike, so a revealed key can't be used to change it) and logged once as a `quiz_question_answered` learning event with its time (`latency_ms`: the client-measured time on the question, clamped to 0–600000, or the server-measured time since the previous answer when none was sent; `server_latency_ms`: the server's own measure). Earns no XP by itself: XP comes from the graded save.
 
 **`GET /quiz/saved`**
 
-List saved quizzes for a course. Query param: `course`. Requires auth.
+List saved quizzes for a course, newest first. Query param: `course`. Requires auth. Questions are never included (they hold the answer key). `root_id` is the first attempt a retake chain started from, so the client can group retakes; `avg_latency_ms` is the mean time per answered question (null for quizzes saved before timing was recorded).
 
 Response: JSON array:
 ```json
 [
   {
-    "id": "uuid",
+    "id": "quiz:abc",
+    "root_id": "quiz:abc",
+    "retake": false,
+    "avg_latency_ms": 14200,
     "course_code": "BAECE102",
     "topic": "Flip-flops",
     "score": 4,
     "total": 5,
-    "questions": [...],
+    "question_count": 5,
     "bloom_levels": [3, 4, 2, 5, 3],
     "created_at": "2026-08-01T..."
   }
@@ -232,6 +238,18 @@ Questions of one saved quiz, without the answer key: `{quiz_id, topic, bloom_lev
 **`POST /quiz/saved/{quiz_id}/retake`**
 
 Start a retake: creates a new `quiz_draft` with the same questions (answer key kept server-side) and returns `{quiz_id, topic, bloom_levels, questions}` with the draft's id. Answer and save it like a first attempt. A saved retake is stored with `retake_of` set; it feeds knowledge tracing as weaker evidence (`quiz_retake`), earns XP only for questions never answered correctly before, and does not count toward quiz badges. A quiz saved with every question blank earns nothing and counts toward no streak or badge.
+
+**`GET /quiz/open`**
+
+The student's latest unsaved quiz (`quiz_draft`) in a course from the last 24 hours, or `null`. Query param: `course`. Response: `{quiz_id, course_code, topic, adaptive, retake, reason, bloom_levels, answered, total, created_at}`.
+
+**`GET /quiz/open/{quiz_id}`**
+
+Load an unsaved quiz to resume it (owner only, else 404). Same fields as above plus `questions`: answered ones carry `user_answer_index`, `is_correct`, `correct_index`, `explanation` and `latency_ms`; unanswered ones carry no key or explanation.
+
+**`DELETE /quiz/open/{quiz_id}`**
+
+Discard an unsaved quiz owned by the current user.
 
 **`DELETE /quiz/saved/{quiz_id}`**
 
@@ -253,6 +271,8 @@ Request body:
   "count": 5
 }
 ```
+
+As with `/quiz`, `topic_id` may be sent instead of `topic` (also accepted by `POST /flashcards/save`); an id that is not a topic of this course is `400`.
 
 Response: JSON array (each includes `bloom_level`):
 ```json
@@ -353,6 +373,8 @@ Request body:
   "top_k": 10
 }
 ```
+
+`topic_ids` (curriculum topic ids) and `topic_id_distribution` (marks per topic id) may be sent instead of `topics` / `topic_distribution`; they are resolved to topic names server-side and `400` if any id is not a topic of this course.
 
 `total_marks` is derived from the sections. The generated paper is validated against the blueprint (section types, question counts, marks, answer keys) before returning.
 
@@ -672,7 +694,11 @@ Upload a JPEG or PNG image (max 5MB) for multimodal chat. Form fields: `file`, `
 
 **`GET /chat-images/{session_id}/{file_name}?exp=...&sig=...`**
 
-Serve an uploaded chat image. No bearer token (it is used as `<img src>`); the signed URL is the credential: an HMAC (key derived from `JWT_SECRET`) over image id, owner, course and expiry, valid for `CHAT_IMAGE_URL_TTL_SECONDS` (default 600). Missing signature: 401; invalid, expired, or image without an ownership record: 403. Signed URLs come from the upload response and from `GET /chat-history` (`image_urls` on user messages). WebSocket queries may only reference `image_ids` the user uploaded in the same course and session.
+Serve an uploaded chat image. No bearer token (it is used as `<img src>`); the signed URL is the credential: an HMAC (key derived from `JWT_SECRET`) over image id, owner, course and expiry, valid for `CHAT_IMAGE_URL_TTL_SECONDS` (default 600). Missing signature: 401; invalid, expired, or image without an ownership record: 403. Signed URLs come from the upload response, from `GET /chat-history` (`image_urls` on user messages) and from the endpoint below. WebSocket queries may only reference `image_ids` the user uploaded in the same course and session.
+
+**`GET /chat/images/{session_id}/{file_name}/url`**
+
+A fresh signed URL for an image the caller uploaded, for a chat left open past the expiry. Bearer token required. Returns `{"url": "/chat-images/...?exp=...&sig=..."}`; 404 if the image does not exist or belongs to someone else, 403 without access to its course.
 
 ---
 
@@ -713,7 +739,7 @@ List curriculum files for a course. Query param: `course`.
 
 **`GET /courses/{course_code}/curriculum`**
 
-The approved curriculum, readable by the course's faculty and enrolled students (never drafts): `{course_code, has_curriculum, modules[{module_no, title, hours, assessable, topics[...]}], outcomes[{co_no, text, module_nos, topic_names}]}`.
+The approved curriculum, readable by the course's faculty and enrolled students (never drafts): `{course_code, has_curriculum, modules[{module_no, title, hours, assessable, topics[{id, topic_name, subtopics, ...}]}], outcomes[{co_no, text, module_nos, topic_names}]}`.
 
 **`GET /curriculum/topics`**
 

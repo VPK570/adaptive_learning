@@ -11,12 +11,13 @@ import Modal from '@/app/components/Modal';
 import { useToast } from '@/app/components/ToastContext';
 import { Button, CoursePicker, Empty, Loading, Mark, Notice, PageHead, Stepper, Stroke } from '@/app/components/ui';
 import { flashcardsApi } from '@/lib/api/flashcards';
-import type { Flashcard, SavedFlashcardSet, StructuredTopic, RewardSummary } from '@/lib/api/types';
+import type { Flashcard, SavedFlashcardSet, RewardSummary } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
-import { topicsQuery, useCourseChoice, useCourses } from '@/lib/queries';
+import { curriculumQuery, useCourseChoice, useCourses } from '@/lib/queries';
 import { announceBadges, announceRewards, mergeRewards, refreshRewards } from '@/lib/rewards';
-import { BLOOM_LEVELS, duration, friendlyDate, MAX_TOPIC_LENGTH, topicOptions } from '@/lib/study';
+import { BLOOM_LEVELS, duration, friendlyDate, MAX_TOPIC_LENGTH } from '@/lib/study';
+import { curriculumTopicOptions, findTopicOption } from '@/lib/topics';
 import styles from './Flashcards.module.css';
 
 // Topics carry no Bloom level (#105); decks default to Remember until the student picks a level.
@@ -44,6 +45,8 @@ export default function FlashcardsPage() {
   const [count, setCount] = useState(15);
   const [cards, setCards] = useState<Flashcard[]>([]);
   const [deckTopic, setDeckTopic] = useState('');
+  /** Curriculum topic id of the deck, when its topic came from the picker. */
+  const [deckTopicId, setDeckTopicId] = useState<string | undefined>(undefined);
   // Course the deck was made for: the picker can change while it is being generated.
   const [deckCourse, setDeckCourse] = useState('');
   const [currentIdx, setCurrentIdx] = useState(0);
@@ -91,20 +94,20 @@ export default function FlashcardsPage() {
     staleTime: 30_000,
   });
 
-  const { data: topicsRaw } = useQuery({ ...topicsQuery(courseCode), enabled: !!courseCode });
-  const topics: StructuredTopic[] = useMemo(() => (Array.isArray(topicsRaw) ? topicsRaw : []), [topicsRaw]);
-  const topicOpts = useMemo(() => topicOptions(topics), [topics]);
+  const { data: curriculum } = useQuery({ ...curriculumQuery(courseCode), enabled: !!courseCode });
+  const topicOpts = useMemo(() => curriculumTopicOptions(curriculum), [curriculum]);
 
-  // '' means "Any topic": the whole course.
+  // '' means "Any topic": the whole course. Otherwise a topic id, or free text (typed or a ?topic= name).
   const selectedTopic = topicChoice && topicChoice.course === courseCode
     ? topicChoice.topic
     : (searchParams.get('course') === courseCode ? topicParam : '');
+  const pickedTopic = findTopicOption(selectedTopic, topicOpts);
   const levelTouched = !!levelChoice && levelChoice.course === courseCode;
   // The dropdown shows exactly what will be sent: the student's pick ('' = any level), else the default.
   const bloomLevel = levelTouched ? levelChoice!.level : DEFAULT_LEVEL;
 
   // The backend needs a topic; "Any topic" decks cover the whole course.
-  const requestTopic = (selectedTopic.trim() || course?.course_name || courseCode).slice(0, MAX_TOPIC_LENGTH);
+  const requestTopic = (pickedTopic?.label || selectedTopic.trim() || course?.course_name || courseCode).slice(0, MAX_TOPIC_LENGTH);
 
   useEffect(() => {
     if (phase === 'studying') {
@@ -239,9 +242,10 @@ export default function FlashcardsPage() {
     return () => window.removeEventListener('keydown', handler);
   }, []);
 
-  const beginStudy = (deck: Flashcard[], setId: string | null, topicName: string, forCourse: string) => {
+  const beginStudy = (deck: Flashcard[], setId: string | null, topicName: string, forCourse: string, topicId?: string) => {
     setCards(deck);
     setDeckTopic(topicName);
+    setDeckTopicId(topicId);
     setDeckCourse(forCourse);
     setCurrentIdx(0);
     setIsFlipped(false);
@@ -261,10 +265,12 @@ export default function FlashcardsPage() {
     const controller = new AbortController();
     generateAbortRef.current = controller;
     const topicName = requestTopic;
+    const topicId = pickedTopic?.value;
     try {
       const result = await flashcardsApi.generate({
         course_code: courseCode,
         topic: topicName,
+        topic_id: topicId,
         count: Math.min(MAX_CARDS, Math.max(MIN_CARDS, count)),
         bloom_levels: bloomLevel ? [parseInt(bloomLevel, 10)] : undefined,
       }, controller.signal);
@@ -275,12 +281,12 @@ export default function FlashcardsPage() {
       // Save the deck straight away so every card review and the session score are recorded.
       let setId: string | null = null;
       try {
-        setId = (await flashcardsApi.save({ course_code: courseCode, topic: topicName, cards: result })).id;
+        setId = (await flashcardsApi.save({ course_code: courseCode, topic: topicName, topic_id: topicId, cards: result })).id;
         queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
       } catch (e) {
         showToast(getErrorMessage(e, 'Could not save this deck. Your progress won\u2019t be recorded until you save it.'), 'error');
       }
-      beginStudy(result, setId, topicName, courseCode);
+      beginStudy(result, setId, topicName, courseCode, topicId);
     } catch (e) {
       if (!controller.signal.aborted) setError(getErrorMessage(e, 'Failed to generate cards. Please try again.'));
     } finally {
@@ -314,7 +320,7 @@ export default function FlashcardsPage() {
     const sessionId = sessionIdRef.current;
     setSavingSet(true);
     try {
-      const { id } = await flashcardsApi.save({ course_code: deckCourse || courseCode, topic: deckTopic || requestTopic, cards });
+      const { id } = await flashcardsApi.save({ course_code: deckCourse || courseCode, topic: deckTopic || requestTopic, topic_id: deckTopicId, cards });
       queryClient.invalidateQueries({ queryKey: ['flashcards-saved'] });
       showToast('Deck saved', 'success');
       if (sessionIdRef.current !== sessionId || phaseRef.current !== 'results') return;  // left the results meanwhile
@@ -411,7 +417,7 @@ export default function FlashcardsPage() {
                   <Combobox
                     id="fc-topic"
                     label="Topic"
-                    value={selectedTopic}
+                    value={pickedTopic?.value ?? selectedTopic}
                     onChange={value => setTopicChoice({ course: courseCode, topic: value })}
                     options={topicOpts}
                     anyOptionLabel="Any topic (whole course)"

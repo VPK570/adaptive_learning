@@ -546,4 +546,4 @@ async def test_history_returns_the_sources_of_each_answer(course):
     answers = [m for m in history if m["role"] == "assistant"]
     assert [[(s["source_title"], s["page"], s["file_url"]) for s in m["sources"]] for m in answers] == [
         [("Notes", "3", "/pdfs/n.pdf")], []]
-    assert all("sources" not in m for m in history if m["role"] == "user")
+    assert all(not m["sources"] for m in history if m["role"] == "user")

@@ -239,3 +239,33 @@
   background-color: var(--paper-sunk);
   font: var(--t-small);
 }
+
+/* ── Enrolling a list ── */
+.previewBox {
+  display: grid;
+  gap: var(--s3);
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.previewGroup {
+  padding-bottom: var(--s3);
+  border-bottom: 1px solid var(--rule);
+}
+
+.previewSummary {
+  cursor: pointer;
+  font: var(--t-label);
+}
+
+.previewList {
+  margin-top: var(--s2);
+  color: var(--ink-2);
+  font: var(--t-small);
+  overflow-wrap: anywhere;
+}
+
+.rowActions {
+  display: flex;
+  gap: var(--s2);
+}

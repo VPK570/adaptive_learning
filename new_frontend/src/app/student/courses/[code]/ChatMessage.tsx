@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { AlertTriangle, ChevronDown, FileText, RefreshCw, ThumbsDown, ThumbsUp } from 'lucide-react';
 import CopyButton from '@/app/components/CopyButton';
 import Markdown, { type CitationOpener } from '@/app/components/Markdown';
 import { Button } from '@/app/components/ui';
+import { chatApi } from '@/lib/api/chat';
 import { useCountdown } from './useCountdown';
 import type { Msg } from './chatTypes';
 import styles from './CourseDetail.module.css';
@@ -12,11 +13,20 @@ import styles from './CourseDetail.module.css';
 const CHIP_SUGGESTIONS = ['Explain it more simply', 'Give me an example', 'Quiz me on this'];
 
 function MessageImage({ url }: { url: string }) {
+  const [src, setSrc] = useState(url);
   const [failed, setFailed] = useState(false);
-  // Signed URLs are short-lived; reopening the chat signs them again.
-  if (failed) return <span className={styles.hint}>Image link expired. Reload the page to see it.</span>;
+  const refreshed = useRef(false);
+  // Signed URLs are short-lived, so one may have expired while the chat was open: ask for a new one, once.
+  const onError = async () => {
+    if (refreshed.current) { setFailed(true); return; }
+    refreshed.current = true;
+    const fresh = await chatApi.refreshImageUrl(url).catch(() => null);
+    if (fresh) setSrc(fresh);
+    else setFailed(true);
+  };
+  if (failed) return <span className={styles.hint}>Couldn’t load this image.</span>;
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={url} alt="Uploaded" onError={() => setFailed(true)} />;
+  return <img src={src} alt="Uploaded" onLoad={() => { refreshed.current = false; }} onError={() => void onError()} />;
 }
 
 function RetryButton({ label, until, onRetry }: { label: string; until: number | null; onRetry: () => void }) {

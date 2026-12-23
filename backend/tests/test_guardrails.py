@@ -16,7 +16,7 @@ import pytest_asyncio
 from app import gatekeeper
 from app.config import settings
 from app.query_engine import QueryEngine
-from app.scope import refusal_text, unsupported_label
+from app.scope import refusal_text, unsupported_reason
 
 DIM = int(os.environ["EMBEDDING_DIM"])
 COURSE = "AE203"
@@ -243,23 +243,25 @@ async def test_on_subject_unsupported_gets_labeled_general_answer(course, surrea
     llm = LLM(gate="on_subject_unsupported",
               answer="A zener diode in reverse breakdown holds the voltage nearly constant. [Source: Op-amp Notes, Page 3]")
     out = await ask(llm, q)
-    label = unsupported_label(COURSE_NAME)
     text = shown_text(out)
-    assert text.startswith(label), "label is added by code, not left to the prompt"
+    assert not text.startswith(">"), "no notice in the answer text: the UI banner is the only one (#165)"
+    assert "Not in your course materials" not in text
     assert "[Source:" not in text, "no course citations on a general-knowledge answer"
     prompt = llm.stream_calls[0][-1]["content"]
     assert "not covered by the course materials" in prompt and "BEGIN COURSE MATERIAL" not in prompt
     meta = out[-1]
     assert meta["scope"] == "on_subject_unsupported" and meta["out_of_scope"] is False
     assert meta["chunks_retrieved"] == 0 and meta["verified"] is False
+    assert meta["verification_reason"] == unsupported_reason(COURSE_NAME), "flagged by code, not by the prompt"
 
 
 @pytest.mark.asyncio
 async def test_in_scope_question_with_no_material_is_labeled(course):
     llm = LLM(answer=ELEC_ANSWER)
     out = await ask(llm, "explain op-amp feedback gain")
-    assert shown_text(out).startswith(unsupported_label(COURSE_NAME))
+    assert shown_text(out) == ELEC_ANSWER
     assert out[-1]["scope"] == "on_subject_unsupported"
+    assert out[-1]["verified"] is False and out[-1]["verification_reason"] == unsupported_reason(COURSE_NAME)
 
 
 @pytest.mark.asyncio
@@ -310,7 +312,7 @@ async def test_gatekeeper_failure_gray_above_floor_answers_labeled(course):
     llm = LLM(gate=RuntimeError("provider down"), answer="A Bode plot shows amplifier gain versus frequency.")
     out = await ask(llm, q)
     assert out[-1]["scope"] == "on_subject_unsupported" and out[-1]["scope_layer"] == "L3_fallback"
-    assert shown_text(out).startswith(unsupported_label(COURSE_NAME))
+    assert out[-1]["verified"] is False and out[-1]["verification_reason"] == unsupported_reason(COURSE_NAME)
 
 
 @pytest.mark.asyncio

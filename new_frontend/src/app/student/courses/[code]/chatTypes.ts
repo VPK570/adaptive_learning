@@ -6,8 +6,6 @@ export type Msg = ChatMessage & {
   imageIds?: string[];
   /** Persisted on the server (has a real id that feedback/regenerate can use). */
   saved?: boolean;
-  /** The student pressed Stop; the partial answer is shown but was not saved. */
-  stopped?: boolean;
   /** Streaming failed; shown inline with a Retry button. */
   error?: string;
   /** Why it failed, when the server or socket said so. */

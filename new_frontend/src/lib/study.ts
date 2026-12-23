@@ -1,6 +1,3 @@
-import type { ComboboxOption } from '@/app/components/Combobox';
-import type { StructuredTopic } from './api/types';
-
 /** Bloom's levels: how demanding a question is. */
 export const BLOOM_LEVELS = [
   { value: 1, label: 'Remember' },
@@ -15,15 +12,6 @@ export const bloomName = (level?: number | null) => BLOOM_LEVELS.find(b => b.val
 
 /** Must match the backend limit (backend/app/validation.py MAX_TOPIC_LENGTH). */
 export const MAX_TOPIC_LENGTH = 100;
-
-export function topicOptions(topics: StructuredTopic[]): ComboboxOption[] {
-  return [...topics]
-    .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
-    .map(t => ({
-      value: t.topic_name,
-      description: [t.module_no != null && `Module ${t.module_no}`, (t.subtopics || []).slice(0, 3).join(', ')].filter(Boolean).join(': ') || undefined,
-    }));
-}
 
 /** "1 min 05 s", or "42 s" under a minute. */
 export function duration(seconds: number): string {

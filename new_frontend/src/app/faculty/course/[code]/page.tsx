@@ -6,6 +6,7 @@ import axios from 'axios';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RotateCcw, Trash2, X } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
+import Combobox from '@/app/components/Combobox';
 import Dropzone from '@/app/components/Dropzone';
 import Modal from '@/app/components/Modal';
 import CurriculumView from '@/app/components/CurriculumView';
@@ -15,7 +16,9 @@ import { ingestionApi, MAX_UPLOAD_BYTES, type IngestTaskProgress } from '@/lib/a
 import { coursesApi } from '@/lib/api/courses';
 import type { DocumentFlagReason } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
-import { setUrlParams, topicsQuery, useCourses } from '@/lib/queries';
+import { curriculumQuery, setUrlParams, useCourses } from '@/lib/queries';
+import { curriculumTopicOptions } from '@/lib/topics';
+import CourseHeaderActions from './CourseHeaderActions';
 import GuardrailLogPanel from './GuardrailLogPanel';
 import styles from './UploadMaterials.module.css';
 
@@ -33,8 +36,10 @@ interface UploadFile {
   name: string;
   size: string;
   kind: UploadKind;
-  /** Topic tag sent with the upload ('' = auto-detect). Snapshot taken at drop time. */
+  /** Topic tag sent with the upload ('' = auto-detect). Snapshot taken when the upload starts. */
   topic: string;
+  /** Curriculum topic id of that tag; the backend resolves it to the name. */
+  topicId?: string;
   file: File;
   batch: number;
   status: UploadStatus;
@@ -51,18 +56,12 @@ interface UploadFile {
   conflict?: boolean;
 }
 
-interface TopicAnalysis {
-  topics: { topic_name: string; chunk_count: number; coverage_pct: number; page_min: number; page_max: number; depth: string }[];
-  module_coverage: { module: string; topics_total: number; topics_covered: number; coverage_pct: number }[];
-  extra_topics: { name: string; page_range: number[]; description: string }[];
-  total_chunks: number;
-  uncategorized_chunks: number;
-}
-
-interface FileAnalysis {
-  key: string;
-  fileName: string;
-  analysis: TopicAnalysis;
+/** A dropped file waiting for its topic before it is uploaded. */
+interface PendingFile {
+  id: string;
+  file: File;
+  /** Curriculum topic id ('' = work it out from the text). */
+  topicId: string;
 }
 
 const POLL_INTERVAL_MS = 2_000;
@@ -106,21 +105,6 @@ function newId() {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-function analysisStorageKey(courseCode: string) {
-  return `topic-analysis:${courseCode}`;
-}
-
-function loadAnalyses(courseCode: string): FileAnalysis[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.sessionStorage.getItem(analysisStorageKey(courseCode));
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
 /** Wall-clock time; only called from event handlers and timers. */
 const now = () => Date.now();
 
@@ -138,9 +122,10 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     setUrlParams({ tab: tab === 'materials' ? null : tab });
   };
   const [selectedTopic, setSelectedTopic] = useState('');
-  // RoleGate renders this page only after client hydration, so reading sessionStorage here is safe.
-  const [analyses, setAnalyses] = useState<FileAnalysis[]>(() => loadAnalyses(courseCode));
-  const [shownAnalysisKey, setShownAnalysisKey] = useState<string | null>(null);
+  // Document whose stored topic analysis is shown (null = the most recent one).
+  const [shownAnalysisName, setShownAnalysisName] = useState<string | null>(null);
+  // Several files dropped at once wait here, so each can get its own topic first.
+  const [pending, setPending] = useState<PendingFile[]>([]);
   // A course holds one curriculum; a second upload asks before replacing it.
   const [pendingReplace, setPendingReplace] = useState<UploadFile | null>(null);
 
@@ -187,13 +172,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     return () => window.removeEventListener('beforeunload', warn);
   }, [uploading]);
 
-  const { data: topics = [], isError: topicsError, refetch: refetchTopics } = useQuery(topicsQuery(courseCode));
-
-  const { data: curriculum, isLoading: curriculumLoading, isError: curriculumError, refetch: refetchCurriculum } = useQuery({
-    queryKey: ['curriculum', courseCode],
-    queryFn: () => coursesApi.getCurriculum(courseCode),
-    staleTime: 30_000,
-  });
+  const { data: curriculum, isLoading: curriculumLoading, isError: curriculumError, refetch: refetchCurriculum } = useQuery(curriculumQuery(courseCode));
 
   const { data: draft, isError: draftError, refetch: refetchDraft } = useQuery({
     queryKey: ['curriculumDraft', courseCode],
@@ -210,11 +189,8 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     staleTime: 30_000,
   });
 
-  // Topic names are what the backend stores on chunks, so they double as option values; drop duplicates.
-  const topicOptions: string[] = Array.from(
-    new Set<string>(topics.map((t: { topic_name?: string }) => t.topic_name).filter(Boolean)),
-  );
-  const topicValue = topicOptions.includes(selectedTopic) ? selectedTopic : '';
+  const topicOptions = curriculumTopicOptions(curriculum);
+  const pickedTopic = topicOptions.find(o => o.value === selectedTopic);
 
   const commit = (fn: (prev: UploadFile[]) => UploadFile[]) => {
     itemsRef.current = fn(itemsRef.current);
@@ -267,20 +243,6 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     announceBatch();
   };
 
-  const recordAnalysis = (fileName: string, analysis: TopicAnalysis) => {
-    const key = newId();
-    setAnalyses(prev => {
-      const next = [...prev.filter(a => a.fileName !== fileName), { key, fileName, analysis }];
-      try {
-        window.sessionStorage.setItem(analysisStorageKey(courseCode), JSON.stringify(next));
-      } catch {
-        // Storage full or disabled: results still show for this page view.
-      }
-      return next;
-    });
-    setShownAnalysisKey(key);
-  };
-
   const schedulePoll = (id: string, taskId: string, delay: number) => {
     if (!mounted.current) return;
     const t = setTimeout(() => {
@@ -323,7 +285,10 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     if (result.status === 'SUCCESS') {
       const item = itemsRef.current.find(f => f.id === id);
       const res = result.result ?? {};
-      if (item && res.topic_analysis) recordAnalysis(item.name, res.topic_analysis as TopicAnalysis);
+      // The analysis is stored with the document; show the new file's once the list refetches.
+      if (item?.kind === 'material' && res.topic_analysis && typeof res.document_title === 'string') {
+        setShownAnalysisName(res.document_title);
+      }
       queryClient.invalidateQueries({ queryKey: ['stats', courseCode] });
       queryClient.invalidateQueries({ queryKey: ['topics', courseCode] });
       queryClient.invalidateQueries({ queryKey: ['course', courseCode] });
@@ -371,9 +336,9 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   };
 
   const startUpload = (item: UploadFile) => {
-    const { id, file, kind, topic } = item;
+    const { id, file, kind, topic, topicId } = item;
     const call = kind === 'material'
-      ? ingestionApi.ingestPdf
+      ? (f: File, code: string, t: string, onProgress: (pct: number) => void) => ingestionApi.ingestPdf(f, code, t, onProgress, topicId)
       : item.replace ? ingestionApi.replaceCurriculum : ingestionApi.uploadCurriculum;
     call(file, courseCode, topic, pct => {
       if (mounted.current) patch(id, { progress: pct });
@@ -418,21 +383,39 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       accepted.splice(1);
     }
 
+    // Several files, or more added to an open list: let faculty pick each one's topic first.
+    // A single file uploads straight away.
+    if (kind === 'material' && topicOptions.length > 0 && (accepted.length > 1 || pending.length > 0)) {
+      setPending(prev => [...prev, ...accepted.map(file => ({ id: newId(), file, topicId: pickedTopic?.value ?? '' }))]);
+      return;
+    }
+    queueUploads(accepted.map(file => ({ file, kind, topicId: kind === 'material' ? pickedTopic?.value ?? '' : '' })));
+  };
+
+  const queueUploads = (files: { file: File; kind: UploadKind; topicId: string }[]) => {
     const batch = nextBatch();
-    const topic = kind === 'material' ? topicValue : '';
-    const entries: UploadFile[] = accepted.map(file => ({
-      id: newId(),
-      name: file.name,
-      size: formatMb(file.size),
-      kind,
-      topic,
-      file,
-      batch,
-      status: 'uploading',
-      progress: 0,
-    }));
+    const entries: UploadFile[] = files.map(({ file, kind, topicId }) => {
+      const tag = topicOptions.find(o => o.value === topicId);
+      return {
+        id: newId(),
+        name: file.name,
+        size: formatMb(file.size),
+        kind,
+        topic: tag?.label ?? '',
+        topicId: tag?.value,
+        file,
+        batch,
+        status: 'uploading',
+        progress: 0,
+      };
+    });
     commit(prev => [...prev, ...entries]);
     entries.forEach(startUpload);
+  };
+
+  const uploadPending = () => {
+    setPending([]);
+    queueUploads(pending.map(({ file, topicId }) => ({ file, kind: 'material', topicId })));
   };
 
   const retryItem = (item: UploadFile) => {
@@ -468,18 +451,6 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     startUpload(reset);
   };
 
-  const dropAnalyses = useCallback((matches: (a: FileAnalysis) => boolean) => {
-    setAnalyses(prev => {
-      const next = prev.filter(a => !matches(a));
-      try {
-        window.sessionStorage.setItem(analysisStorageKey(courseCode), JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, [courseCode]);
-
   const handleDeleteDoc = useCallback(async () => {
     if (!pendingDelete) return;
     const { name, kind } = pendingDelete;
@@ -498,19 +469,13 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       queryClient.invalidateQueries({ queryKey: ['course', courseCode] });
       queryClient.invalidateQueries({ queryKey: ['courses'] });
       queryClient.invalidateQueries({ queryKey: ['analytics', courseCode] });
-      if (kind === 'material') dropAnalyses(a => a.fileName === name);
       showToast('Document deleted', 'success');
     } catch (err) {
       showToast(getErrorMessage(err, 'Couldn’t delete that document'), 'error');
     } finally {
       setDeletingFilename(null);
     }
-  }, [pendingDelete, courseCode, queryClient, showToast, dropAnalyses]);
-
-  const removeAnalysis = (key: string) => {
-    dropAnalyses(a => a.key === key);
-    setShownAnalysisKey(null);
-  };
+  }, [pendingDelete, courseCode, queryClient, showToast]);
 
   const batchItems = items.filter(f => f.batch === currentBatch);
   const batchActive = batchItems.some(isActive);
@@ -520,8 +485,10 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     ? Math.min(100, Math.round(batchItems.reduce((sum, f) => sum + (isActive(f) ? f.progress || 0 : 100), 0) / batchItems.length))
     : 0;
 
-  const shownAnalysis = analyses.find(a => a.key === shownAnalysisKey) ?? analyses[analyses.length - 1];
-  const topicAnalysis = shownAnalysis?.analysis;
+  // Stored per document by the server, oldest first.
+  const analyzedDocs = (stats?.documents ?? []).filter(d => d.topic_analysis?.topics);
+  const shownAnalysis = analyzedDocs.find(d => d.name === shownAnalysisName) ?? analyzedDocs[analyzedDocs.length - 1];
+  const topicAnalysis = shownAnalysis?.topic_analysis;
 
   const courseStatus = axios.isAxiosError(courseErr) ? courseErr.response?.status : undefined;
   if (courseError && (courseStatus === 404 || courseStatus === 403)) {
@@ -539,13 +506,14 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   const queue = items.filter(f => f.kind === kind);
 
   const renderDocRow = (
-    doc: { name: string; flagged?: boolean; flag_reasons?: DocumentFlagReason[] },
+    doc: { name: string; topic?: string; flagged?: boolean; flag_reasons?: DocumentFlagReason[] },
     i: number,
     docKind: UploadKind,
   ) => (
     <li key={`${doc.name}-${i}`}>
       <div className={styles.docText}>
         <span className={styles.docName}>{doc.name}</span>
+        {docKind === 'material' && doc.topic && <p className={styles.hint}>Topic: {doc.topic}</p>}
         {doc.flagged && (
           <p className={styles.flag}>
             Has text that reads like instructions to the AI
@@ -576,20 +544,54 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
         onDrop={(files: File[]) => handleFiles(files, kind)}
       />
       {kind === 'material' && (topicOptions.length > 0 ? (
-        <div>
-          <label htmlFor="upload-topic" className={styles.label}>Topic of the next upload</label>
-          <select id="upload-topic" aria-describedby="upload-topic-help" value={topicValue} onChange={e => setSelectedTopic(e.target.value)}>
-            <option value="">Work it out from the text</option>
-            {topicOptions.map(name => <option key={name} value={name}>{name}</option>)}
-          </select>
-          <p id="upload-topic-help" className={styles.hint}>Applies to every file you add at once.</p>
-        </div>
+        <Combobox
+          id="upload-topic"
+          label="Topic of the next upload"
+          value={pickedTopic?.value ?? ''}
+          onChange={setSelectedTopic}
+          options={topicOptions}
+          anyOptionLabel="Work it out from the text"
+          placeholder="Work it out from the text"
+          noMatchMessage="No topic or module matches."
+          hint="Add several files at once to pick a topic for each."
+        />
       ) : (
         <p className={styles.hint}>
           Topics are worked out from the text. To pick them yourself,{' '}
           <button type="button" className={styles.link} onClick={() => setActiveTab('curriculum')}>add a syllabus</button> first.
         </p>
       ))}
+
+      {kind === 'material' && pending.length > 0 && (
+        <section aria-labelledby="pending-title">
+          <h3 id="pending-title" className={styles.subtitle}>Pick a topic for each file</h3>
+          <ul className={styles.docs}>
+            {pending.map(p => (
+              <li key={p.id}>
+                <div className={styles.docText}>
+                  <Combobox
+                    id={`pending-topic-${p.id}`}
+                    label={p.file.name}
+                    value={p.topicId}
+                    onChange={topicId => setPending(prev => prev.map(x => (x.id === p.id ? { ...x, topicId } : x)))}
+                    options={topicOptions}
+                    anyOptionLabel="Work it out from the text"
+                    placeholder="Work it out from the text"
+                    noMatchMessage="No topic or module matches."
+                  />
+                </div>
+                <button type="button" className={styles.iconBtn} onClick={() => setPending(prev => prev.filter(x => x.id !== p.id))} aria-label={`Remove ${p.file.name}`} title="Remove">
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className={styles.pendingActions}>
+            <Button onClick={() => setPending([])}>Cancel</Button>
+            <Button variant="primary" onClick={uploadPending}>Upload {pending.length} {pending.length === 1 ? 'file' : 'files'}</Button>
+          </div>
+        </section>
+      )}
 
       {queue.length > 0 && (
         <section aria-labelledby="queue-title" aria-live="polite">
@@ -622,10 +624,9 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     </div>
   );
 
-  const loadProblem = (courseError || topicsError || statsError || curriculumError || draftError) && (
+  const loadProblem = (courseError || statsError || curriculumError || draftError) && (
     <Notice onRetry={() => {
       if (courseError) refetchCourse();
-      if (topicsError) refetchTopics();
       if (statsError) refetchStats();
       if (curriculumError) refetchCurriculum();
       if (draftError) refetchDraft();
@@ -642,6 +643,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
           <>
             <ButtonLink href={`/faculty/analytics?course=${encodeURIComponent(courseCode)}`}>Analytics</ButtonLink>
             <ButtonLink href={`/faculty/generate?course=${encodeURIComponent(courseCode)}`}>Write a paper</ButtonLink>
+            {course && <CourseHeaderActions course={course} />}
           </>
         }
       >
@@ -671,22 +673,17 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
 
             {topicAnalysis && shownAnalysis && (
               <div className={styles.analysis}>
-                <div className={styles.row}>
-                  <h3 className={styles.title}>What’s in {analyses.length > 1 ? 'your last uploads' : shownAnalysis.fileName}</h3>
-                  <button type="button" className={styles.iconBtn} onClick={() => removeAnalysis(shownAnalysis.key)} aria-label={`Hide analysis for ${shownAnalysis.fileName}`} title="Hide">
-                    <X size={18} aria-hidden="true" />
-                  </button>
-                </div>
-                {analyses.length > 1 && (
-                  <select aria-label="File" value={shownAnalysis.key} onChange={e => setShownAnalysisKey(e.target.value)}>
-                    {analyses.map(a => <option key={a.key} value={a.key}>{a.fileName}</option>)}
+                <h3 className={styles.title}>{analyzedDocs.length > 1 ? 'What’s in each file' : `What’s in ${shownAnalysis.name}`}</h3>
+                {analyzedDocs.length > 1 && (
+                  <select aria-label="File" value={shownAnalysis.name} onChange={e => setShownAnalysisName(e.target.value)}>
+                    {analyzedDocs.map(d => <option key={d.name} value={d.name}>{d.name}</option>)}
                   </select>
                 )}
                 <ul className={styles.docs}>
                   {topicAnalysis.topics.map((t, i) => (
                     <li key={i}>
                       <span className={styles.docText}><Mark value={t.coverage_pct / 100} colour="green">{t.topic_name}</Mark></span>
-                      <span className={styles.hint}>{t.coverage_pct}% of the file, pages {t.page_min} to {t.page_max}</span>
+                      <span className={styles.hint}>{t.coverage_pct}% of the file{t.page_min != null && `, pages ${t.page_min} to ${t.page_max}`}</span>
                     </li>
                   ))}
                 </ul>

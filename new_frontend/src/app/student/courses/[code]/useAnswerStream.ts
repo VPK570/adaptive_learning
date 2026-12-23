@@ -85,7 +85,7 @@ export function useAnswerStream({
 
     let finished = false;
     /** Ends this turn once; false when it already ended. */
-    const finish = (status: string) => {
+    const finish = (status: string, keepSocket = false) => {
       if (finished) return false;
       flush();
       finished = true;
@@ -93,7 +93,7 @@ export function useAnswerStream({
       setStreaming(false);
       setAnnouncement(status);
       // Limit errors ("busy", "rate_limited") leave the socket open; every question opens its own.
-      handle.close();
+      if (!keepSocket) handle.close();
       return true;
     };
 
@@ -143,9 +143,14 @@ export function useAnswerStream({
           refreshSessions();
         },
         onCancel: () => {
-          if (!finish('Stopped.')) return;
+          if (!finish('Stopped.', true)) return;
           update(m => ({ ...m, stopped: true }));
-          refreshSessions();  // a stopped turn is not saved
+          refreshSessions();  // stopped before any text: nothing is saved
+        },
+        // The server kept the partial answer (#165): adopt its id so feedback and Regenerate use it.
+        onStopped: (messageId) => {
+          update(m => ({ ...m, id: messageId, saved: true }));
+          refreshSessions();
         },
         onError: (err) => {
           if (!finish('')) return;  // the error banner announces itself

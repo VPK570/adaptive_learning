@@ -2,20 +2,23 @@
 
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import dynamic from 'next/dynamic';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
-import { ChevronLeft, Plus, X } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronLeft, Plus, Trash2, X } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import FormField from '@/app/components/FormField';
-import MultiSelect, { type MultiSelectOption } from '@/app/components/MultiSelect';
+import Modal from '@/app/components/Modal';
+import MultiSelect from '@/app/components/MultiSelect';
 import { useToast } from '@/app/components/ToastContext';
 import { Button, ButtonLink, CoursePicker, Empty, Loading, Notice, PageHead, ToggleChips } from '@/app/components/ui';
 import { paperApi, saveBlob } from '@/lib/api/paper';
 import { coursesApi } from '@/lib/api/courses';
-import type { GeneratedPaper, PaperSectionSpec } from '@/lib/api/types';
+import type { GeneratedPaper, PaperQuestionEdit, PaperSectionSpec, SavedPaperSummary } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
-import { BLOOM_LEVELS, duration as formatDuration } from '@/lib/study';
+import { curriculumQuery } from '@/lib/queries';
+import { BLOOM_LEVELS, duration as formatDuration, friendlyDate } from '@/lib/study';
+import { curriculumTopicOptions } from '@/lib/topics';
 import styles from './Generate.module.css';
 
 const PaperPreview = dynamic(() => import('@/app/components/PaperPreview'), { ssr: false });
@@ -50,6 +53,15 @@ const clampInt = (raw: string, min: number, max: number) => {
   const n = parseInt(raw, 10);
   if (Number.isNaN(n)) return min;
   return Math.max(min, Math.min(max, n));
+};
+
+/** The generator URL; `paper` opens a saved paper in the preview so it survives a reload. */
+const generatorUrl = (course: string, paperId?: string) => {
+  const params = new URLSearchParams();
+  if (course) params.set('course', course);
+  if (paperId) params.set('paper', paperId);
+  const query = params.toString();
+  return `/faculty/generate${query ? `?${query}` : ''}`;
 };
 
 /**
@@ -87,8 +99,11 @@ function PercentField({ label, value, onCommit }: { label: string; value: number
 export default function QuestionPaperGenerator() {
   const searchParams = useSearchParams();
   const { showToast } = useToast();
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  /** The saved paper being read; in the URL, so it survives a reload. */
+  const paperParam = searchParams.get('paper') || '';
 
-  const [step, setStep] = useState<'configure' | 'preview'>('configure');
   const [courseCode, setCourseCode] = useState(() => (searchParams.get('course') || '').toUpperCase());
   const [duration, setDuration] = useState('180');
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
@@ -105,6 +120,9 @@ export default function QuestionPaperGenerator() {
   const [exporting, setExporting] = useState('');
   const [error, setError] = useState('');
   const [showErrors, setShowErrors] = useState(false);
+  const [openError, setOpenError] = useState<{ id: string; message: string } | null>(null);
+  const [toDelete, setToDelete] = useState<SavedPaperSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const inFlight = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -135,34 +153,44 @@ export default function QuestionPaperGenerator() {
   const course = courses.find(c => c.course_code === effectiveCourse);
   const courseLabel = course ? `${course.course_code}: ${course.course_name}` : '';
 
-  const { data: rawTopics = [], isLoading: topicsLoading, isError: topicsError, refetch: refetchTopics } = useQuery({
-    queryKey: ['topics', effectiveCourse],
-    queryFn: () => coursesApi.getStructuredTopics(effectiveCourse),
+  const { data: curriculum, isLoading: topicsLoading, isError: topicsError, refetch: refetchTopics } = useQuery({
+    ...curriculumQuery(effectiveCourse),
+    enabled: !!effectiveCourse,
+  });
+
+  const { data: savedPapers = [], isLoading: papersLoading, isError: papersError, refetch: refetchPapers } = useQuery({
+    queryKey: ['papers', effectiveCourse],
+    queryFn: ({ signal }) => paperApi.list(effectiveCourse, signal),
     enabled: !!effectiveCourse,
     staleTime: 30_000,
   });
+  const refreshPapers = useCallback(() => queryClient.invalidateQueries({ queryKey: ['papers'] }), [queryClient]);
 
-  const topicOptions = useMemo<MultiSelectOption[]>(() => {
-    const seen = new Set<string>();
-    const out: MultiSelectOption[] = [];
-    for (const t of rawTopics as { topic_name?: string; subtopics?: string[] }[]) {
-      const name = (t?.topic_name || '').trim();
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      out.push({
-        value: name,
-        label: name,
-        description: t.subtopics?.length ? t.subtopics.join(', ') : undefined,
+  // Open the paper named in the URL (after generating, from the list, or on reload).
+  useEffect(() => {
+    if (!paperParam || paper?.id === paperParam) return;
+    const controller = new AbortController();
+    paperApi.get(paperParam, controller.signal)
+      .then(loaded => {
+        setPaper(loaded);
+        if (loaded.courseCode) setCourseCode(loaded.courseCode.toUpperCase());
+      })
+      .catch(e => {
+        if (!controller.signal.aborted) {
+          setOpenError({ id: paperParam, message: getErrorMessage(e, 'Couldn’t open this paper.') });
+        }
       });
-    }
-    return out;
-  }, [rawTopics]);
+    return () => controller.abort();
+  }, [paperParam, paper?.id]);
 
-  // Ignore stale selections that are not part of the current course's topics.
-  const activeTopics = useMemo(() => {
-    const valid = new Set(topicOptions.map(o => o.value));
-    return selectedTopics.filter(t => valid.has(t));
-  }, [selectedTopics, topicOptions]);
+  const openPaper = (id: string) => router.push(generatorUrl(effectiveCourse, id));
+  const closePaper = () => router.push(generatorUrl(paper?.courseCode || effectiveCourse));
+
+  const topicOptions = useMemo(() => curriculumTopicOptions(curriculum), [curriculum]);
+  const topicNames = useMemo(() => new Map(topicOptions.map(o => [o.value, o.label])), [topicOptions]);
+
+  // Selected topic ids, without any that are not part of the current course's syllabus.
+  const activeTopics = useMemo(() => selectedTopics.filter(id => topicNames.has(id)), [selectedTopics, topicNames]);
 
   const handleCourseChange = (code: string) => {
     setCourseCode(code);
@@ -246,14 +274,16 @@ export default function QuestionPaperGenerator() {
         total_marks: totalMarks,
         duration_mins: durationNum,
         difficulty: 'Mixed',
-        topics: activeTopics,
-        topic_distribution: topicDistribution,
+        topic_ids: activeTopics,
+        topic_id_distribution: topicDistribution,
         difficulty_distribution: difficultyDist,
         sections: blueprint,
         bloom_levels: levels,
       }, controller.signal);
       setPaper(result);
-      setStep('preview');
+      refreshPapers();
+      // Left the page while it was written: it's in the saved papers, so don't pull the user back.
+      if (!controller.signal.aborted) router.push(generatorUrl(effectiveCourse, result.id));
     } catch (e) {
       if (!controller.signal.aborted) setError(getErrorMessage(e, 'Couldn’t write the paper. Try again.'));
     } finally {
@@ -261,7 +291,7 @@ export default function QuestionPaperGenerator() {
       abortRef.current = null;
       setGenerating(false);
     }
-  }, [canGenerate, selectedBloom, activeTopics, topicMarks, sections, effectiveCourse, totalMarks, durationNum, difficultyDist]);
+  }, [canGenerate, selectedBloom, activeTopics, topicMarks, sections, effectiveCourse, totalMarks, durationNum, difficultyDist, refreshPapers, router]);
 
   const cancelGenerate = () => {
     abortRef.current?.abort();
@@ -281,13 +311,71 @@ export default function QuestionPaperGenerator() {
     }
   }, [paper, exporting, effectiveCourse, showToast]);
 
-  if (step === 'preview' && paper) {
+  // Question edits go to the saved copy; the reply is the whole stored paper. Errors are
+  // reported here and re-thrown so the preview keeps the editor (or the old question).
+  const paperId = paper?.id;
+  const handleEditQuestion = useCallback(async (sectionIndex: number, questionIndex: number, edit: PaperQuestionEdit) => {
+    if (!paperId) return;
+    try {
+      setPaper(await paperApi.editQuestion(paperId, sectionIndex, questionIndex, edit));
+      refreshPapers();
+      showToast('Question saved', 'success');
+    } catch (e) {
+      showToast(getErrorMessage(e, 'Couldn’t save the question.'), 'error');
+      throw e;
+    }
+  }, [paperId, refreshPapers, showToast]);
+
+  const handleRegenerateQuestion = useCallback(async (sectionIndex: number, questionIndex: number) => {
+    if (!paperId) return;
+    try {
+      setPaper(await paperApi.regenerateQuestion(paperId, sectionIndex, questionIndex));
+      refreshPapers();
+      showToast('Question replaced', 'success');
+    } catch (e) {
+      showToast(getErrorMessage(e, 'Couldn’t write a new question. Try again.'), 'error');
+      throw e;
+    }
+  }, [paperId, refreshPapers, showToast]);
+
+  const confirmDelete = async () => {
+    if (!toDelete || deleting) return;
+    setDeleting(true);
+    try {
+      await paperApi.remove(toDelete.paper_id);
+      if (paper?.id === toDelete.paper_id) setPaper(null);
+      setToDelete(null);
+      refreshPapers();
+      showToast('Paper deleted', 'success');
+    } catch (e) {
+      showToast(getErrorMessage(e, 'Couldn’t delete the paper.'), 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  if (paperParam) {
+    const failed = openError?.id === paperParam;
     return (
       <AppShell role="faculty" nav="generate">
-        <button type="button" className={styles.back} onClick={() => setStep('configure')}>
-          <ChevronLeft size={18} aria-hidden="true" />Change the settings
+        <button type="button" className={styles.back} onClick={closePaper}>
+          <ChevronLeft size={18} aria-hidden="true" />Question papers
         </button>
-        <PaperPreview courseTitle={courseLabel || paper.title} paper={paper} onExport={handleExport} exporting={exporting} />
+        {paper?.id === paperParam ? (
+          <PaperPreview
+            key={paperParam}
+            courseTitle={courseLabel || paper.title}
+            paper={paper}
+            onExport={handleExport}
+            exporting={exporting}
+            onEditQuestion={handleEditQuestion}
+            onRegenerateQuestion={handleRegenerateQuestion}
+          />
+        ) : failed ? (
+          <Notice>{openError.message}</Notice>
+        ) : (
+          <Loading label="Opening the paper" lines={6} />
+        )}
       </AppShell>
     );
   }
@@ -300,7 +388,7 @@ export default function QuestionPaperGenerator() {
   ) : (
     <span>
       This course has no syllabus yet, so the paper covers all its notes.{' '}
-      <Link href={`/faculty/course/${encodeURIComponent(effectiveCourse)}?tab=curriculum`} className={styles.link}>Upload a syllabus</Link> to pick topics.
+      <Link href={`/faculty/course/${encodeURIComponent(effectiveCourse)}?tab=curriculum`} className={styles.link}>Upload and approve one</Link> to pick topics.
     </span>
   );
 
@@ -308,7 +396,6 @@ export default function QuestionPaperGenerator() {
     <AppShell role="faculty" nav="generate">
       <PageHead
         title="Question papers"
-        actions={paper && <Button onClick={() => setStep('preview')}>See the last paper</Button>}
       >
         Set the shape of the paper. The questions are written from your course notes, with an answer for each.
       </PageHead>
@@ -335,7 +422,7 @@ export default function QuestionPaperGenerator() {
                     value={activeTopics}
                     onChange={setSelectedTopics}
                     placeholder="The whole course"
-                    searchPlaceholder="Search topics"
+                    searchPlaceholder="Search topics or modules"
                     noResultsText="No topics match your search"
                     itemNoun="topics"
                     loading={topicsLoading}
@@ -352,21 +439,21 @@ export default function QuestionPaperGenerator() {
                     <ul className={styles.topics}>
                       {activeTopics.map(topic => (
                         <li key={topic}>
-                          <span>{topic}</span>
+                          <span>{topicNames.get(topic)}</span>
                           <input
                             type="number"
                             min={0}
                             max={LIMITS.totalMarksMax}
                             inputMode="numeric"
                             placeholder="Auto"
-                            aria-label={`Marks for ${topic}`}
+                            aria-label={`Marks for ${topicNames.get(topic)}`}
                             value={topicMarks[topic] ?? ''}
                             onChange={(e) => {
                               const v = e.target.value;
                               setTopicMarks(prev => ({ ...prev, [topic]: v === '' ? '' : String(clampInt(v, 0, LIMITS.totalMarksMax)) }));
                             }}
                           />
-                          <button type="button" className={styles.iconBtn} onClick={() => removeTopic(topic)} aria-label={`Remove ${topic}`}>
+                          <button type="button" className={styles.iconBtn} onClick={() => removeTopic(topic)} aria-label={`Remove ${topicNames.get(topic)}`}>
                             <X size={18} aria-hidden="true" />
                           </button>
                         </li>
@@ -462,8 +549,51 @@ export default function QuestionPaperGenerator() {
               {error && <Notice>{error}</Notice>}
             </aside>
           </div>
+
+          {effectiveCourse && (
+            <section className={styles.saved} aria-labelledby="saved-title">
+              <h2 id="saved-title" className={styles.title}>Saved papers</h2>
+              {papersLoading ? (
+                <Loading label="Loading saved papers" />
+              ) : papersError ? (
+                <Notice onRetry={() => refetchPapers()}>Couldn’t load the saved papers.</Notice>
+              ) : savedPapers.length === 0 ? (
+                <p className={styles.hint}>Papers you write for this course are kept here.</p>
+              ) : (
+                <ul className={styles.savedList}>
+                  {savedPapers.map(p => (
+                    <li key={p.paper_id}>
+                      <span className={styles.savedText}>
+                        <span className={styles.savedName}>{p.title}</span>
+                        <span className={styles.savedDate}>{p.total_marks} marks, {p.question_count} questions. {friendlyDate(p.created_at)}{p.created_at && ` at ${new Date(p.created_at).toLocaleTimeString(undefined, { timeStyle: 'short' })}`}</span>
+                      </span>
+                      <Button size="sm" onClick={() => openPaper(p.paper_id)} aria-label={`Open paper ${p.title}`}>Open</Button>
+                      <button type="button" className={styles.iconBtn} onClick={() => setToDelete(p)} aria-label={`Delete paper ${p.title}`} title="Delete">
+                        <Trash2 size={17} aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
         </>
       )}
+
+      <Modal
+        isOpen={!!toDelete}
+        onClose={() => setToDelete(null)}
+        title="Delete paper?"
+        busy={deleting}
+        footer={
+          <>
+            <Button onClick={() => setToDelete(null)} disabled={deleting}>Cancel</Button>
+            <Button variant="danger" onClick={confirmDelete} busy={deleting} disabled={deleting}>Delete</Button>
+          </>
+        }
+      >
+        <p>“{toDelete?.title}” and any edits you made to it are deleted for good.</p>
+      </Modal>
     </AppShell>
   );
 }

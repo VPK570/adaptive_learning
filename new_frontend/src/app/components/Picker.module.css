@@ -223,6 +223,21 @@
   color: var(--on-action);
 }
 
+/* Options under a module heading. */
+.groupItem + .groupItem,
+.option + .groupItem {
+  margin-top: 6px;
+}
+
+.groupLabel {
+  overflow: hidden;
+  padding: 8px 10px 4px;
+  color: var(--ink-2);
+  font: var(--t-label);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .empty,
 .noResults {
   padding: 12px 10px;

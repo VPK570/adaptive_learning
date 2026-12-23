@@ -87,6 +87,33 @@ test.describe('Admin Dashboard', () => {
     await expect(login(email, PASSWORD)).rejects.toThrow('Account is disabled');
   });
 
+  test('a list of students can be enrolled, and an account deleted', async ({ page }) => {
+    const { admin, courses: [, course] } = loadRun();
+    const user = await createUser(admin.token, 'student');
+    await page.goto('/admin/dashboard?tab=courses');
+    await page.getByRole('button', { name: `Enrol students in ${course.code}` }).click();
+    const dialog = page.getByRole('dialog', { name: 'Enrol students' });
+    await dialog.getByLabel('Student emails').fill(`${user.email}, nobody-${user.email}`);
+    await dialog.getByRole('button', { name: 'Preview' }).click();
+    await expect(dialog.getByText('Will be enrolled (1)')).toBeVisible();
+    await expect(dialog.getByText('No account (1)')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Enrol 1 student' }).click();
+    await expect(dialog.getByText(/^Enrolled 1 student in/)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Done' }).click();
+
+    await page.getByRole('button', { name: `Students in ${course.code}`, exact: true }).click();
+    const list = page.getByRole('dialog', { name: `Students in ${course.code}` });
+    await expect(list.getByRole('row').filter({ hasText: user.email })).toBeVisible();
+    await list.getByRole('button', { name: 'Close' }).last().click();
+
+    await page.goto('/admin/dashboard?tab=users');
+    await page.getByLabel('Search users').fill(user.email);
+    await act(page.getByRole('row').filter({ hasText: user.email }), 'Delete account');
+    await page.getByRole('dialog', { name: `Delete ${user.name}?` }).getByRole('button', { name: 'Delete account' }).click();
+    await expect(page.getByText(`${user.name} deleted`)).toBeVisible();
+    await expect(page.getByText('No one matches those filters.')).toBeVisible();
+  });
+
   test('admins cannot disable or demote themselves', async ({ page }) => {
     await openUsers(page);
     await page.getByLabel('Search users').fill(loadRun().admin.email);

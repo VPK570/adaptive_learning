@@ -58,11 +58,20 @@ async def create_new_course(
     body: CourseCreate,
     user: dict = Depends(require_role("faculty", "admin")),
 ):
+    # Faculty own what they create; an admin's course is unassigned unless they pick a faculty owner.
+    owner_email = None if user.get("role") == "admin" else user.get("email")
+    if body.owner_email:
+        if user.get("role") != "admin":
+            raise HTTPException(403, "Only admins can choose a course owner")
+        owner = await get_user_by_email(body.owner_email.strip().lower())
+        if not owner or owner.get("role") != "faculty":
+            raise HTTPException(400, "Course owner must be an existing faculty user")
+        owner_email = owner["email"]
     try:
         course_code = validate_course_code(body.course_code)
         new_course = await create_course(
             course_code, body.course_name, body.description, body.icon,
-            owner_email=user.get("email"),
+            owner_email=owner_email,
         )
         return new_course
     except ValueError as e:

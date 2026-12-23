@@ -161,6 +161,36 @@
   font: var(--t-small);
 }
 
+.saved {
+  display: grid;
+  gap: var(--s3);
+  padding-top: var(--s6);
+  border-top: 1px solid var(--rule);
+}
+
+.savedList li {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.savedText {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.savedName {
+  font-weight: 600;
+}
+
+.savedDate {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
 @media (max-width: 1100px) {
   .layout {
     grid-template-columns: minmax(0, 1fr);

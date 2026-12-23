@@ -9,7 +9,13 @@ from app.adaptive import get_due_reviews, recommend_practice
 from app.auth import get_current_user_from_request
 from app.bloom_classifier import classify_bloom_levels
 from app.config import settings
-from app.courses import TransactionError, build_course_context, ensure_course_access, run_transaction
+from app.courses import (
+    TransactionError,
+    build_course_context,
+    course_topic_by_id,
+    ensure_course_access,
+    run_transaction,
+)
 from app.db import get_db
 from app.events import log_event
 from app.knowledge_state import BLOOM_LABELS, _as_dt
@@ -24,6 +30,25 @@ from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Client-measured time on one question is clamped to this; longer means the student walked away.
+MAX_LATENCY_MS = 10 * 60 * 1000
+# An unsaved quiz older than this is not offered for resuming (the nightly job deletes drafts after 2 days).
+RESUME_WINDOW_HOURS = 24
+
+
+def _clamp_latency(value) -> int | None:
+    try:
+        ms = int(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0, min(ms, MAX_LATENCY_MS))
+
+
+def _avg_latency(questions: list[dict]) -> int | None:
+    values = [q["latency_ms"] for q in questions
+              if isinstance(q, dict) and isinstance(q.get("latency_ms"), int) and q.get("user_answer_index", -1) >= 0]
+    return round(sum(values) / len(values)) if values else None
 
 
 def is_record_id(value: str, *tables: str) -> bool:
@@ -98,11 +123,12 @@ def _valid_questions(result, count: int | None = None) -> list[dict]:
 
 
 async def _generate_questions(request: Request, course_code: str, topic: str, count: int,
-                              bloom_levels: list[int] | None) -> list[dict]:
+                              bloom_levels: list[int] | None, module: str = "") -> list[dict]:
     course_ctx = await build_course_context(course_code)
     # Quiz generation retrieves on the topic itself plus one rephrasing; no planner call needed.
-    all_chunks = await request.app.state.rag.retrieve_many([topic, f"{topic} key concepts and examples"],
-                                                           course_code=course_code, top_k=5)
+    # A curriculum topic's module goes into the rephrasing so same-named topics in two modules differ.
+    second = f"{topic} {module} key concepts and examples" if module else f"{topic} key concepts and examples"
+    all_chunks = await request.app.state.rag.retrieve_many([topic, second], course_code=course_code, top_k=5)
     if not all_chunks:
         raise HTTPException(404, "No materials found to generate a quiz.")
 
@@ -115,7 +141,8 @@ async def _generate_questions(request: Request, course_code: str, topic: str, co
         bloom_instruction = (f"Spread the questions across these Bloom's Taxonomy levels: {', '.join(labels)}.\n"
                              "Tag each question with its level in 'bloom_level' (1-6).\n")
 
-    prompt = f"""Based on the following course materials for {course_ctx.get('course_name', course_code)}, generate {count} multiple-choice quiz questions for the topic: {topic}.
+    topic_text = f"{topic} ({module})" if module else topic
+    prompt = f"""Based on the following course materials for {course_ctx.get('course_name', course_code)}, generate {count} multiple-choice quiz questions for the topic: {topic_text}.
 {bloom_instruction}Return ONLY a JSON array of objects, each with:
 - 'question': the question text
 - 'options': an array of 4 string options (one clearly correct, three plausible distractors)
@@ -153,15 +180,15 @@ MATERIALS:
 
 async def _store_draft(user_email: str, course_code: str, topic: str, questions: list[dict],
                        adaptive: bool, reason: str | None = None, retake_of: str | None = None,
-                       bloom_levels: list | None = None) -> str:
+                       bloom_levels: list[int] | None = None) -> str:
     """An attempt in progress. Answers lock on first submission (/quiz/answer), for first
     attempts and retakes alike, so a revealed key can never be used to change an answer."""
     db = await get_db()
     res = await db.query(
         "CREATE quiz_draft CONTENT { user_id: $uid, course_code: $cc, topic: $t, questions: $q, adaptive: $a, "
-        "reason: $r, answers: $ans, retake_of: $ro, bloom_levels: $bls, created_at: time::now() } RETURN id",
+        "reason: $r, answers: $ans, latencies: $lat, retake_of: $ro, bloom_levels: $bls, created_at: time::now() } RETURN id",
         {"uid": user_email, "cc": course_code, "t": topic, "q": questions, "a": adaptive, "r": reason,
-         "ans": [-1] * len(questions), "ro": retake_of, "bls": bloom_levels or []},
+         "ans": [-1] * len(questions), "lat": [None] * len(questions), "ro": retake_of, "bls": bloom_levels or []},
     )
     return str(res[0]["id"])
 
@@ -175,12 +202,17 @@ async def generate_quiz(
     course_code = validate_course_code(body.course_code)
     await ensure_course_access(user, course_code)
     bind_llm_context(user.get("email"), course_code)
-    topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
-    if not topic:
-        raise HTTPException(400, "Quiz topic cannot be empty.")
-    course_ctx = await build_course_context(course_code)
-    topic = _normalize_topic(topic, course_ctx.get("topic_names") or [])
-    questions = await _generate_questions(request, course_code, topic, body.count, body.bloom_levels)
+    module = ""
+    if body.topic_id:
+        picked = await course_topic_by_id(course_code, body.topic_id)
+        topic, module = picked["topic_name"], picked["module_title"]
+    else:
+        topic = sanitize_text(body.topic, MAX_TOPIC_LENGTH)
+        if not topic:
+            raise HTTPException(400, "Quiz topic cannot be empty.")
+        course_ctx = await build_course_context(course_code)
+        topic = _normalize_topic(topic, course_ctx.get("topic_names") or [])
+    questions = await _generate_questions(request, course_code, topic, body.count, body.bloom_levels, module)
     quiz_id = await _store_draft(user.get("email", ""), course_code, topic, questions, adaptive=False,
                                  bloom_levels=body.bloom_levels)
     return {"quiz_id": quiz_id, "topic": topic, "adaptive": False, "questions": _public_questions(questions)}
@@ -234,6 +266,13 @@ async def _load_source_row(source_id: str, user_email: str) -> dict | None:
     return rows[0] if rows else None
 
 
+def _stored_latencies(row: dict, n: int) -> list[int | None]:
+    raw = row.get("latencies")
+    if not isinstance(raw, list) or len(raw) != n:
+        return [None] * n
+    return [_clamp_latency(v) if v is not None else None for v in raw]
+
+
 def _locked_answers(row: dict, n: int) -> list[int]:
     raw = row.get("answers")
     if not isinstance(raw, list) or len(raw) != n:
@@ -279,6 +318,7 @@ async def answer_question(
         raise HTTPException(400, "Answer index out of range")
 
     answer = body.answer_index
+    client_latency = _clamp_latency(body.latency_ms) if body.latency_ms is not None else None
     locked_now: dict | None = None
     db = await get_db()
     for _ in range(5):
@@ -288,15 +328,17 @@ async def answer_question(
             break
         new = list(locked)
         new[body.q_index] = body.answer_index
+        latencies = _stored_latencies(row, len(questions))
+        latencies[body.q_index] = client_latency
         # compare-and-set so concurrent answers to the same draft cannot overwrite each other
         # Server-side answer timing (#98): time since the previous locked answer, or since the
         # quiz was generated for the first one.
         updated = await db.query(
             "UPDATE type::record($id) SET "
             "answer_latency_ms = duration::millis(time::now() - (last_answer_at ?? created_at)), "
-            "last_answer_at = time::now(), answers = $new WHERE user_id = $uid AND "
+            "last_answer_at = time::now(), answers = $new, latencies = $lat WHERE user_id = $uid AND "
             "(answers = $old OR answers = NONE) RETURN AFTER",
-            {"id": body.quiz_id, "uid": user_email, "new": new,
+            {"id": body.quiz_id, "uid": user_email, "new": new, "lat": latencies,
              "old": row.get("answers") if isinstance(row.get("answers"), list) else locked},
         )
         if updated:
@@ -318,7 +360,10 @@ async def answer_question(
             "selected_index": answer, "correct_index": ci, "is_correct": answer == ci,
             "answer_given": str(options[answer])[:500],
             "answer_expected": str(options[ci])[:500] if isinstance(ci, int) and 0 <= ci < len(options) else None,
-            "latency_ms": locked_now.get("answer_latency_ms"),
+            # time on the question as the student saw it (explanation time excluded); the server's own
+            # measure since the previous answer is kept alongside, and used when the client sent none
+            "latency_ms": client_latency if client_latency is not None else locked_now.get("answer_latency_ms"),
+            "server_latency_ms": locked_now.get("answer_latency_ms"),
         })
 
     return {
@@ -342,7 +387,8 @@ async def _saved_result(draft_id: str, user_email: str, course_code: str) -> dic
         return None
     quiz = rows[0]
     return {"id": str(quiz["id"]), "status": "saved", "score": quiz.get("score"), "total": quiz.get("total"),
-            "questions": quiz.get("questions") or [], "rewards": None}
+            "questions": quiz.get("questions") or [],
+            "avg_latency_ms": _avg_latency(quiz.get("questions") or []), "rewards": None}
 
 
 async def _claim_and_store(draft_id: str, user_email: str, quiz: dict) -> str | None:
@@ -403,15 +449,19 @@ async def save_quiz(
     answers = [q.get("user_answer_index", -1) if isinstance(q, dict) else -1 for q in body.questions]
     if len(answers) != len(stored):
         raise HTTPException(400, "Answer count does not match the quiz")
-    # an answer locked by /quiz/answer (its key was already revealed) wins over what the client sends now
+    # What /quiz/answer locked (its key was already revealed) wins over what the client sends now,
+    # and so does the time recorded with it.
     locked = _locked_answers(row, len(stored))
     answers = [lk if lk >= 0 else a for lk, a in zip(locked, answers)]
+    sent = [_clamp_latency(q.get("latency_ms")) if isinstance(q, dict) else None for q in body.questions]
+    latencies = [r if r is not None else c for r, c in zip(_stored_latencies(row, len(stored)), sent)]
 
     # Grade only from the stored key; client is_correct/score are ignored.
     graded: list[dict] = []
-    for q, raw in zip(stored, answers):
+    for q, raw, latency in zip(stored, answers, latencies):
         ans = _answer_index(raw, q.get("options") or [])
-        graded.append({**q, "user_answer_index": ans, "is_correct": ans >= 0 and ans == q.get("correct_index")})
+        graded.append({**q, "user_answer_index": ans, "is_correct": ans >= 0 and ans == q.get("correct_index"),
+                       **({"latency_ms": latency} if ans >= 0 and latency is not None else {})})
 
     score = sum(1 for q in graded if q.get("is_correct"))
     source = "quiz_retake" if retake else "quiz"
@@ -452,11 +502,12 @@ async def save_quiz(
         "topic": topic, "score": score, "total": len(graded), "trusted": True, "retake": retake,
         "adaptive": adaptive,
         "items": [{"item_id": item_key(q.get("question", "")), "bloom": q.get("bloom_level"),
-                   "answer": q.get("user_answer_index"), "correct": bool(q.get("is_correct"))} for q in graded],
+                   "answer": q.get("user_answer_index"), "correct": bool(q.get("is_correct")),
+                   "latency_ms": q.get("latency_ms")} for q in graded],
     })
     rewards = await _award_quiz(user, course_code, graded, saved_id, retake)
-    return {"id": saved_id, "status": "saved", "score": score,
-            "total": len(graded), "questions": graded, "rewards": rewards}
+    return {"id": saved_id, "status": "saved", "score": score, "total": len(graded), "questions": graded,
+            "avg_latency_ms": _avg_latency(graded), "rewards": rewards}
 
 
 async def _award_quiz(user: dict, course_code: str, graded: list[dict], quiz_id: str, retake: bool) -> dict | None:
@@ -479,22 +530,127 @@ async def _award_quiz(user: dict, course_code: str, graded: list[dict], quiz_id:
     ))
 
 
+def _resume_payload(row: dict) -> dict:
+    """An open quiz as the student left it: answered questions carry their result, key and
+    explanation (already revealed by /quiz/answer); unanswered ones carry no key."""
+    stored = list(row.get("questions") or [])
+    answers = _locked_answers(row, len(stored))
+    latencies = _stored_latencies(row, len(stored))
+    questions = _public_questions(stored)
+    for out, q, ans, lat in zip(questions, stored, answers, latencies):
+        if ans >= 0:
+            out.update({"user_answer_index": ans, "is_correct": ans == q.get("correct_index"),
+                        "correct_index": q.get("correct_index"), "explanation": q.get("explanation", ""),
+                        "latency_ms": lat})
+    return {
+        "quiz_id": str(row["id"]),
+        "course_code": row.get("course_code"),
+        "topic": row.get("topic"),
+        "adaptive": bool(row.get("adaptive")),
+        "retake": bool(row.get("retake_of")),
+        "reason": row.get("reason"),
+        "bloom_levels": row.get("bloom_levels") or [],
+        "answered": sum(1 for a in answers if a >= 0),
+        "total": len(stored),
+        "created_at": str(row.get("created_at")) if row.get("created_at") else None,
+        "questions": questions,
+    }
+
+
+@router.get("/quiz/open")
+async def latest_open_quiz(course: str = Query(...), user: dict = Depends(get_current_user_from_request)):
+    """The student's most recent unsaved quiz in this course, to offer resuming it; null if none."""
+    course_code = validate_course_code(course)
+    await ensure_course_access(user, course_code)
+    db = await get_db()
+    rows = await db.query(
+        "SELECT * FROM quiz_draft WHERE user_id = $uid AND course_code = $cc "
+        "AND created_at > time::now() - <duration>$window ORDER BY created_at DESC LIMIT 1",
+        {"uid": user.get("email", ""), "cc": course_code, "window": f"{RESUME_WINDOW_HOURS}h"},
+    ) or []
+    if not rows:
+        return None
+    payload = _resume_payload(rows[0])
+    payload.pop("questions")  # the banner needs only the summary; /quiz/open/{id} loads the quiz
+    return payload
+
+
+@router.get("/quiz/open/{quiz_id}")
+async def get_open_quiz(quiz_id: str, user: dict = Depends(get_current_user_from_request)):
+    """Load an unsaved quiz to resume it after a refresh. Owner only; no key for unanswered questions.
+
+    Drafts older than RESUME_WINDOW_HOURS are 404, matching GET /quiz/open, so an old URL cannot resume them.
+    """
+    if _source_table(quiz_id) != "quiz_draft":
+        raise HTTPException(404, "Quiz not found")
+    db = await get_db()
+    rows = await db.query(
+        "SELECT * FROM quiz_draft WHERE id = type::record($id) AND user_id = $uid "
+        "AND created_at > time::now() - <duration>$window LIMIT 1",
+        {"id": quiz_id, "uid": user.get("email", ""), "window": f"{RESUME_WINDOW_HOURS}h"},
+    ) or []
+    row = rows[0] if rows else None
+    if row is None:
+        raise HTTPException(404, "Quiz not found")
+    await ensure_course_access(user, row.get("course_code") or "")
+    return _resume_payload(row)
+
+
+@router.delete("/quiz/open/{quiz_id}")
+async def discard_open_quiz(quiz_id: str, user: dict = Depends(get_current_user_from_request)):
+    """Throw away an unsaved quiz (the student chose not to resume it)."""
+    if _source_table(quiz_id) != "quiz_draft":
+        raise HTTPException(404, "Quiz not found")
+    db = await get_db()
+    result = await db.query(
+        "DELETE quiz_draft WHERE id = type::record($id) AND user_id = $uid RETURN BEFORE",
+        {"id": quiz_id, "uid": user.get("email", "")},
+    )
+    if not result:
+        raise HTTPException(404, "Quiz not found")
+    return {"status": "discarded"}
+
+
 @router.get("/quiz/saved")
 async def list_saved_quizzes(course: str = Query(...), user: dict = Depends(get_current_user_from_request)):
     course_code = validate_course_code(course)
     await ensure_course_access(user, course_code)
     db = await get_db()
     rows = await db.query(
-        "SELECT id, course_code, topic, score, total, bloom_levels, created_at, "
-        "array::len(questions ?? []) AS question_count "
+        "SELECT id, course_code, topic, score, total, bloom_levels, created_at, draft_id, retake_of, "
+        "array::len(questions ?? []) AS question_count, "
+        "questions.*.{ latency_ms, user_answer_index } AS timings "
         "FROM quiz WHERE course_code = $cc AND user_id = $uid ORDER BY created_at DESC",
         {"cc": course_code, "uid": user["email"]},
     )
+    rows = rows or []
+    # A retake names the quiz it retook; follow that chain to the first attempt so the history can
+    # show one row per quiz. If a link was deleted, its id still groups the rest.
+    by_id = {str(r["id"]): r for r in rows}
+
+    def parent_of(r: dict) -> str:
+        # Retakes saved before `retake_of` existed carry the retaken quiz's id as their draft_id.
+        parent = str(r.get("retake_of") or r.get("draft_id") or "")
+        return parent if _source_table(parent) == "quiz" else ""
+
+    def root_of(r: dict) -> str:
+        rid, seen = str(r["id"]), set()
+        while rid not in seen:
+            seen.add(rid)
+            parent = parent_of(by_id[rid]) if rid in by_id else ""
+            if not parent:
+                return rid
+            rid = parent
+        return rid
+
     # Never send stored questions here: they hold the answer key, and a retake reuses the same
     # questions, so exposing them would defeat server-side grading. Retake loads from the server.
     return [
         {
             "id": str(r["id"]),
+            "root_id": root_of(r),
+            "retake": bool(parent_of(r)),
+            "avg_latency_ms": _avg_latency(r.get("timings") or []),
             "course_code": r.get("course_code"),
             "topic": r.get("topic"),
             "score": r.get("score"),
@@ -503,7 +659,7 @@ async def list_saved_quizzes(course: str = Query(...), user: dict = Depends(get_
             "bloom_levels": r.get("bloom_levels"),
             "created_at": str(r.get("created_at")) if r.get("created_at") else None,
         }
-        for r in (rows or [])
+        for r in rows
     ]
 
 

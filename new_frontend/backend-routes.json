@@ -23,6 +23,7 @@
     "/tasks",
     "/materials",
     "/pdfs",
+    "/papers",
     "/admin/courses",
     "/admin/metrics",
     "/admin/stats",

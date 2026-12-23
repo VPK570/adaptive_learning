@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -23,6 +24,7 @@ COURSE_SCOPED_TABLES = (
     "course_module", "course_outcome", "curriculum_draft",
     "llm_call", "reward_event", "student_reward", "user_badge",
     "project",  # its project_member rows go with it (project_cascade_delete)
+    "question_paper",
 )
 
 
@@ -92,6 +94,26 @@ async def ensure_course_access(user: Dict[str, Any], course_code: str) -> None:
         raise HTTPException(403, "You are not enrolled in this course")
 
 
+UNKNOWN_TOPIC_MESSAGE = "That topic is not in this course's approved curriculum. Reload the page and pick it again."
+
+
+async def course_topics_by_id(course_code: str, topic_ids: List[str]) -> List[Dict[str, Any]]:
+    """Resolve topic ids sent by a picker to the course's live topics; 400 for any id that is not
+    a topic of this course. Call after ``ensure_course_access``."""
+    from app.topics import UnknownTopicError, resolve_topic_ids
+    try:
+        return await resolve_topic_ids(course_code, topic_ids)
+    except UnknownTopicError:
+        raise HTTPException(400, UNKNOWN_TOPIC_MESSAGE)
+
+
+async def course_topic_by_id(course_code: str, topic_id: str) -> Dict[str, Any]:
+    found = await course_topics_by_id(course_code, [topic_id])
+    if not found:
+        raise HTTPException(400, UNKNOWN_TOPIC_MESSAGE)
+    return found[0]
+
+
 async def set_enrollments(student_email: str, course_codes: List[str], assigned_by: Optional[str] = None) -> List[str]:
     db = await get_db()
     codes = list(dict.fromkeys(validate_course_code(c) for c in course_codes))
@@ -126,6 +148,132 @@ async def set_enrollments(student_email: str, course_codes: List[str], assigned_
         {"email": student_email, "codes": codes, "by": assigned_by or ""},
     )
     return codes
+
+
+MAX_BULK_ENROL = 1000
+_EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
+
+
+async def bulk_enroll(
+    course_code: str, raw_emails: List[str], assigned_by: Optional[str] = None, dry_run: bool = True,
+) -> Dict[str, Any]:
+    """Sort a pasted list of emails for one course and, unless dry_run, enrol the valid students.
+
+    Adds enrolments only; existing ones are never removed. Raises LookupError for an unknown course.
+    """
+    db = await get_db()
+    code = validate_course_code(course_code)
+    course = await db.query(
+        "SELECT course_code, owner_email FROM course WHERE course_code = $code LIMIT 1", {"code": code}
+    )
+    if not course:
+        raise LookupError(f"Course {code} not found")
+    if not course[0].get("owner_email"):
+        # Students join a course only once a faculty owns it.
+        raise ValueError(f"Assign a faculty owner to {code} before enrolling students")
+
+    seen: set[str] = set()
+    emails: List[str] = []
+    invalid: List[str] = []
+    duplicates: List[str] = []
+    for raw in raw_emails:
+        email = (raw or "").strip().strip("<>\"'").lower()
+        if not email:
+            continue
+        if len(email) > 254 or not _EMAIL_RE.match(email):
+            invalid.append(raw.strip()[:254])
+        elif email in seen:
+            if email not in duplicates:
+                duplicates.append(email)
+        else:
+            seen.add(email)
+            emails.append(email)
+
+    users = await db.query(
+        "SELECT email, role, name FROM user WHERE email IN $emails", {"emails": emails},
+    ) if emails else []
+    by_email = {u["email"]: u for u in (users or []) if u.get("email")}
+    enrolled_rows = await db.query(
+        "SELECT student_id FROM enrollment WHERE course_code = $code AND student_id IN $emails",
+        {"code": code, "emails": emails},
+    ) if emails else []
+    already = {r["student_id"] for r in (enrolled_rows or [])}
+
+    to_enrol: List[str] = []
+    unknown: List[str] = []
+    not_student: List[Dict[str, str]] = []
+    already_enrolled: List[str] = []
+    for email in emails:
+        user = by_email.get(email)
+        if not user:
+            unknown.append(email)
+        elif user.get("role") != "student":
+            not_student.append({"email": email, "role": user.get("role") or ""})
+        elif email in already:
+            already_enrolled.append(email)
+        else:
+            to_enrol.append(email)
+
+    enrolled = 0
+    if not dry_run and to_enrol:
+        rows = [{"student_id": e, "course_code": code, "assigned_by": assigned_by or ""} for e in to_enrol]
+        await db.query("INSERT IGNORE INTO enrollment $rows", {"rows": rows})
+        enrolled = len(to_enrol)
+
+    return {
+        "course_code": code,
+        "dry_run": dry_run,
+        "to_enrol": to_enrol,
+        "already_enrolled": already_enrolled,
+        "unknown": unknown,
+        "not_student": not_student,
+        "invalid": invalid,
+        "duplicates": duplicates,
+        "enrolled": enrolled,
+    }
+
+
+async def list_course_enrollments(course_code: str) -> List[Dict[str, Any]]:
+    db = await get_db()
+    code = validate_course_code(course_code)
+    course = await db.query(
+        "SELECT course_code, owner_email FROM course WHERE course_code = $code LIMIT 1", {"code": code}
+    )
+    if not course:
+        raise LookupError(f"Course {code} not found")
+    if not course[0].get("owner_email"):
+        # Students join a course only once a faculty owns it.
+        raise ValueError(f"Assign a faculty owner to {code} before enrolling students")
+    rows = await db.query(
+        "SELECT student_id, assigned_by, created_at FROM enrollment WHERE course_code = $code ORDER BY student_id",
+        {"code": code},
+    ) or []
+    emails = [r["student_id"] for r in rows if r.get("student_id")]
+    users = await db.query(
+        "SELECT email, name, user_id FROM user WHERE email IN $emails", {"emails": emails},
+    ) if emails else []
+    by_email = {u["email"]: u for u in (users or [])}
+    return [
+        {
+            "email": r["student_id"],
+            "name": (by_email.get(r["student_id"]) or {}).get("name") or r["student_id"].split("@")[0],
+            "user_id": (by_email.get(r["student_id"]) or {}).get("user_id"),
+            "assigned_by": r.get("assigned_by") or None,
+            "created_at": str(r["created_at"]) if r.get("created_at") else None,
+        }
+        for r in rows if r.get("student_id")
+    ]
+
+
+async def remove_enrollment(course_code: str, student_email: str) -> bool:
+    db = await get_db()
+    code = validate_course_code(course_code)
+    email = (student_email or "").strip().lower()
+    deleted = await db.query(
+        "DELETE enrollment WHERE course_code = $code AND student_id = $email RETURN BEFORE",
+        {"code": code, "email": email},
+    )
+    return bool(deleted)
 
 
 async def build_course_context(course_code: str) -> Dict[str, Any]:

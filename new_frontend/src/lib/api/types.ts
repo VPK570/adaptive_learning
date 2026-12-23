@@ -55,6 +55,8 @@ export interface CourseCreate {
   course_name: string;
   description: string;
   icon?: string;
+  /** Admin only: the faculty who will own the course. */
+  owner_email?: string;
 }
 
 export interface CourseUpdate {
@@ -80,10 +82,26 @@ export interface DocumentFlagReason {
   excerpt: string;
 }
 
+/** Per-file topic coverage computed at ingest (#167); stored on the document row. */
+export interface TopicAnalysis {
+  topics: { topic_name: string; chunk_count: number; coverage_pct: number; page_min: number | null; page_max: number | null; depth: string }[];
+  module_coverage: { module: string; topics_total: number; topics_covered: number; coverage_pct: number }[];
+  extra_topics: { name: string; page_range: number[]; description: string }[];
+  total_chunks: number;
+  uncategorized_chunks: number;
+}
+
 export interface DocumentInfo {
   name: string;
   file_url?: string;
+  file_size?: number;
   doc_type?: string;
+  /** Topic coverage from ingest; null for documents ingested before it was stored. */
+  topic_analysis?: TopicAnalysis | null;
+  /** Topic the faculty tagged this file with ('' = auto-detected). */
+  topic?: string;
+  topic_id?: string;
+  created_at?: string | null;
   /** Instruction-like text was found at ingest; the document is still used. */
   flagged?: boolean;
   flag_reasons?: DocumentFlagReason[];
@@ -118,10 +136,13 @@ export interface QuizQuestion {
   is_correct?: boolean;
   bloom_level?: number;
   q_index?: number;
+  /** Time on the question in ms (from showing it to answering), as recorded by the server. */
+  latency_ms?: number | null;
 }
 
 export interface GeneratedQuiz {
-  quiz_id: string;
+  /** Id of the stored draft; absent if the server could not store it (the quiz then cannot be resumed). */
+  quiz_id?: string | null;
   topic: string;
   adaptive: boolean;
   reason?: string;
@@ -143,6 +164,8 @@ export interface SaveQuizResponse {
   score: number;
   total: number;
   questions: QuizQuestion[];
+  /** Mean time per answered question in ms; null when no times were recorded. */
+  avg_latency_ms?: number | null;
   rewards?: RewardSummary | null;
 }
 
@@ -168,7 +191,10 @@ export interface ReviewQueue {
 
 export interface QuizRequest {
   course_code: string;
+  /** Free-text topic (or the picked topic's name); the backend uses `topic_id` when given. */
   topic: string;
+  /** Curriculum topic id from the picker (#166). */
+  topic_id?: string;
   count?: number;
   bloom_levels?: number[];
 }
@@ -204,14 +230,20 @@ export interface Flashcard {
 
 export interface FlashcardRequest {
   course_code: string;
+  /** Free-text topic (or the picked topic's name); the backend uses `topic_id` when given. */
   topic: string;
+  /** Curriculum topic id from the picker (#166). */
+  topic_id?: string;
   count?: number;
   bloom_levels?: number[];
 }
 
 export interface SaveFlashcardRequest {
   course_code: string;
+  /** Free-text topic (or the picked topic's name); the backend uses `topic_id` when given. */
   topic: string;
+  /** Curriculum topic id from the picker (#166). */
+  topic_id?: string;
   cards: Flashcard[];
 }
 
@@ -305,10 +337,16 @@ export interface ChatMessage {
   verificationReason?: string;
   redacted?: boolean;
   helpful?: boolean | null;
+  /** Chat history (#165): what the answer showed live, stored with the assistant message. */
+  verification_reason?: string | null;
+  /** The student pressed Stop; this is the partial answer. */
+  stopped?: boolean;
 }
 
 // Structured Topics (from course_topic)
 export interface StructuredTopic {
+  /** course_topic record id; what topic pickers send as `topic_id` (#166). */
+  id?: string;
   topic_name: string;
   subtopics: string[];
   prerequisites: string[];
@@ -461,6 +499,10 @@ export interface PaperRequest {
   difficulty?: string;
   topics?: string[];
   topic_distribution?: Record<string, number>;
+  /** Curriculum topic ids; resolved server-side (400 if not this course's). */
+  topic_ids?: string[];
+  /** Marks per curriculum topic id. */
+  topic_id_distribution?: Record<string, number>;
   difficulty_distribution?: Record<string, number>;
   sections: PaperSectionSpec[];
   top_k?: number;
@@ -468,11 +510,33 @@ export interface PaperRequest {
 }
 
 export interface GeneratedPaper {
+  /** Id of the saved copy (#170); edits and export go through it. */
+  id?: string;
+  courseCode?: string;
   title: string;
   subtitle: string;
   durationMins: number;
   totalMarks: number;
   sections: PaperSection[];
+}
+
+/** A saved paper in the per-course list (#170). */
+export interface SavedPaperSummary {
+  paper_id: string;
+  course_code: string;
+  title: string;
+  total_marks: number;
+  duration_mins: number;
+  question_count: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+/** Fields of one question that can be hand-edited in the preview. */
+export interface PaperQuestionEdit {
+  question?: string;
+  marks?: number;
+  answer?: string;
 }
 
 export interface PaperSection {
@@ -488,6 +552,7 @@ export interface PaperQuestion {
   bloom: string[];
   options?: string[];
   answer?: string;
+  topic?: string;
 }
 
 // ── Rewards (#99) ──

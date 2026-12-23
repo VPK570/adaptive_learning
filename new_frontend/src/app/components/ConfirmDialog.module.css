@@ -1,0 +1,12 @@
+.body {
+  display: grid;
+  gap: var(--s4);
+  overflow-wrap: anywhere;
+}
+
+.body ul {
+  display: grid;
+  gap: 4px;
+  padding-left: 1.1em;
+  list-style: disc;
+}

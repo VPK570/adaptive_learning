@@ -105,6 +105,7 @@ async def get_course_topics(course_code: str) -> list[dict[str, Any]]:
         return []
     return [
         {
+            "id": str(r["id"]) if r.get("id") is not None else None,
             "topic_name": r.get("topic_name", ""),
             "subtopics": r.get("subtopics", []),
             "prerequisites": r.get("prerequisites", []),
@@ -154,6 +155,60 @@ async def get_curriculum_structure(course_code: str) -> dict[str, Any]:
             for o in outcome_rows
         ],
     }
+
+
+class UnknownTopicError(ValueError):
+    """A topic id that is not one of the course's live topics."""
+
+
+def _module_label(module_no: Any, title: str | None) -> str:
+    if module_no is None:
+        return title or ""
+    return f"Module {module_no}: {title}" if title else f"Module {module_no}"
+
+
+async def resolve_topic_ids(course_code: str, topic_ids: list[str]) -> list[dict[str, Any]]:
+    """The course's live topics for ``topic_ids`` (request order, duplicates dropped), each as
+    ``{id, topic_name, module_no, module_title, label}``. ``label`` is the topic name, or
+    "name (Module n: title)" when two resolved topics share a name, so prompts can tell them apart.
+    Raises ``UnknownTopicError`` for an id that is not a topic of this course (another course's,
+    one replaced by a newer approved curriculum, or garbage)."""
+    course_code = validate_course_code(course_code)
+    wanted = [str(t).strip() for t in topic_ids if str(t).strip()]
+    if not wanted:
+        return []
+    db = await get_db()
+    rows = await db.query(
+        "SELECT id, topic_name, module_no FROM course_topic WHERE course_code = $code", {"code": course_code},
+    ) or []
+    module_rows = await db.query(
+        "SELECT module_no, title FROM course_module WHERE course_code = $code", {"code": course_code},
+    ) or []
+    titles = {m.get("module_no"): m.get("title") for m in module_rows}
+    by_id = {str(r["id"]): r for r in rows if r.get("id") is not None}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for tid in wanted:
+        if tid in seen:
+            continue
+        row = by_id.get(tid)
+        if row is None:
+            raise UnknownTopicError(tid)
+        seen.add(tid)
+        module_no = row.get("module_no")
+        out.append({
+            "id": tid,
+            "topic_name": row.get("topic_name", ""),
+            "module_no": module_no,
+            "module_title": _module_label(module_no, titles.get(module_no)) if module_no is not None else "",
+        })
+    counts: dict[str, int] = {}
+    for t in out:
+        counts[t["topic_name"]] = counts.get(t["topic_name"], 0) + 1
+    for t in out:
+        dup = counts[t["topic_name"]] > 1 and t["module_title"]
+        t["label"] = f"{t['topic_name']} ({t['module_title']})" if dup else t["topic_name"]
+    return out
 
 
 async def embed_course_topics(course_code: str) -> None:

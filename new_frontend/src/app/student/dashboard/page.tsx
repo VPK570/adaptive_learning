@@ -74,7 +74,7 @@ export default function StudentDashboard() {
         </Empty>
       ) : (
         <div className={styles.layout}>
-          <section className={styles.courses} aria-labelledby="courses-title">
+          <section aria-labelledby="courses-title">
             <h2 id="courses-title" className={styles.sectionTitle}>Your courses</h2>
             {statsQuery.isError && (
               <Notice onRetry={() => statsQuery.refetch()} retrying={statsQuery.isFetching}>

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { apiPath, deleteCourse, loadRun, uniqueId } from './support';
+import { apiPath, createCourse, curriculum, deleteCourse, loadRun, uniqueId } from './support';
 
 test.describe('Faculty Dashboard', () => {
   test.beforeEach(async ({ page }) => {
@@ -41,6 +41,32 @@ test.describe('Faculty Dashboard', () => {
       await expect(page.getByText(/^Nothing yet\. Upload lecture notes/)).toBeVisible({ timeout: 10000 });
     } finally {
       await deleteCourse(loadRun().faculty.token, code);
+    }
+  });
+
+  test('a course can be renamed, and deleted by typing its code', async ({ page }) => {
+    const id = uniqueId().toUpperCase();
+    const course = { code: `E2D${id}`.slice(0, 20), name: `E2E Short-lived ${id}` };
+    const { token } = loadRun().faculty;
+    await createCourse(token, course);
+    try {
+      await page.reload();
+      await page.getByRole('button', { name: `Edit ${course.name}` }).click();
+      const edit = page.getByRole('dialog', { name: `Edit ${course.code}` });
+      await edit.getByLabel('Course name').fill(`${course.name} again`);
+      await edit.getByRole('button', { name: 'Save' }).click();
+      await expect(page.getByText('Course saved')).toBeVisible();
+
+      await page.getByRole('button', { name: `Delete ${course.name} again` }).click();
+      const dialog = page.getByRole('dialog', { name: `Delete ${course.code}?` });
+      const confirm = dialog.getByRole('button', { name: 'Delete course' });
+      await expect(confirm).toBeDisabled();
+      await dialog.getByRole('textbox').fill(course.code);
+      await confirm.click();
+      await expect(page.getByText(`${course.code} deleted`)).toBeVisible();
+      await expect(page.getByRole('link', { name: `${course.name} again`, exact: true })).toBeHidden();
+    } finally {
+      await deleteCourse(token, course.code);
     }
   });
 
@@ -96,6 +122,29 @@ test.describe('Upload Materials', () => {
     expect(attempts).toBe(2);
   });
 
+  test('several files each get their own topic before uploading', async ({ page }) => {
+    const [course] = loadRun().courses;
+    const bodies: string[] = [];
+    await page.route(apiPath(`/courses/${course.code}/curriculum`), route => route.fulfill({ json: curriculum('Heaps', 'Tries') }));
+    await page.route(apiPath('/ingest'), (route) => {
+      bodies.push(route.request().postData() ?? '');
+      return route.fulfill({ json: { task_id: `e2e-${bodies.length}`, status: 'queued' } });
+    });
+    await page.route(url => url.pathname.startsWith('/tasks/e2e-'), route => route.fulfill({
+      json: { task_id: 'x', status: 'SUCCESS', result: { status: 'ingested' }, error: null, progress: null },
+    }));
+    await page.reload();
+    await expect(page.getByRole('combobox', { name: 'Topic of the next upload' })).toBeVisible({ timeout: 10000 });
+    await page.locator('input[type="file"]').setInputFiles([pdf, { ...pdf, name: 'lecture-2.pdf' }]);
+    await expect(page.getByRole('heading', { name: 'Pick a topic for each file' })).toBeVisible();
+    expect(bodies).toHaveLength(0);
+    await page.getByRole('combobox', { name: 'lecture-2.pdf' }).click();
+    await page.getByRole('option', { name: 'Tries' }).click();
+    await page.getByRole('button', { name: 'Upload 2 files' }).click();
+    await expect(page.getByText('2 files uploaded and processed')).toBeVisible({ timeout: 10000 });
+    expect(bodies.filter(b => b.includes('course_topic:Tries'))).toHaveLength(1);
+  });
+
   test('a file that is not a PDF is refused', async ({ page }) => {
     let uploads = 0;
     await page.route(apiPath('/ingest'), (route) => { uploads++; return route.abort(); });
@@ -132,14 +181,25 @@ test.describe('Generate Question Paper', () => {
     await expect(summary).toContainText('16 questions in 2 sections');
   });
 
-  test('a paper needs a course, then can be read with its answers', async ({ page }) => {
+  test('a paper needs a course, then can be read with its answers and edited', async ({ page }) => {
     const [course] = loadRun().courses;
     await page.route(apiPath('/generate-paper'), async (route) => {
       expect(route.request().postDataJSON()).toMatchObject({ course_code: course.code, total_marks: 100, duration_mins: 180 });
-      await route.fulfill({ json: { course_code: course.code, total_marks: 100, duration_mins: 180, difficulty: 'Mixed', sections: [{
-        name: 'Section A', question_type: 'mcq',
-        questions: [{ question: 'Cost of a heap push?', marks: 2, taxonomy: 'Remember', options: ['Constant', 'Logarithmic'], answer: 'It is logarithmic.' }],
-      }] } });
+      await route.fulfill({ json: { ...paper('Cost of a heap push?'), ...summary } });
+    });
+    const paper = (question: string) => ({ course_code: course.code, total_marks: 100, duration_mins: 180, difficulty: 'Mixed', sections: [{
+      name: 'Section A', question_type: 'mcq',
+      questions: [{ question, marks: 2, taxonomy: 'Remember', options: ['Constant', 'Logarithmic'], answer: 'It is logarithmic.' }],
+    }] });
+    const summary = {
+      paper_id: 'e2epaper', course_code: course.code, title: 'Whole course', total_marks: 100, duration_mins: 180, question_count: 1,
+      created_at: '2026-01-15T10:00:00Z', updated_at: null,
+    };
+    await page.route(apiPath('/papers'), route => route.fulfill({ json: [summary] }));
+    await page.route(apiPath('/papers/e2epaper'), route => route.fulfill({ json: { ...summary, paper: paper('Cost of a heap push?') } }));
+    await page.route(apiPath('/papers/e2epaper/sections/0/questions/0'), (route) => {
+      expect(route.request().postDataJSON()).toEqual({ question: 'Cost of a heap pop?' });
+      return route.fulfill({ json: { ...summary, paper: paper('Cost of a heap pop?') } });
     });
     await page.getByRole('button', { name: 'Write paper' }).click();
     await expect(page.getByRole('complementary', { name: 'Paper summary' }).getByRole('alert')).toContainText('Pick a course.');
@@ -150,5 +210,16 @@ test.describe('Generate Question Paper', () => {
     await page.getByRole('button', { name: 'Show answers' }).click();
     await expect(page.getByText('It is logarithmic.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Download PDF' })).toBeEnabled();
+
+    await page.getByRole('button', { name: 'Edit question 1 of Section A' }).click();
+    await page.getByLabel('Question', { exact: true }).fill('Cost of a heap pop?');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Question saved')).toBeVisible();
+    await expect(page.getByText('Cost of a heap pop?')).toBeVisible();
+
+    await page.reload(); // the paper is in the URL
+    await expect(page.getByText('Cost of a heap push?')).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: 'Question papers' }).click();
+    await expect(page.getByRole('button', { name: 'Open paper Whole course' })).toBeVisible();
   });
 });

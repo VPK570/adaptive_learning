@@ -24,6 +24,8 @@ const WS_CLOSE_UNAUTHORIZED = 1008;
 const HANDSHAKE_TIMEOUT_MS = 15_000;
 /** A dropped network doesn't close a socket, so ping; no reply by the next ping means it is gone. */
 const PING_INTERVAL_MS = 20_000;
+/** How long to wait after Stop for the id of the saved partial answer. */
+const STOPPED_WAIT_MS = 5_000;
 const CONNECTION_LOST = 'The connection to the tutor was lost. Try again.';
 
 export const chatApi = {
@@ -42,6 +44,10 @@ export const chatApi = {
     formData.append('course_code', courseCode);
     return api.post<{ image_id: string; url: string | null }>('/chat-images', formData).then(r => r.data);
   },
+
+  /** A fresh signed URL for an image whose own (`/chat-images/{id}?exp=…`) has expired. */
+  refreshImageUrl: (signedUrl: string) =>
+    api.get<{ url: string | null }>(signedUrl.split('?')[0].replace(/^\/chat-images\//, '/chat/images/') + '/url').then(r => r.data.url),
 
   getHistory: (courseCode: string, sessionId: string) =>
     api.get<ChatMessage[]>('/chat-history', { params: { course_code: courseCode, session_id: sessionId } }).then(r => r.data),
@@ -73,6 +79,8 @@ export const chatApi = {
       onMetadata: (meta: Record<string, unknown>) => void;
       onDone: (messageId?: string, rewards?: RewardSummary | null) => void;
       onCancel: () => void;
+      /** The server saved the stopped (partial) answer under this id. */
+      onStopped?: (messageId: string) => void;
       onError: (err: Error) => void;
     },
   ): { close: () => void; cancel: () => void } => {
@@ -88,6 +96,9 @@ export const chatApi = {
     let ws = new WebSocket(url, ['bearer', token]);
     let closed = false;
     let authed = false;
+    /** Stop was pressed: nothing more is shown; the socket stays only to learn the saved answer's id. */
+    let cancelled = false;
+    let cancelTimer: ReturnType<typeof setTimeout> | undefined;
     let awaitingPong = false;
     let pingTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -108,6 +119,7 @@ export const chatApi = {
       closed = true;
       clearTimeout(handshakeTimer);
       clearInterval(pingTimer);
+      clearTimeout(cancelTimer);
       if (ws) { ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null; ws.close(); ws = null; }
     };
 
@@ -130,6 +142,13 @@ export const chatApi = {
       awaitingPong = false;
       try {
         const msg = JSON.parse(event.data);
+        if (cancelled) {
+          // `done` can cross the stop on the wire; the answer is saved in either case.
+          if (msg.type !== 'stopped' && msg.type !== 'done' && msg.type !== 'error') return;
+          cleanup();
+          if (msg.message_id) callbacks.onStopped?.(msg.message_id);
+          return;
+        }
         if (msg.type === 'auth_ok') {
           authed = true;
           clearTimeout(handshakeTimer);
@@ -155,6 +174,7 @@ export const chatApi = {
     ws.onerror = () => {
       if (!closed) {
         cleanup();
+        if (cancelled) return;
         checkSessionIfRejected();
         callbacks.onError(new Error('Couldn\'t connect to the tutor. Check your connection and try again.'));
       }
@@ -163,6 +183,7 @@ export const chatApi = {
     ws.onclose = (event) => {
       if (closed) return;
       cleanup();
+      if (cancelled) return;
       checkSessionIfRejected(event.code);
       // Never reconnect on our own here: the other tab would be replaced in turn, forever.
       if (event.code === WS_CLOSE_REPLACED) {
@@ -174,8 +195,17 @@ export const chatApi = {
 
     return {
       close: cleanup,
-      // Stop the server, then drop the socket so no in-flight chunk lands after the stop.
-      cancel: () => { send({ type: 'cancel' }); cleanup(); callbacks.onCancel(); },
+      // Stop the server and ignore any chunk still in flight. The socket lingers briefly so the
+      // server can say under which id it kept the partial answer.
+      cancel: () => {
+        if (closed || cancelled) return;
+        send({ type: 'cancel' });
+        cancelled = true;
+        clearInterval(pingTimer);
+        if (authed) cancelTimer = setTimeout(cleanup, STOPPED_WAIT_MS);
+        else cleanup();
+        callbacks.onCancel();
+      },
     };
   },
 };

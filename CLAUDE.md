@@ -18,9 +18,12 @@ cd backend && ../backend/venv/bin/pytest tests/test_course_access.py::test_name 
 
 # Frontend E2E (Playwright; expects the app at http://localhost:3000, uses e2e/global-setup.ts)
 cd new_frontend && npx playwright test e2e/auth.spec.ts
+
+# Local dev: SurrealDB + Redis published on localhost via docker-compose.dev.yml
+make dev-infra && make dev-backend   # + make dev-worker, make dev-frontend
 ```
 
-CI installs NLTK data (`python -m nltk.downloader punkt punkt_tab`) before running pytest; do the same locally if tests fail on missing tokenizers. CI runs SurrealDB `v3.1.5` in `memory` mode with `root/root`.
+CI runs SurrealDB `v3.1.5` in `memory` mode with `root/root`.
 
 ## Architecture notes not in AGENTS.md
 
@@ -28,8 +31,8 @@ CI installs NLTK data (`python -m nltk.downloader punkt punkt_tab`) before runni
 - **Course access control:** courses are scoped by owner (faculty) and student enrollment. Use the helpers in `backend/app/courses.py` (`get_visible_courses`, `ensure_course_access`, `set_enrollments`, `build_course_context`) rather than querying courses directly in routers. Covered by `tests/test_course_access.py`.
 - **LLM JSON output:** parse model JSON responses through `app/llm_json.py`, not ad-hoc `json.loads`.
 - **Production frontend server:** `npm start` runs `new_frontend/server.js`, not `next start`. It's an `http-proxy` front on `:3000` that forwards HTTP to the Next standalone server (`:3001`, `NEXT_INTERNAL_PORT`) and **WebSocket upgrades straight to the backend** (`API_PROXY_TARGET`, default `http://localhost:8001`). This handles chat WebSockets (`/query/ws`), which Next rewrites can't proxy. In `npm run dev`, only the `next.config.mjs` rewrites apply.
-- **Env files:** the backend reads `backend/.env` (made from `backend/.env.example`). A root-level `.env.example` also exists for compose.
+- **Env files:** the backend reads `backend/.env` (made from `backend/.env.example`). `make setup` symlinks root `.env` -> `backend/.env` so compose `${VAR}` substitution uses the same values (see root `.env.example`).
 
 ## Docs
 
-`docs/API.md` (endpoint reference), `docs/ARCHITECTURE.md` (system design), `docs/HOSTING.md` (deployment), `docs/DEVELOPMENT_ROADMAP.md` (planned R&D features).
+`docs/API.md` (endpoint reference), `docs/ARCHITECTURE.md` (system design), `docs/HOSTING.md` (deployment), `CONTRIBUTING.md` (human onboarding and common tasks), `docs/research/` (research briefs and roadmap; snapshots, may be stale).

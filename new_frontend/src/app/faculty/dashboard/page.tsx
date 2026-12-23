@@ -7,12 +7,17 @@ import { Button, ButtonLink, Empty, Loading, Notice, PageHead } from '@/app/comp
 import { markerFor, markerVar } from '@/lib/markers';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { coursesApi } from '@/lib/api/courses';
+import type { Course } from '@/lib/api/types';
 import AddCourseModal from './AddCourseModal';
-import { Plus } from 'lucide-react';
+import DeleteCourseDialog from './DeleteCourseDialog';
+import EditCourseModal from './EditCourseModal';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
 import styles from './Faculty.module.css';
 
 export default function FacultyDashboard() {
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editing, setEditing] = useState<Course | null>(null);
+  const [deleting, setDeleting] = useState<Course | null>(null);
   const queryClient = useQueryClient();
 
   const { data, isLoading, isFetching, refetch } = useQuery({
@@ -67,6 +72,12 @@ export default function FacultyDashboard() {
                 <div className={styles.links}>
                   <ButtonLink size="sm" href={href} aria-label={`Manage ${c.course_name}`}>Manage</ButtonLink>
                   <ButtonLink size="sm" variant="quiet" href={`/faculty/analytics?course=${encodeURIComponent(c.course_code)}`} aria-label={`Analytics for ${c.course_name}`}>Analytics</ButtonLink>
+                  <button type="button" className={styles.iconBtn} onClick={() => setEditing(c)} aria-label={`Edit ${c.course_name}`} title="Edit">
+                    <Pencil size={17} aria-hidden="true" />
+                  </button>
+                  <button type="button" className={styles.iconBtn} onClick={() => setDeleting(c)} aria-label={`Delete ${c.course_name}`} title="Delete">
+                    <Trash2 size={17} aria-hidden="true" />
+                  </button>
                 </div>
               </li>
             );
@@ -78,6 +89,22 @@ export default function FacultyDashboard() {
         isOpen={showAddModal}
         onClose={() => setShowAddModal(false)}
         onSuccess={() => queryClient.invalidateQueries({ queryKey: ['courses'] })}
+      />
+      {editing && (
+        <EditCourseModal
+          course={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => queryClient.invalidateQueries({ queryKey: ['courses'] })}
+        />
+      )}
+      <DeleteCourseDialog
+        course={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={code => {
+          setDeleting(null);
+          queryClient.setQueryData<Course[]>(['courses', 'faculty'], old => old?.filter(c => c.course_code !== code));
+          void queryClient.invalidateQueries({ queryKey: ['courses'] });
+        }}
       />
     </AppShell>
   );

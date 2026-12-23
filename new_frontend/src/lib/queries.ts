@@ -70,6 +70,13 @@ export function useCourseChoice(courses: { course_code: string }[]) {
   return [wanted ?? courses[0]?.course_code ?? '', choose] as const;
 }
 
+/** The approved curriculum; its topics fill the topic pickers (see lib/topics.ts). */
+export const curriculumQuery = (courseCode: string) => ({
+  queryKey: ['curriculum', courseCode],
+  queryFn: () => coursesApi.getCurriculum(courseCode),
+  staleTime: 30_000,
+});
+
 export const topicsQuery = (courseCode: string) => ({
   queryKey: ['topics', courseCode],
   queryFn: () => coursesApi.getStructuredTopics(courseCode),

@@ -72,8 +72,11 @@ legacy_data/
 # Git worktrees
 .worktrees/
 
-# Agent artifacts
+# Agent / editor tool config (personal, not shared)
 .opencode/
+opencode.json
+.claude/worktrees/
+.claude/settings.local.json
 
 # Local doc/plan artifacts
 STATUS.md
@@ -96,10 +99,15 @@ docs/RAG_FIX_PLAN.md
 # Generated artifacts
 graphify-out/
 
-# LaTeX build artifacts
+# LaTeX build artifacts (docs/research/DOCUMENTATION.tex)
 *.aux
 *.out
 *.toc
+*.fls
+*.fdb_latexmk
+*.xdv
+*.synctex.gz
+docs/research/DOCUMENTATION.pdf
 
 # Self-hosted GPU models and optional bind-mounted data
 models/
@@ -107,3 +115,6 @@ data/
 
 # Local backups (scripts/backup.sh)
 backups/
+
+# Load-test output (loadtest/run.sh)
+loadtest/results/

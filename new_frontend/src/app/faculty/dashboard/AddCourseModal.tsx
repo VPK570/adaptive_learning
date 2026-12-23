@@ -16,16 +16,20 @@ const MAX_NAME = 100;
 const MAX_DESCRIPTION = 500;
 const CODE_PATTERN = /^[A-Za-z0-9_-]+$/;
 
-export default function AddCourseModal({ isOpen, onClose, onSuccess }: {
+export default function AddCourseModal({ isOpen, onClose, onSuccess, owners }: {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  /** Admin only: faculty who can own the course. Shows an owner picker when given. */
+  owners?: { email: string; name: string }[];
 }) {
   const { showToast } = useToast();
   const formId = useId();
   const codeId = useId();
   const nameId = useId();
   const descId = useId();
+  const ownerId = useId();
+  const [ownerEmail, setOwnerEmail] = useState('');
   const [courseCode, setCourseCode] = useState('');
   const [courseName, setCourseName] = useState('');
   const [description, setDescription] = useState('');
@@ -48,6 +52,7 @@ export default function AddCourseModal({ isOpen, onClose, onSuccess }: {
     setCourseCode('');
     setCourseName('');
     setDescription('');
+    setOwnerEmail('');
     setError('');
     setTouched(false);
   };
@@ -74,6 +79,7 @@ export default function AddCourseModal({ isOpen, onClose, onSuccess }: {
         course_code: code.toUpperCase(),
         course_name: courseName.trim(),
         description: description.trim(),
+        ...(owners && ownerEmail ? { owner_email: ownerEmail } : {}),
       });
       showToast('Course added', 'success');
       reset();
@@ -139,6 +145,18 @@ export default function AddCourseModal({ isOpen, onClose, onSuccess }: {
             {showErr(descError) || `${description.length} of ${MAX_DESCRIPTION} characters`}
           </span>
         </div>
+        {owners && (
+          <div>
+            <label htmlFor={ownerId} className={fieldStyles.label}>Owner</label>
+            <select id={ownerId} value={ownerEmail} onChange={e => setOwnerEmail(e.target.value)} aria-describedby={`${ownerId}-hint`}>
+              <option value="">Unassigned</option>
+              {owners.map(o => <option key={o.email} value={o.email}>{o.name} ({o.email})</option>)}
+            </select>
+            <span id={`${ownerId}-hint`} className={fieldStyles.hint}>
+              The faculty member who looks after its notes. Students can join once there is one.
+            </span>
+          </div>
+        )}
       </form>
     </Modal>
   );

@@ -149,3 +149,15 @@ export const pickCourseAndTypeTopic = (page: Page, course: string, topicSelector
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
     await rendered();
   }, { course, topicSelector, topic });
+
+/** An approved curriculum with one module, as GET /courses/{code}/curriculum returns it. Topic ids are `course_topic:<name>`. */
+export const curriculum = (...topics: string[]) => ({
+  has_curriculum: true,
+  outcomes: [],
+  modules: [{
+    module_no: 1, title: 'Basics', hours: null,
+    topics: topics.map((topic_name, order_index) => ({
+      id: `course_topic:${topic_name}`, topic_name, order_index, module_no: 1, subtopics: [], prerequisites: [], learning_objectives: [],
+    })),
+  }],
+});

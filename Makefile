@@ -1,11 +1,36 @@
-.PHONY: setup dev-infra test test-backend test-backup lint check-config docker-up docker-down deploy migrate migrate-status backup restore restore-drill clean
+.PHONY: help setup dev-infra dev-infra-down dev-backend dev-worker dev-frontend test test-backend test-backup lint check-config docker-up docker-down deploy migrate migrate-status backup restore restore-drill clean
+
+.DEFAULT_GOAL := help
+
+help:
+	@echo "Common targets (see CONTRIBUTING.md):"
+	@echo "  make setup          one-time: backend/.env, venv, npm install"
+	@echo "  make dev-infra      start SurrealDB + Redis on localhost for local dev"
+	@echo "  make dev-backend    run the API with reload on :8001"
+	@echo "  make dev-worker     run the Celery worker (needed for PDF ingestion)"
+	@echo "  make dev-frontend   run Next.js dev server on :3000"
+	@echo "  make test / lint    what CI runs"
+	@echo "  make docker-up      full stack in Docker, served by Caddy on http://localhost"
 
 setup:
 	./scripts/setup.sh
 
-# SurrealDB and Redis for local development, on 127.0.0.1:8000 and :6379.
+# Local development: databases in Docker, backend + frontend on the host.
 dev-infra:
 	docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d surrealdb redis
+
+dev-infra-down:
+	docker compose -f docker-compose.yml -f docker-compose.dev.yml stop surrealdb redis
+
+dev-backend:
+	cd backend && ./venv/bin/uvicorn server:app --reload --port 8001
+
+# The worker doesn't import server.py, so load backend/.env into its environment here.
+dev-worker:
+	cd backend && set -a && . ./.env && set +a && ./venv/bin/celery -A app.tasks worker --loglevel=info
+
+dev-frontend:
+	cd new_frontend && npm run dev
 
 test: test-backup test-backend
 	cd new_frontend && npm run lint && npm run build

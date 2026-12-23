@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 FRONTEND_DIR="$PROJECT_DIR/new_frontend"
 CLOUDFLARED_LOG="/tmp/prod-cloudflared.log"
 FRONTEND_PID=""
@@ -35,7 +35,7 @@ install_caddy() {
 }
 
 wait_for_port() {
-    local port=$1 max=$2
+    local port=$1 max=$3  # $2 = service name; callers pass it for readability
     for _ in $(seq 1 "$max"); do
         if curl -sf "http://localhost:$port" >/dev/null 2>&1; then
             return 0
