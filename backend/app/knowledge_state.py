@@ -41,21 +41,25 @@ BLOOM_LABELS = {1: "Remember", 2: "Understand", 3: "Apply", 4: "Analyze", 5: "Ev
 
 # ── Model parameters ──
 P_INIT = 0.10          # prior P(known) for a never-seen skill
-P_TRANSIT = 0.12       # P(learn) per practice opportunity
+P_TRANSIT = 0.03       # P(learn) per practice opportunity
+# Set strict on purpose (#111): the 0.7 mastery bar takes 5 right quiz answers in a row, or about
+# 80 % of 10. Someone who gets half of them right passes it 7 % of the time. The guess rates are
+# above the 1 in 4 of a blind MCQ guess because wrong options can often be ruled out. After
+# changing a value, run `python -m app.recalibrate` (stored states carry the old ones).
 EVIDENCE = {           # source -> (slip, guess)
-    "quiz": (0.10, 0.25),        # 4-option MCQ
-    "assessment": (0.08, 0.25),  # pre/post test, same format, graded server-side
-    "flashcard": (0.15, 0.20),   # self-rated recall, noisier
-    "quiz_retake": (0.10, 0.50), # same questions seen before: answers may be memorised
+    "quiz": (0.15, 0.45),        # 4-option MCQ
+    "assessment": (0.12, 0.45),  # pre/post test, same format, graded server-side
+    "flashcard": (0.20, 0.60),   # students rate themselves: 8 known cards in a row to reach 0.7
+    "quiz_retake": (0.15, 0.65), # same questions seen before: answers may be memorised
 }
-DEFAULT_EVIDENCE = (0.12, 0.25)
+DEFAULT_EVIDENCE = (0.20, 0.60)
 S_INIT = 1.0           # days
 S_MIN, S_MAX = 0.5, 180.0
+MAX_REVIEW_DAYS = 365
 F_MIN, F_MAX = 0.3, 3.0
 F_LR = 0.15
 RECALL_TARGET = 0.9
-# Right answers needed at a level before the untried levels below it count as mastered. Two put
-# P(known) above 0.7, but one student in 16 guesses two MCQs right; four is one in 256.
+# Right answers needed at a level before the untried levels below it count as mastered.
 SKIP_MIN_CORRECT = 4
 
 
@@ -156,7 +160,7 @@ def apply_observation(
         "correct_attempts": correct,
         "streak": streak,
         "last_reviewed_at": now,
-        "next_review_at": now + timedelta(days=s_new * f_new),
+        "next_review_at": now + timedelta(days=min(MAX_REVIEW_DAYS, s_new * f_new)),
         "updated_at": now,
     }
     return fields, f_new
@@ -174,11 +178,12 @@ def current_mastery(state: dict[str, Any], now: datetime | None = None, forget_s
 
 
 def topic_mastery(states: list[dict[str, Any]], now: datetime | None = None, forget_scale: float = 1.0) -> dict[str, dict]:
-    """Aggregate per-topic: attempt-weighted current mastery + Bloom frontier."""
+    """Aggregate per topic: attempt-weighted current mastery + Bloom frontier. Rows without a
+    Bloom level (0, from old data) are left out."""
     now = now or datetime.now(timezone.utc)
     by_topic: dict[str, list[dict]] = defaultdict(list)
     for s in states:
-        if s.get("topic_id"):
+        if s.get("topic_id") and int(s.get("bloom_level") or 0):
             by_topic[s["topic_id"]].append(s)
     out = {}
     for tid, rows in by_topic.items():
@@ -197,6 +202,13 @@ def topic_mastery(states: list[dict[str, Any]], now: datetime | None = None, for
             "next_review_at": min((r.get("next_review_at") for r in rows if r.get("next_review_at")), default=None, key=lambda v: _as_dt(v) or now),
         }
     return out
+
+
+def course_mastery(topics: dict[str, dict]) -> float:
+    """Mean mastery over the topics practised so far (`topics` comes from topic_mastery), so a
+    topic with many answers counts no more than any other."""
+    practised = [t["mastery"] for t in topics.values() if t["attempts"]]
+    return round(sum(practised) / len(practised), 3) if practised else 0.0
 
 
 def bloom_frontier(level_mastery: dict[int, float], threshold: float = 0.7,
