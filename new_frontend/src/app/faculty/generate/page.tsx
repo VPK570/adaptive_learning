@@ -1,24 +1,24 @@
 "use client";
 
-import React, { useState, useCallback, useEffect, useId, useMemo, useRef } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import dynamic from 'next/dynamic';
+import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { Wand2, Settings, FileText, Loader, Plus, X } from 'lucide-react';
+import { ChevronLeft, Plus, X } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import FormField from '@/app/components/FormField';
-import CheckboxCard from '@/app/components/CheckboxCard';
-import RemovableSection from '@/app/components/RemovableSection';
 import MultiSelect, { type MultiSelectOption } from '@/app/components/MultiSelect';
-import dynamic from 'next/dynamic';
-const PaperPreview = dynamic(() => import('@/app/components/PaperPreview'), { ssr: false });
-import BloomPill from '@/app/components/BloomPill';
 import { useToast } from '@/app/components/ToastContext';
+import { Button, ButtonLink, CoursePicker, Empty, Loading, Notice, PageHead, ToggleChips } from '@/app/components/ui';
 import { paperApi, saveBlob } from '@/lib/api/paper';
 import { coursesApi } from '@/lib/api/courses';
-import { getErrorMessage } from '@/lib/errors';
 import type { GeneratedPaper, PaperSectionSpec } from '@/lib/api/types';
+import { getErrorMessage } from '@/lib/errors';
+import { BLOOM_LEVELS, duration as formatDuration } from '@/lib/study';
 import styles from './Generate.module.css';
+
+const PaperPreview = dynamic(() => import('@/app/components/PaperPreview'), { ssr: false });
 
 const BLOOM_LEVEL_MAP: Record<string, number> = {
   Remember: 1, Understand: 2, Apply: 3,
@@ -52,16 +52,41 @@ const clampInt = (raw: string, min: number, max: number) => {
   return Math.max(min, Math.min(max, n));
 };
 
-const breadcrumbs = [
-  { label: 'Dashboard', href: '/faculty/dashboard' },
-  { label: 'Generate Paper' },
-];
+/**
+ * Whole-number input that can be emptied while typing. Clamping each keystroke turned a cleared
+ * field into its minimum, so replacing 10 with 5 by hand gave 15.
+ */
+function useNumberDraft(value: number, min: number, max: number, onCommit: (n: number) => void) {
+  const [text, setText] = useState<string | null>(null);
+  return {
+    value: text ?? String(value),
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+      const raw = e.target.value;
+      setText(raw);
+      // Totals stay live while the text is a valid value; anything else waits for blur.
+      if (/^\d+$/.test(raw) && Number(raw) >= min && Number(raw) <= max) onCommit(Number(raw));
+    },
+    onBlur: () => {
+      if (text !== null && text.trim() !== '') onCommit(clampInt(text, min, max));
+      setText(null);
+    },
+  };
+}
+
+function SectionNumber({ value, max, onCommit }: { value: number; max: number; onCommit: (n: number) => void }) {
+  const draft = useNumberDraft(value, 1, max, onCommit);
+  return <input type="number" min="1" max={max} {...draft} />;
+}
+
+function PercentField({ label, value, onCommit }: { label: string; value: number; onCommit: (n: number) => void }) {
+  const { onBlur, ...draft } = useNumberDraft(value, 0, 100, onCommit);
+  // FormField has no onBlur; React's bubbles.
+  return <div onBlur={onBlur}><FormField label={label} type="number" min="0" max="100" {...draft} /></div>;
+}
 
 export default function QuestionPaperGenerator() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const { showToast } = useToast();
-  const courseSelectId = useId();
 
   const [step, setStep] = useState<'configure' | 'preview'>('configure');
   const [courseCode, setCourseCode] = useState(() => (searchParams.get('course') || '').toUpperCase());
@@ -95,11 +120,13 @@ export default function QuestionPaperGenerator() {
     return () => clearInterval(t);
   }, [generating]);
 
-  const { data: courses = [], isLoading: coursesLoading, isError: coursesError, refetch: refetchCourses } = useQuery({
+  const { data: courses = [], isLoading: coursesLoading, isError: coursesFailed, refetch: refetchCourses } = useQuery({
     queryKey: ['courses', 'faculty'],
     queryFn: ({ signal }) => coursesApi.list(signal),
     staleTime: 30_000,
   });
+
+  const coursesError = coursesFailed && courses.length === 0;
 
   // Only accept a course the faculty actually owns; auto-pick when there is exactly one.
   const effectiveCourse = courses.some(c => c.course_code === courseCode)
@@ -108,7 +135,7 @@ export default function QuestionPaperGenerator() {
   const course = courses.find(c => c.course_code === effectiveCourse);
   const courseLabel = course ? `${course.course_code}: ${course.course_name}` : '';
 
-  const { data: rawTopics = [], isLoading: topicsLoading, isError: topicsError } = useQuery({
+  const { data: rawTopics = [], isLoading: topicsLoading, isError: topicsError, refetch: refetchTopics } = useQuery({
     queryKey: ['topics', effectiveCourse],
     queryFn: () => coursesApi.getStructuredTopics(effectiveCourse),
     enabled: !!effectiveCourse,
@@ -152,7 +179,7 @@ export default function QuestionPaperGenerator() {
   const allocated = activeTopics.reduce((sum, t) => sum + (parseInt(topicMarks[t], 10) || 0), 0);
 
   const errors: string[] = [];
-  if (!effectiveCourse) errors.push('Select a course.');
+  if (!effectiveCourse) errors.push('Pick a course.');
   if (!durationValid) errors.push(`Duration must be a whole number between ${LIMITS.durationMin} and ${LIMITS.durationMax} minutes.`);
   if (difficultySum !== 100) errors.push(`Difficulty split must add up to 100% (currently ${difficultySum}%).`);
   if (selectedBloom.length === 0) errors.push("Select at least one Bloom's level.");
@@ -181,8 +208,8 @@ export default function QuestionPaperGenerator() {
     setSections(prev => prev.map(s => s.id === id ? { ...s, ...patch } : s));
   };
 
-  const setDifficulty = (level: 'easy' | 'medium' | 'hard', value: string) => {
-    setDifficultyDist(prev => ({ ...prev, [level]: clampInt(value, 0, 100) }));
+  const setDifficulty = (level: 'easy' | 'medium' | 'hard', value: number) => {
+    setDifficultyDist(prev => ({ ...prev, [level]: value }));
   };
 
   const removeTopic = (topic: string) => {
@@ -228,7 +255,7 @@ export default function QuestionPaperGenerator() {
       setPaper(result);
       setStep('preview');
     } catch (e) {
-      if (!controller.signal.aborted) setError(getErrorMessage(e, 'Failed to generate paper. Please try again.'));
+      if (!controller.signal.aborted) setError(getErrorMessage(e, 'Couldn’t write the paper. Try again.'));
     } finally {
       inFlight.current = false;
       abortRef.current = null;
@@ -238,7 +265,7 @@ export default function QuestionPaperGenerator() {
 
   const cancelGenerate = () => {
     abortRef.current?.abort();
-    showToast('Paper generation cancelled.', 'info');
+    showToast('Cancelled', 'info');
   };
 
   const handleExport = useCallback(async (format: 'pdf' | 'latex') => {
@@ -248,369 +275,195 @@ export default function QuestionPaperGenerator() {
       const blob = await paperApi.export(paper, format);
       saveBlob(blob, `${paper.title || effectiveCourse || 'paper'}-question-paper.${format === 'pdf' ? 'pdf' : 'tex'}`);
     } catch (e) {
-      showToast(getErrorMessage(e, 'Export failed. Please try again.'), 'error');
+      showToast(getErrorMessage(e, 'Couldn’t download the paper. Try again.'), 'error');
     } finally {
       setExporting('');
     }
   }, [paper, exporting, effectiveCourse, showToast]);
 
-  const goBack = () => {
-    if (typeof window !== 'undefined' && window.history.length > 1) router.back();
-    else router.push('/faculty/dashboard');
-  };
-
   if (step === 'preview' && paper) {
     return (
-      <AppShell
-        navRole="faculty"
-        activeNavKey="generate"
-        topBarVariant="breadcrumbBack"
-        breadcrumbs={[...breadcrumbs, { label: 'Preview' }]}
-        onBack={() => setStep('configure')}
-      >
-        <div className={styles.previewLayout}>
-          <PaperPreview
-            courseTitle={courseLabel || paper.title}
-            paper={paper}
-            onExport={handleExport}
-            exporting={exporting}
-          />
-        </div>
+      <AppShell role="faculty" nav="generate">
+        <button type="button" className={styles.back} onClick={() => setStep('configure')}>
+          <ChevronLeft size={18} aria-hidden="true" />Change the settings
+        </button>
+        <PaperPreview courseTitle={courseLabel || paper.title} paper={paper} onExport={handleExport} exporting={exporting} />
       </AppShell>
     );
   }
 
-  // ── Course field ────────────────────────────────────────────────
-  let courseField: React.ReactNode;
-  if (coursesLoading) {
-    courseField = <p className={styles.fieldHint}>Loading your courses…</p>;
-  } else if (coursesError) {
-    courseField = (
-      <p className={styles.fieldError} role="alert">
-        Couldn&apos;t load your courses.{' '}
-        <button type="button" className={styles.linkBtn} onClick={() => refetchCourses()}>Retry</button>
-      </p>
-    );
-  } else if (courses.length === 0) {
-    courseField = (
-      <div className={styles.emptyBox}>
-        You don&apos;t have any courses yet. <Link href="/faculty/dashboard" className={styles.inlineLink}>Create a course</Link> first.
-      </div>
-    );
-  } else {
-    courseField = (
-      <select
-        id={courseSelectId}
-        className={styles.courseSelect}
-        value={effectiveCourse}
-        onChange={(e) => handleCourseChange(e.target.value)}
-        aria-invalid={showErrors && !effectiveCourse ? true : undefined}
-      >
-        <option value="" disabled>Select a course…</option>
-        {courses.map(c => (
-          <option key={c.course_code} value={c.course_code}>{c.course_code}: {c.course_name}</option>
-        ))}
-      </select>
-    );
-  }
-
   const topicsEmptyState = topicsError ? (
-    <span role="alert">Couldn&apos;t load topics for this course. Try again later.</span>
+    <span role="alert">
+      Couldn’t load topics for this course.{' '}
+      <button type="button" className={styles.link} onClick={() => refetchTopics()}>Try again</button>
+    </span>
   ) : (
     <span>
-      No syllabus uploaded yet for {effectiveCourse}.{' '}
-      <Link href={`/faculty/course/${encodeURIComponent(effectiveCourse)}`} className={styles.inlineLink}>
-        Upload one on the course page
-      </Link>{' '}
-      (Curriculum tab) to pick topics. You can still generate a paper from all course materials.
+      This course has no syllabus yet, so the paper covers all its notes.{' '}
+      <Link href={`/faculty/course/${encodeURIComponent(effectiveCourse)}?tab=curriculum`} className={styles.link}>Upload a syllabus</Link> to pick topics.
     </span>
   );
 
   return (
-    <AppShell
-      navRole="faculty"
-      activeNavKey="generate"
-      topBarVariant="breadcrumbBack"
-      breadcrumbs={breadcrumbs}
-      onBack={goBack}
-    >
-      <div className={styles.container}>
-        <header className={styles.header}>
-          <div className={styles.titleBlock}>
-            <h1 className={styles.pageTitle}>Question Paper Generator</h1>
-            <p className={styles.pageSubtitle}>Configure the blueprint and let AI generate a paper from your course materials.</p>
-          </div>
-          {paper && (
-            <button type="button" className={styles.linkBtn} onClick={() => setStep('preview')}>
-              View last generated paper
-            </button>
-          )}
-        </header>
+    <AppShell role="faculty" nav="generate">
+      <PageHead
+        title="Question papers"
+        actions={paper && <Button onClick={() => setStep('preview')}>See the last paper</Button>}
+      >
+        Set the shape of the paper. The questions are written from your course notes, with an answer for each.
+      </PageHead>
 
-        <div className={styles.formLayout}>
-          <div className={styles.configPanel}>
-            <section className={styles.formSection}>
-              <h2 className={styles.sectionTitle}>
-                <Settings size={18} />
-                Paper Configuration
-              </h2>
-              <div className={styles.fieldGridTwo}>
-                <div className={styles.field}>
-                  <label htmlFor={courseSelectId} className={styles.fieldLabel}>Course</label>
-                  {courseField}
-                </div>
-                <div className={styles.field}>
-                  <FormField
-                    label="Duration (mins)"
-                    type="number"
-                    value={duration}
-                    onChange={(e) => setDuration(e.target.value)}
-                    min={LIMITS.durationMin}
-                    max={LIMITS.durationMax}
-                  />
-                  {!durationValid && (
-                    <p className={styles.fieldError}>Enter {LIMITS.durationMin}–{LIMITS.durationMax} minutes.</p>
-                  )}
-                </div>
-              </div>
-
-              {effectiveCourse && (
-                <div className={styles.topicBlock}>
+      {coursesLoading ? (
+        <Loading label="Loading your courses" lines={6} />
+      ) : coursesError ? (
+        <Notice onRetry={() => refetchCourses()}>Couldn’t load your courses.</Notice>
+      ) : courses.length === 0 ? (
+        <Empty title="No courses yet" action={<ButtonLink variant="primary" href="/faculty/dashboard">Go to your courses</ButtonLink>}>
+          Add a course and its notes first.
+        </Empty>
+      ) : (
+        <>
+          <CoursePicker courses={courses} value={effectiveCourse} onChange={handleCourseChange} />
+          <div className={styles.layout}>
+            <div className={styles.form}>
+              <section className={styles.block}>
+                <h2 className={styles.title}>What it covers</h2>
+                {effectiveCourse ? (
                   <MultiSelect
-                    label="Topics (optional)"
+                    label="Topics"
                     options={topicOptions}
                     value={activeTopics}
                     onChange={setSelectedTopics}
-                    placeholder="All topics in the course"
-                    searchPlaceholder="Search topics…"
+                    placeholder="The whole course"
+                    searchPlaceholder="Search topics"
                     noResultsText="No topics match your search"
                     itemNoun="topics"
                     loading={topicsLoading}
                     emptyState={topicsEmptyState}
-                    hint="Leave empty to cover the whole course."
                   />
+                ) : <p className={styles.hint}>Pick a course above to choose its topics.</p>}
 
-                  {activeTopics.length > 0 && (
-                    <div className={styles.topicMarks}>
-                      <div className={styles.topicMarksHeader}>
-                        <span className={styles.fieldLabel}>Marks per topic (optional)</span>
-                        <span
-                          className={`${styles.allocation} ${allocated > totalMarks ? styles.allocationOver : allocated === totalMarks ? styles.allocationDone : ''}`}
-                          aria-live="polite"
-                        >
-                          Allocated {allocated} / {totalMarks} marks
-                        </span>
-                      </div>
-                      <ul className={styles.topicMarksList}>
-                        {activeTopics.map(topic => (
-                          <li key={topic} className={styles.topicMarksRow}>
-                            <span className={styles.topicName} title={topic}>{topic}</span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={LIMITS.totalMarksMax}
-                              inputMode="numeric"
-                              placeholder="Auto"
-                              className={styles.sectionInput}
-                              aria-label={`Marks for ${topic}`}
-                              value={topicMarks[topic] ?? ''}
-                              onChange={(e) => {
-                                const v = e.target.value;
-                                setTopicMarks(prev => ({ ...prev, [topic]: v === '' ? '' : String(clampInt(v, 0, LIMITS.totalMarksMax)) }));
-                              }}
-                            />
-                            <button
-                              type="button"
-                              className={styles.iconBtn}
-                              onClick={() => removeTopic(topic)}
-                              aria-label={`Remove ${topic}`}
-                            >
-                              <X size={16} />
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                      {allocated > totalMarks && (
-                        <p className={styles.fieldError}>Topic marks exceed the paper total by {allocated - totalMarks}.</p>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
-
-            <section className={styles.formSection}>
-              <div className={styles.sectionHeader}>
-                <h2 className={styles.sectionTitle}>Difficulty Distribution</h2>
-                <span className={`${styles.allocation} ${difficultySum === 100 ? styles.allocationDone : styles.allocationOver}`} aria-live="polite">
-                  Total {difficultySum}%
-                </span>
-              </div>
-              <div className={styles.fieldGrid}>
-                <FormField label="Easy %" type="number" value={difficultyDist.easy} onChange={(e) => setDifficulty('easy', e.target.value)} min="0" max="100" />
-                <FormField label="Medium %" type="number" value={difficultyDist.medium} onChange={(e) => setDifficulty('medium', e.target.value)} min="0" max="100" />
-                <FormField label="Hard %" type="number" value={difficultyDist.hard} onChange={(e) => setDifficulty('hard', e.target.value)} min="0" max="100" />
-              </div>
-              {difficultySum !== 100 && (
-                <p className={styles.fieldError}>Easy, medium and hard must add up to 100%.</p>
-              )}
-            </section>
-
-            <section className={styles.formSection}>
-              <h2 className={styles.sectionTitle}>Bloom&apos;s Taxonomy Levels</h2>
-              <div className={styles.bloomGrid}>
-                {Object.entries(bloomLevels).map(([level, checked]) => (
-                  <CheckboxCard
-                    key={level}
-                    label={level}
-                    description={`Include ${level.toLowerCase()}-level questions`}
-                    checked={checked}
-                    onChange={() => toggleBloom(level)}
-                    color="primary"
-                  />
-                ))}
-              </div>
-              {selectedBloom.length === 0 && (
-                <p className={styles.fieldError}>Select at least one level.</p>
-              )}
-            </section>
-
-            <section className={styles.formSection}>
-              <div className={styles.sectionHeader}>
-                <h2 className={styles.sectionTitle}><FileText size={18} /> Mark Allocation</h2>
-                <button
-                  type="button"
-                  className={styles.addSectionBtn}
-                  onClick={addSection}
-                  disabled={sections.length >= LIMITS.sectionsMax}
-                >
-                  <Plus size={16} /> Add section
-                </button>
-              </div>
-              <div className={styles.sectionsList}>
-                {sections.length === 0 && (
-                  <p className={styles.fieldHint}>No sections. Use &ldquo;Add section&rdquo; to build the paper.</p>
+                {activeTopics.length > 0 && (
+                  <div>
+                    <p className={styles.rowHead}>
+                      <span className={styles.label}>Marks per topic, if you want to set them</span>
+                      <span className={allocated > totalMarks ? styles.over : styles.hint} aria-live="polite">{allocated} of {totalMarks} marks given out</span>
+                    </p>
+                    <ul className={styles.topics}>
+                      {activeTopics.map(topic => (
+                        <li key={topic}>
+                          <span>{topic}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={LIMITS.totalMarksMax}
+                            inputMode="numeric"
+                            placeholder="Auto"
+                            aria-label={`Marks for ${topic}`}
+                            value={topicMarks[topic] ?? ''}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setTopicMarks(prev => ({ ...prev, [topic]: v === '' ? '' : String(clampInt(v, 0, LIMITS.totalMarksMax)) }));
+                            }}
+                          />
+                          <button type="button" className={styles.iconBtn} onClick={() => removeTopic(topic)} aria-label={`Remove ${topic}`}>
+                            <X size={18} aria-hidden="true" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
-                {sections.map((section, index) => {
-                  const title = sectionTitle(index);
-                  return (
-                    <RemovableSection key={section.id} title={title} onRemove={() => removeSection(section.id)}>
-                      <div className={styles.sectionConfig}>
-                        <label className={styles.sectionControl}>
-                          Type
-                          <select
-                            className={styles.sectionSelect}
-                            value={section.type}
-                            onChange={(e) => updateSection(section.id, { type: e.target.value as QuestionType })}
-                          >
-                            <option value="mcq">MCQ</option>
-                            <option value="short_answer">Short answer</option>
-                            <option value="long_answer">Long answer</option>
-                          </select>
-                        </label>
-                        <label className={styles.sectionControl}>
-                          Questions
-                          <input
-                            type="number"
-                            min="1"
-                            max={LIMITS.perSectionMax}
-                            className={styles.sectionInput}
-                            value={section.questions}
-                            onChange={(e) => updateSection(section.id, { questions: clampInt(e.target.value, 1, LIMITS.perSectionMax) })}
-                          />
-                        </label>
-                        <label className={styles.sectionControl}>
-                          Marks each
-                          <input
-                            type="number"
-                            min="1"
-                            max={LIMITS.marksPerQMax}
-                            className={styles.sectionInput}
-                            value={section.marksPerQ}
-                            onChange={(e) => updateSection(section.id, { marksPerQ: clampInt(e.target.value, 1, LIMITS.marksPerQMax) })}
-                          />
-                        </label>
-                        <span className={styles.sectionMeta}>{section.questions * section.marksPerQ} marks</span>
-                      </div>
-                    </RemovableSection>
-                  );
-                })}
-              </div>
-              {totalMarks > LIMITS.totalMarksMax && (
-                <p className={styles.fieldError}>Total marks ({totalMarks}) exceed the {LIMITS.totalMarksMax}-mark limit.</p>
-              )}
-            </section>
+              </section>
 
-            {showErrors && !canGenerate && (
-              <ul className={styles.errorList} role="alert">
-                {errors.map(msg => <li key={msg}>{msg}</li>)}
-              </ul>
-            )}
+              <section className={styles.block}>
+                <h2 className={styles.title}>Sections</h2>
+                {sections.length === 0 && <p className={styles.hint}>No sections. Add one to build the paper.</p>}
+                <ul className={styles.sections}>
+                  {sections.map((section, index) => (
+                    <li key={section.id}>
+                      <h3 className={styles.sectionName}>{sectionTitle(index)}</h3>
+                      <label>
+                        <span className={styles.label}>Question type</span>
+                        <select value={section.type} onChange={(e) => updateSection(section.id, { type: e.target.value as QuestionType })}>
+                          <option value="mcq">Multiple choice</option>
+                          <option value="short_answer">Short answer</option>
+                          <option value="long_answer">Long answer</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span className={styles.label}>Questions</span>
+                        <SectionNumber value={section.questions} max={LIMITS.perSectionMax} onCommit={n => updateSection(section.id, { questions: n })} />
+                      </label>
+                      <label>
+                        <span className={styles.label}>Marks each</span>
+                        <SectionNumber value={section.marksPerQ} max={LIMITS.marksPerQMax} onCommit={n => updateSection(section.id, { marksPerQ: n })} />
+                      </label>
+                      <button type="button" className={styles.iconBtn} onClick={() => removeSection(section.id)} aria-label={`Remove ${sectionTitle(index)}`}>
+                        <X size={18} aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <Button size="sm" onClick={addSection} disabled={sections.length >= LIMITS.sectionsMax}><Plus size={16} aria-hidden="true" />Add section</Button>
+              </section>
 
-            <button
-              type="button"
-              className={styles.generateBtn}
-              onClick={handleGenerate}
-              disabled={generating || coursesLoading || courses.length === 0}
-              aria-busy={generating}
-            >
-              {generating ? <Loader size={18} className={styles.spin} /> : <Wand2 size={18} />}
-              {generating ? 'Generating...' : 'Generate Question Paper'}
-            </button>
-            {generating && (
-              <div className={styles.progress} role="status" aria-live="polite">
-                <span>
-                  Writing {sections.length} section{sections.length === 1 ? '' : 's'}… {elapsed}s elapsed.
-                  {elapsed >= 20 && ' Long papers can take a few minutes.'}
-                </span>
-                <button type="button" className={styles.linkBtn} onClick={cancelGenerate}>Cancel</button>
-              </div>
-            )}
-            {error && <p className={styles.error} role="alert">{error}</p>}
-          </div>
-
-          <div className={styles.previewPanel}>
-            <div className={styles.summaryCard}>
-              <h3 className={styles.summaryTitle}>Paper Summary</h3>
-              <div className={styles.summaryRow}>
-                <span className={styles.summaryLabel}>Course</span>
-                <span className={styles.summaryValue}>{courseLabel || '—'}</span>
-              </div>
-              <div className={styles.summaryRow}>
-                <span className={styles.summaryLabel}>Duration</span>
-                <span className={styles.summaryValue}>{durationValid ? `${durationNum} mins` : '—'}</span>
-              </div>
-              <div className={styles.summaryRow}>
-                <span className={styles.summaryLabel}>Total Marks</span>
-                <span className={styles.summaryValue}>{totalMarks}</span>
-              </div>
-              <div className={styles.summaryRow}>
-                <span className={styles.summaryLabel}>Sections</span>
-                <span className={styles.summaryValue}>{sections.length}</span>
-              </div>
-              <div className={styles.summaryRow}>
-                <span className={styles.summaryLabel}>Topics</span>
-                <span className={styles.summaryValue}>{activeTopics.length ? activeTopics.length : 'All'}</span>
-              </div>
-              <div className={styles.summaryRow}>
-                <span className={styles.summaryLabel}>Difficulty</span>
-                <span className={styles.summaryValue}>
-                  {difficultyDist.easy}% easy / {difficultyDist.medium}% medium / {difficultyDist.hard}% hard
-                </span>
-              </div>
-              <div className={styles.summaryDivider}></div>
-              <div className={styles.summaryRow}>
-                <span className={styles.summaryLabel}>Bloom Levels</span>
-                <div className={styles.bloomPills}>
-                  {selectedBloom.length === 0
-                    ? <span className={styles.summaryValue}>None</span>
-                    : selectedBloom.map(level => <BloomPill key={level} tier={level} />)}
+              <section className={styles.block}>
+                <h2 className={styles.title}>Difficulty</h2>
+                <ToggleChips
+                  label="Bloom’s levels"
+                  options={BLOOM_LEVELS.map(b => ({ value: b.label, label: b.label }))}
+                  selected={selectedBloom}
+                  onToggle={toggleBloom}
+                  hint={selectedBloom.length === 0 ? <span className={styles.over}>Pick at least one level.</span> : undefined}
+                />
+                <div>
+                  <div className={styles.split}>
+                    <PercentField label="Easy, %" value={difficultyDist.easy} onCommit={n => setDifficulty('easy', n)} />
+                    <PercentField label="Medium, %" value={difficultyDist.medium} onCommit={n => setDifficulty('medium', n)} />
+                    <PercentField label="Hard, %" value={difficultyDist.hard} onCommit={n => setDifficulty('hard', n)} />
+                  </div>
+                  {difficultySum !== 100 && <p className={styles.over} aria-live="polite">These add up to {difficultySum}%. Make them 100%.</p>}
                 </div>
-              </div>
+              </section>
             </div>
+
+            <aside className={styles.summary} aria-label="Paper summary">
+              <p className={styles.total}>{totalMarks} marks</p>
+              <p className={styles.hint}>
+                {sections.reduce((n, s) => n + s.questions, 0)} questions in {sections.length} {sections.length === 1 ? 'section' : 'sections'}, on{' '}
+                {activeTopics.length ? `${activeTopics.length} ${activeTopics.length === 1 ? 'topic' : 'topics'}` : 'the whole course'}.
+              </p>
+              <FormField
+                label="Time allowed, in minutes"
+                type="number"
+                value={duration}
+                onChange={(e) => setDuration(e.target.value)}
+                min={LIMITS.durationMin}
+                max={LIMITS.durationMax}
+                error={durationValid ? undefined : `Enter ${LIMITS.durationMin} to ${LIMITS.durationMax} minutes.`}
+              />
+              {showErrors && !canGenerate && (
+                <Notice>
+                  <ul className={styles.errors}>{errors.map(msg => <li key={msg}>{msg}</li>)}</ul>
+                </Notice>
+              )}
+              <Button variant="primary" size="lg" wide onClick={handleGenerate} busy={generating} disabled={generating}>
+                {generating ? 'Writing the paper…' : 'Write paper'}
+              </Button>
+              {generating && (
+                <div className={styles.progress} role="status">
+                  <span>
+                    {formatDuration(elapsed)} so far.{elapsed >= 20 && ' Long papers can take a few minutes.'}
+                  </span>
+                  <Button size="sm" variant="quiet" onClick={cancelGenerate}>Cancel</Button>
+                </div>
+              )}
+              {error && <Notice>{error}</Notice>}
+            </aside>
           </div>
-        </div>
-      </div>
+        </>
+      )}
     </AppShell>
   );
 }

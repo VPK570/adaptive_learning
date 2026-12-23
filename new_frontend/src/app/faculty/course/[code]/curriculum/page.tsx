@@ -1,19 +1,56 @@
 "use client";
 
-import React, { use, useMemo, useState } from 'react';
-import Link from 'next/link';
+import React, { use, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
-import Badge from '@/app/components/Badge';
+import { Button, ButtonLink, Empty, Loading, Notice, PageHead } from '@/app/components/ui';
 import Modal from '@/app/components/Modal';
 import { useToast } from '@/app/components/ToastContext';
 import { ingestionApi } from '@/lib/api/ingestion';
-import type { CurriculumDraftPayload, DraftModule, DraftTopic } from '@/lib/api/types';
+import { getErrorMessage } from '@/lib/errors';
+import type { CurriculumDraft, CurriculumDraftPayload, DraftModule, DraftTopic } from '@/lib/api/types';
 import styles from './ReviewCurriculum.module.css';
 
 const splitList = (s: string) => s.split(',').map(x => x.trim()).filter(Boolean);
+
+/**
+ * Text input that hands over its value when the field is left. Saving on every keystroke broke
+ * two things: a comma or trailing space in the subtopics list was stripped as it was typed, and a
+ * topic name passing through another topic's name took over that topic's outcome links.
+ */
+function DeferredInput({ value, onCommit, ...rest }: {
+  value: string;
+  onCommit: (value: string) => void;
+} & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'onBlur'>) {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <input
+      {...rest}
+      value={text ?? value}
+      onChange={e => setText(e.target.value)}
+      onBlur={() => {
+        if (text !== null && text !== value) onCommit(text);
+        setText(null);
+      }}
+    />
+  );
+}
+
+/** Blank and repeated topic names: the backend drops both on save. */
+function topicNameProblems(payload: CurriculumDraftPayload | null): { blank: number; repeated: string[] } {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  let blank = 0;
+  payload?.modules.filter(m => m.assessable).forEach(m => m.topics.forEach(t => {
+    const name = t.topic_name.trim();
+    if (!name) blank += 1;
+    else if (seen.has(name.toLowerCase())) repeated.add(name);
+    seen.add(name.toLowerCase());
+  }));
+  return { blank, repeated: [...repeated] };
+}
 
 export default function ReviewCurriculum({ params }: { params: Promise<{ code: string }> }) {
   const { code: courseCode } = use(params);
@@ -23,9 +60,10 @@ export default function ReviewCurriculum({ params }: { params: Promise<{ code: s
   // Faculty edits; until the first edit the fetched draft is shown as is.
   const [edited, setEdited] = useState<CurriculumDraftPayload | null>(null);
   const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
   const [confirm, setConfirm] = useState<'approve' | 'reject' | null>(null);
 
-  const { data: draft, isLoading } = useQuery({
+  const { data: draft, isLoading, isError, error, isFetching, refetch } = useQuery({
     queryKey: ['curriculumDraft', courseCode],
     queryFn: () => ingestionApi.getCurriculumDraft(courseCode).catch((err: any) => {
       if (err?.response?.status === 404) return null;
@@ -34,6 +72,14 @@ export default function ReviewCurriculum({ params }: { params: Promise<{ code: s
     staleTime: Infinity,
   });
 
+  const dirty = edited !== null;
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
   const payload = edited ?? draft?.payload ?? null;
 
   const topicModule = useMemo(() => {
@@ -41,6 +87,8 @@ export default function ReviewCurriculum({ params }: { params: Promise<{ code: s
     payload?.modules.forEach(m => m.topics.forEach(t => { map[t.topic_name] = m.module_no; }));
     return map;
   }, [payload]);
+
+  const nameProblems = topicNameProblems(payload);
 
   const update = (fn: (p: CurriculumDraftPayload) => void) => {
     setEdited(prev => {
@@ -60,7 +108,8 @@ export default function ReviewCurriculum({ params }: { params: Promise<{ code: s
     const old = p.modules[mi].topics[ti];
     const next = { ...old, ...patch, method: 'faculty' };
     p.modules[mi].topics[ti] = next;
-    if (patch.topic_name !== undefined && patch.topic_name !== old.topic_name) {
+    if (patch.topic_name !== undefined && patch.topic_name !== old.topic_name
+      && !p.modules.some(m => m.topics.some(t => t.topic_name === old.topic_name))) {
       // Keep CO links and prerequisites pointing at the renamed topic.
       p.outcomes.forEach(o => { o.topic_names = o.topic_names.map(n => (n === old.topic_name ? next.topic_name : n)); });
       p.modules.forEach(m => m.topics.forEach(t => {
@@ -72,7 +121,10 @@ export default function ReviewCurriculum({ params }: { params: Promise<{ code: s
   const removeTopic = (mi: number, ti: number) => update(p => {
     const name = p.modules[mi].topics[ti].topic_name;
     p.modules[mi].topics.splice(ti, 1);
+    // Links are by name: keep them if another topic still has this one.
+    if (p.modules.some(m => m.topics.some(t => t.topic_name === name))) return;
     p.outcomes.forEach(o => { o.topic_names = o.topic_names.filter(n => n !== name); });
+    p.modules.forEach(m => m.topics.forEach(t => { t.prerequisites = t.prerequisites.filter(n => n !== name); }));
   });
 
   const addTopic = (mi: number) => update(p => {
@@ -98,76 +150,67 @@ export default function ReviewCurriculum({ params }: { params: Promise<{ code: s
     queryClient.invalidateQueries({ queryKey: ['curriculumDraft', courseCode] });
     queryClient.invalidateQueries({ queryKey: ['curriculum', courseCode] });
     queryClient.invalidateQueries({ queryKey: ['topics', courseCode] });
+    queryClient.invalidateQueries({ queryKey: ['stats', courseCode] });
+    queryClient.invalidateQueries({ queryKey: ['analytics', courseCode] });
     showToast(message, 'success');
-    router.push(`/faculty/course/${courseCode}`);
+    router.push(`/faculty/course/${encodeURIComponent(courseCode)}?tab=curriculum`);
   };
 
   const run = async (action: 'save' | 'approve' | 'reject') => {
-    if (!draft || !payload) return;
+    if (!draft || !payload || inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     setConfirm(null);
     try {
       if (action === 'save') {
         const res = await ingestionApi.saveCurriculumDraft(draft.draft_id, payload);
-        setEdited(res.payload);
+        // Keep the cached draft in step, or coming back to this page shows the version before the save.
+        queryClient.setQueryData<CurriculumDraft | null>(['curriculumDraft', courseCode],
+          prev => (prev ? { ...prev, payload: res.payload } : prev));
+        // Edits typed while the save was running stay, still unsaved.
+        setEdited(prev => (prev === edited ? null : prev));
         showToast(res.issues?.length ? `Saved (${res.issues.length} fixes applied)` : 'Draft saved', 'success');
       } else if (action === 'approve') {
         const res = await ingestionApi.approveCurriculumDraft(draft.draft_id, payload);
-        done(`Curriculum approved: ${res.modules} modules, ${res.topics} topics`);
+        done(`Approved ${res.modules} modules and ${res.topics} topics`);
       } else {
         await ingestionApi.rejectCurriculumDraft(draft.draft_id);
-        done('Draft rejected; the live curriculum is unchanged');
+        done('Draft rejected');
       }
-    } catch (err: any) {
-      showToast(err?.response?.data?.detail || 'Request failed', 'error');
+    } catch (err) {
+      showToast(getErrorMessage(err, 'Request failed'), 'error');
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
 
-  const breadcrumbs = [
-    { label: 'Courses', href: '/faculty/dashboard' },
-    { label: courseCode, href: `/faculty/course/${courseCode}` },
-    { label: 'Review curriculum' },
-  ];
-
   return (
-    <AppShell navRole="faculty" activeNavKey="courses" breadcrumbs={breadcrumbs}>
-      <div className={styles.container}>
-        <header>
-          <h1 className={styles.pageTitle}>Review curriculum draft</h1>
-          <p className={styles.subtitle}>
-            Check the modules, topics and course-outcome mapping extracted from the syllabus. Nothing is visible to
-            students until you approve it.
-          </p>
-        </header>
+    <AppShell role="faculty" nav="home" back={{ href: `/faculty/course/${encodeURIComponent(courseCode)}?tab=curriculum`, label: 'Back to the course' }}>
+      <PageHead title="Review the syllabus">
+        Check what was read from the PDF. Students see nothing until you approve it.
+      </PageHead>
 
-        {isLoading && <p className={styles.empty}>Loading…</p>}
-        {!isLoading && !draft && (
-          <p className={styles.empty}>
-            No draft is waiting for review. <Link href={`/faculty/course/${courseCode}`}>Back to the course</Link>
-          </p>
+        {isLoading && <Loading label="Loading the draft" lines={8} />}
+        {isError && !draft && (
+          <Notice onRetry={() => refetch()} retrying={isFetching}>{getErrorMessage(error, 'Couldn’t load the draft.')}</Notice>
+        )}
+        {!isLoading && !isError && !draft && (
+          <Empty title="Nothing to review" action={<ButtonLink href={`/faculty/course/${encodeURIComponent(courseCode)}?tab=curriculum`}>Back to the course</ButtonLink>}>
+            Drafts show up here after you upload a syllabus.
+          </Empty>
         )}
 
         {draft && payload && (
           <>
-            <div className={styles.row}>
-              <Badge variant="solid" color={payload.method === 'llm_fallback' ? 'error' : 'secondary'}>
-                {payload.method === 'llm_fallback' ? 'AI fallback: review carefully' : 'Parsed from syllabus layout'}
-              </Badge>
-              <span className={styles.subtitle}>
-                {draft.doc_title}
-                {payload.course?.course_code ? ` · ${payload.course.course_code}` : ''}
-                {payload.course?.course_title ? ` ${payload.course.course_title}` : ''}
-                {payload.total_lecture_hours ? ` · ${payload.total_lecture_hours} lecture hours` : ''}
-              </span>
-            </div>
-
+            <p className={styles.subtitle}>
+              From {draft.doc_title}{payload.total_lecture_hours ? `, ${payload.total_lecture_hours} lecture hours` : ''}.
+            </p>
+            {payload.method === 'llm_fallback' && <Notice tone="warn">The layout wasn’t recognised, so the AI read this one. Check every module.</Notice>}
             {payload.warnings?.length > 0 && (
-              <div className={styles.warnings} role="status">
-                Notes from extraction:
-                <ul>{payload.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
-              </div>
+              <Notice tone="warn">
+                <ul className={styles.warnings}>{payload.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+              </Notice>
             )}
 
             <section>
@@ -177,9 +220,9 @@ export default function ReviewCurriculum({ params }: { params: Promise<{ code: s
                   <div key={m.module_no} className={styles.card}>
                     <div className={styles.row}>
                       <span className={styles.moduleNo}>Module {m.module_no}</span>
-                      <input className={styles.input} value={m.title} aria-label={`Module ${m.module_no} title`}
+                      <input value={m.title} aria-label={`Module ${m.module_no} title`}
                         onChange={e => updateModule(mi, { title: e.target.value })} />
-                      <input className={`${styles.input} ${styles.hours}`} type="number" min={0}
+                      <input className={styles.hours} type="number" min={0}
                         aria-label={`Module ${m.module_no} hours`} value={m.hours ?? ''}
                         onChange={e => updateModule(mi, { hours: e.target.value === '' ? null : Number(e.target.value) })} />
                       <span className={styles.check}>hours</span>
@@ -196,20 +239,21 @@ export default function ReviewCurriculum({ params }: { params: Promise<{ code: s
                         {m.topics.map((t, ti) => (
                           <div key={ti} className={styles.topic}>
                             <div className={styles.row}>
-                              <input className={styles.input} value={t.topic_name} placeholder="Topic name"
-                                aria-label="Topic name" onChange={e => updateTopic(mi, ti, { topic_name: e.target.value })} />
-                              <button className={styles.iconBtn} aria-label={`Remove ${t.topic_name}`}
+                              <DeferredInput value={t.topic_name} placeholder="Topic name"
+                                aria-label="Topic name" onCommit={v => updateTopic(mi, ti, { topic_name: v.trim() })} />
+                              <button type="button" className={styles.iconBtn} aria-label={`Remove ${t.topic_name || 'unnamed topic'}`}
                                 onClick={() => removeTopic(mi, ti)}>
-                                <Trash2 size={16} />
+                                <Trash2 size={17} aria-hidden="true" />
                               </button>
                             </div>
-                            <input className={styles.input} value={t.subtopics.join(', ')} placeholder="Subtopics, comma separated"
-                              aria-label="Subtopics" onChange={e => updateTopic(mi, ti, { subtopics: splitList(e.target.value) })} />
+                            <DeferredInput value={t.subtopics.join(', ')} placeholder="Subtopics, comma separated"
+                              aria-label={`Subtopics of ${t.topic_name || 'unnamed topic'}`}
+                              onCommit={v => updateTopic(mi, ti, { subtopics: splitList(v) })} />
                             {t.source_quote && <span className={styles.quote}>Syllabus: &ldquo;{t.source_quote}&rdquo;</span>}
                           </div>
                         ))}
-                        <button className={styles.linkBtn} onClick={() => addTopic(mi)}>
-                          <Plus size={14} style={{ verticalAlign: 'middle' }} /> Add topic
+                        <button type="button" className={styles.linkBtn} onClick={() => addTopic(mi)}>
+                          <Plus size={16} aria-hidden="true" /> Add topic
                         </button>
                       </>
                     )}
@@ -220,8 +264,8 @@ export default function ReviewCurriculum({ params }: { params: Promise<{ code: s
 
             <section>
               <h2 className={styles.sectionTitle}>Course outcomes</h2>
-              <p className={styles.subtitle} style={{ marginBottom: 'var(--space-3)' }}>
-                Each outcome is pre-mapped by text similarity to the modules and topics it covers. Adjust as needed.
+              <p className={styles.subtitle}>
+                Each outcome was matched to modules and topics by comparing the wording. Fix any that are wrong.
               </p>
               <div className={styles.list}>
                 {payload.outcomes.length === 0 && <p className={styles.empty}>No course outcomes were found.</p>}
@@ -266,33 +310,38 @@ export default function ReviewCurriculum({ params }: { params: Promise<{ code: s
             </section>
 
             <div className={styles.actions}>
-              <button className={`${styles.btn} ${styles.btnDanger}`} disabled={busy} onClick={() => setConfirm('reject')}>Reject</button>
-              <button className={styles.btn} disabled={busy} onClick={() => run('save')}>Save draft</button>
-              <button className={`${styles.btn} ${styles.btnPrimary}`} disabled={busy} onClick={() => setConfirm('approve')}>Approve</button>
+              {dirty && <span className={styles.subtitle}>Unsaved changes</span>}
+              <Button variant="quiet" disabled={busy} onClick={() => setConfirm('reject')}>Reject draft</Button>
+              <Button disabled={busy || !dirty} onClick={() => run('save')}>Save draft</Button>
+              <Button variant="primary" busy={busy} disabled={busy} onClick={() => setConfirm('approve')}>Approve</Button>
             </div>
           </>
         )}
-      </div>
 
       <Modal
         isOpen={confirm !== null}
         onClose={() => setConfirm(null)}
-        title={confirm === 'approve' ? 'Approve curriculum' : 'Reject draft'}
+        title={confirm === 'approve' ? 'Approve syllabus?' : 'Reject draft?'}
         footer={
           <>
-            <button className={styles.btn} onClick={() => setConfirm(null)}>Cancel</button>
-            <button className={`${styles.btn} ${confirm === 'approve' ? styles.btnPrimary : styles.btnDanger}`}
-              onClick={() => confirm && run(confirm)}>
-              {confirm === 'approve' ? 'Approve' : 'Reject'}
-            </button>
+            <Button onClick={() => setConfirm(null)}>Cancel</Button>
+            <Button variant={confirm === 'approve' ? 'primary' : 'danger'} onClick={() => confirm && run(confirm)}>
+              {confirm === 'approve' ? 'Approve' : 'Reject draft'}
+            </Button>
           </>
         }
       >
-        <p className={styles.modalText}>
+        <p>
           {confirm === 'approve'
-            ? 'These modules, topics and outcome mappings replace the live curriculum and become visible to enrolled students.'
-            : 'The draft is deleted. The live curriculum stays as it is.'}
+            ? 'These modules, topics and outcome mappings replace the current ones, and students see them right away.'
+            : 'The draft is deleted. What students see now stays as it is.'}
         </p>
+        {confirm === 'approve' && (nameProblems.blank > 0 || nameProblems.repeated.length > 0) && (
+          <p role="alert">
+            {nameProblems.blank > 0 && `${nameProblems.blank} topic${nameProblems.blank === 1 ? ' has' : 's have'} no name and will be dropped. `}
+            {nameProblems.repeated.length > 0 && `Repeated topic names are kept once: ${nameProblems.repeated.join(', ')}.`}
+          </p>
+        )}
       </Modal>
     </AppShell>
   );

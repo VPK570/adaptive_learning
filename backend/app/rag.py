@@ -7,8 +7,11 @@ from typing import Any
 
 from app.chunker import chunk_text, clean_text
 from app.config import settings
+from app.courses import TransactionError, run_transaction
 from app.db import get_db
+from app.provider_router import ProviderTransientError
 from app.provider_router import router as client
+from app.subject_gate import content_words
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,13 @@ def rrf_fuse(rankings: list[list[dict[str, Any]]], rrf_k: int = 60) -> list[dict
             docs.setdefault(doc_id, doc)
             scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (rrf_k + rank + 1)
     return [docs[doc_id] for doc_id in sorted(scores, key=scores.get, reverse=True)]
+
+
+def _mentions_most(text: str, words: list[str]) -> bool:
+    """At least half of the words occur in the text (compared by their first letters, so that
+    inflected forms count)."""
+    low = text.lower()
+    return 2 * sum(w[:5] in low for w in words) >= len(words)
 
 
 def diversify_by_source(docs: list[dict[str, Any]], k: int, max_per_source: int = 2) -> list[dict[str, Any]]:
@@ -153,8 +163,10 @@ async def _commit_version(db, course_code: str, stage_code: str, title: str, doc
         "SELECT file_path FROM document WHERE course_code = $code AND filename = $title AND doc_type = 'material'",
         params,
     ) or []
-    await db.query(
-        """
+    commit_error: TransactionError | None = None
+    try:
+        # run_transaction raises when the script rolled back and retries write conflicts.
+        await run_transaction(db, """
         BEGIN TRANSACTION;
         DELETE text_chunk WHERE course_code = $code AND source_title = $title;
         DELETE image_chunk WHERE course_code = $code AND source_title = $title;
@@ -163,20 +175,22 @@ async def _commit_version(db, course_code: str, stage_code: str, title: str, doc
         UPDATE image_chunk SET course_code = $code WHERE course_code = $stage;
         CREATE document CONTENT $doc;
         COMMIT TRANSACTION;
-        """,
-        {**params, "doc": doc},
-    )
-    # The SDK may report a failed transaction without raising, so confirm the commit.
+        """, {**params, "doc": doc})
+    except TransactionError as e:
+        commit_error = e
     rows = await db.query(
         "SELECT id FROM document WHERE course_code = $code AND content_hash = $hash AND filename = $title",
         {"code": course_code, "hash": doc["content_hash"], "title": title},
     ) or []
     if not rows:
-        raise RuntimeError(f"Document version for {course_code}/{title} was not committed")
+        raise RuntimeError(
+            f"Document version for {course_code}/{title} was not committed: {commit_error}") from commit_error
     # A concurrent ingest of the same bytes can win the unique (course, hash) index: our
-    # transaction then failed silently and the row found above is the winner's. Our staged
+    # transaction then rolled back and the row found above is the winner's. Our staged
     # chunks were never moved, so drop them (after a real commit this matches nothing).
     await _drop_staging(db, stage_code)
+    if commit_error is not None:
+        return str(rows[0]["id"])
     for old in old_docs:
         old_path = old.get("file_path")
         if old_path and old_path != doc.get("file_path"):
@@ -467,6 +481,7 @@ class RAGPipeline:
         # Embed and store text chunks (grouped by topic for batch embedding)
         text_chunks_ingested = 0
         chunks_to_insert = []
+        embed_error: Exception | None = None
         if all_chunks:
             topic_groups = {}
             for chunk in all_chunks:
@@ -479,13 +494,18 @@ class RAGPipeline:
                     continue
                 try:
                     embeddings = await client.embed_text_batch(texts)
+                except ProviderTransientError:
+                    raise  # provider down: fail (the task may retry) and keep the live version
                 except Exception:
                     logger.warning("embed_text_batch failed — per-chunk fallback", exc_info=True)
                     embeddings = []
                     for t in texts:
                         try:
                             embeddings.append(await client.embed_text(t))
-                        except Exception:
+                        except ProviderTransientError:
+                            raise
+                        except Exception as e:
+                            embed_error = e
                             embeddings.append(None)
 
                 text_done += len(texts)
@@ -505,6 +525,13 @@ class RAGPipeline:
                         "content_type": "text",
                     })
 
+            if embed_error is not None:
+                logger.warning("%s/%s: %d of %d text chunks could not be embedded and were skipped",
+                               course_code, document_title, n_text - len(chunks_to_insert), n_text)
+                if not chunks_to_insert:
+                    # Committing now would replace the live version with an empty document, and its
+                    # content hash would make every re-upload "already ingested".
+                    raise RuntimeError(f"No text of {document_title} could be embedded") from embed_error
             if chunks_to_insert:
                 await db.query("INSERT INTO text_chunk $chunks", {"chunks": chunks_to_insert})
                 text_chunks_ingested = len(chunks_to_insert)
@@ -610,6 +637,9 @@ class RAGPipeline:
         return {
             "text_chunks": text_chunks_ingested,
             "image_chunks": image_result["chunks_ingested"],
+            # Not searchable because embedding them failed (or, for images, too small / over the cap).
+            "skipped_text_chunks": n_text - text_chunks_ingested,
+            "skipped_images": image_result["skipped"],
             "total_chunks": text_chunks_ingested + image_result["chunks_ingested"],
             "course_code": course_code, "document_title": document_title,
             "topic_analysis": topic_analysis, "doc_id": doc_id,
@@ -626,20 +656,27 @@ class RAGPipeline:
         source_titles: list[str] | None = None,
         topics: list[str] | None = None,
         query_embedding: list[float] | None = None,
+        keyword_only: bool = False,
     ) -> list[dict[str, Any]]:
+        """Hybrid search in one course. ``keyword_only`` skips embedding the query (the caller
+        already knows the embedding server is down)."""
+        if not query.strip():
+            return []
         k = top_k or self.top_k
         fetch_k = max(k, settings.RERANK_CANDIDATES) if settings.RERANK_ENABLED else k
         db = await get_db()
-        if query_embedding is None:
+        if query_embedding is None and not keyword_only:
             try:
-                query_embedding = await client.embed_text(query)
+                query_embedding = await asyncio.wait_for(client.embed_text(query), settings.QUERY_EMBED_TIMEOUT)
             except Exception as e:
                 # Embedding server down/overloaded: degrade to keyword (BM25) search
                 # rather than failing the student's question.
-                logger.warning("Query embedding failed (%s); falling back to BM25-only retrieval", e)
+                logger.warning("Query embedding failed (%s: %s); falling back to BM25-only retrieval",
+                               e.__class__.__name__, e)
                 query_embedding = None
 
-        # 1. Hybrid Search (Text + Images)
+        # 1. Hybrid Search (Text + Images). Vectors stay in the database (OMIT embedding): nothing
+        # reads them here, and they are ~95% of a row.
         vector_sql = bm25_sql = curr_sql = image_sql = None
         vector_params: dict[str, Any] = {"query_vec": query_embedding, "course": course_code}
         bm25_params: dict[str, Any] = {"course": course_code, "qtext": query}
@@ -648,13 +685,13 @@ class RAGPipeline:
 
         if content_type in (None, "text"):
             vector_sql = f"""
-                SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity
+                SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity OMIT embedding
                 FROM text_chunk
                 WHERE course_code = $course
                 AND embedding <|{fetch_k}, {self.ef_search}|> $query_vec
             """
             bm25_sql = """
-                SELECT *, search::score(1) AS bm25_score
+                SELECT *, search::score(1) AS bm25_score OMIT embedding
                 FROM text_chunk
                 WHERE course_code = $course AND text @1@ $qtext
             """
@@ -677,7 +714,7 @@ class RAGPipeline:
 
         if content_type is None:
             curr_sql = f"""
-                SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity
+                SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity OMIT embedding
                 FROM curriculum_chunk
                 WHERE course_code = $course
                 AND embedding <|{fetch_k}, {self.ef_search}|> $query_vec
@@ -694,7 +731,7 @@ class RAGPipeline:
 
         if content_type in (None, "image"):
             image_sql = f"""
-                SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity
+                SELECT *, vector::similarity::cosine(embedding, $query_vec) AS similarity OMIT embedding
                 FROM image_chunk
                 WHERE course_code = $course
                 AND embedding <|{fetch_k}, {self.ef_search}|> $query_vec
@@ -724,6 +761,14 @@ class RAGPipeline:
             run(curr_sql, curr_params),
             run(image_sql, image_params),
         )
+        if query_embedding is None and bm25_sql and not bm25_hits:
+            # `@1@` needs every word of the question in one chunk, which a full sentence almost
+            # never has. With vectors that is fine (BM25 only adds exact hits); without them, look
+            # for the question's content words and keep the chunks that have most of them.
+            words = list(dict.fromkeys(content_words(query)))
+            if words:
+                hits = await run(bm25_sql.replace("@1@", "@1,OR@"), {**bm25_params, "qtext": " ".join(words)})
+                bm25_hits = [h for h in hits if isinstance(h, dict) and _mentions_most(h.get("text") or "", words)]
         # Defence in depth (guardrail L4): every query above is already filtered by course, but
         # a chunk from another course must never reach the prompt even if a query is edited.
         vector_hits, bm25_hits, curr_hits, image_hits = (
@@ -780,10 +825,13 @@ class RAGPipeline:
         topics: list[str] | None = None,
         precomputed: dict[str, list[float]] | None = None,
     ) -> list[dict[str, Any]]:
-        """Retrieve for several queries concurrently, deduping by chunk id.
+        """Retrieve for several queries concurrently, fused by rank (RRF) and deduped by chunk id:
+        callers keep only the first N, so every query's best hits must come before any one query's
+        weaker ones.
 
         ``precomputed`` maps query text -> embedding already computed upstream (the subject
         gate embeds the student's question), so it is not embedded twice."""
+        queries = [q for q in dict.fromkeys(queries) if q.strip()]
         if not queries:
             return []
         known = precomputed or {}
@@ -791,9 +839,15 @@ class RAGPipeline:
         # One batched embedding request instead of one per query: on the self-hosted
         # embed server this is the difference between N queued requests and one.
         fresh: dict[str, list[float] | None] = {}
+        embedder_down = False
         if len(missing) > 1:
             try:
-                fresh = dict(zip(missing, await client.embed_text_batch(list(missing))))
+                fresh = dict(zip(missing, await asyncio.wait_for(client.embed_text_batch(list(missing)),
+                                                                 settings.QUERY_EMBED_TIMEOUT)))
+            except (ProviderTransientError, asyncio.TimeoutError) as e:
+                # Already retried: asking again per query would only keep the student waiting.
+                logger.warning("Query embedding unavailable (%s: %s); using keyword search", e.__class__.__name__, e)
+                embedder_down = True
             except Exception as e:
                 logger.warning("Batch query embedding failed (%s); embedding individually", e)
         vectors = [known.get(q) or fresh.get(q) for q in queries]
@@ -807,18 +861,11 @@ class RAGPipeline:
                 source_titles=source_titles,
                 topics=topics,
                 query_embedding=vec,
+                keyword_only=embedder_down,
             )
             for q, vec in zip(queries, vectors)
         ))
-        merged = []
-        seen_ids = set()
-        for batch in batches:
-            for chunk in batch:
-                cid = chunk.get("chunk_id") or str(chunk.get("id", ""))
-                if cid and cid not in seen_ids:
-                    seen_ids.add(cid)
-                    merged.append(chunk)
-        return merged
+        return rrf_fuse(list(batches), self.rrf_k)
 
     async def get_course_stats(self, course_code: str) -> dict[str, Any]:
         db = await get_db()
@@ -882,38 +929,21 @@ class RAGPipeline:
         if not course_codes:
             return {}
         db = await get_db()
-        text_res = await db.query(
-            "SELECT course_code, count() as total FROM text_chunk WHERE course_code IN $codes GROUP BY course_code",
-            {"codes": course_codes},
-        ) or []
-        img_res = await db.query(
-            "SELECT course_code, count() as total FROM image_chunk WHERE course_code IN $codes GROUP BY course_code",
-            {"codes": course_codes},
-        ) or []
-        text_counts = {r["course_code"]: r["total"] for r in text_res}
-        img_counts = {r["course_code"]: r["total"] for r in img_res}
+        # One query per table, however many courses the dashboard lists.
+        counts: dict[str, dict[str, int]] = {}
+        for table in ("text_chunk", "image_chunk", "document", "enrollment", "query_log"):
+            rows = await db.query(
+                f"SELECT course_code, count() AS total FROM {table} WHERE course_code IN $codes GROUP BY course_code",
+                {"codes": course_codes},
+            ) or []
+            counts[table] = {r["course_code"]: r["total"] for r in rows}
         result = {}
         for cc in course_codes:
-            tc = text_counts.get(cc, 0)
-            ic = img_counts.get(cc, 0)
-            # Query document table for actual document counts
-            doc_res = await db.query(
-                "SELECT course_code, count() as doc_count FROM document WHERE course_code = $code GROUP BY course_code",
-                {"code": cc},
-            ) or []
-            dc = doc_res[0]["doc_count"] if doc_res else 0
-            qres = await db.query(
-                "SELECT count() AS c FROM query_log WHERE course_code = $code GROUP ALL",
-                {"code": cc},
-            ) or []
-            total_queries = qres[0]["c"] if qres else 0
-            cres = await db.query(
-                "SELECT count() AS c FROM enrollment WHERE course_code = $code GROUP ALL",
-                {"code": cc},
-            ) or []
-            student_count = cres[0]["c"] if cres else 0
-            result[cc] = {"total_chunks": tc + ic, "chunk_count": tc + ic, "doc_count": dc,
-                          "student_count": student_count, "total_queries": total_queries}
+            chunks = counts["text_chunk"].get(cc, 0) + counts["image_chunk"].get(cc, 0)
+            result[cc] = {"total_chunks": chunks, "chunk_count": chunks,
+                          "doc_count": counts["document"].get(cc, 0),
+                          "student_count": counts["enrollment"].get(cc, 0),
+                          "total_queries": counts["query_log"].get(cc, 0)}
         return result
 
     async def delete_course(self, course_code: str) -> int:

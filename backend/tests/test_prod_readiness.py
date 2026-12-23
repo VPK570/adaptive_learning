@@ -1,6 +1,7 @@
 """Unit tests for production readiness: self-hosted model routing, invite-only auth, and endpoint hardening."""
 
 import asyncio
+import itertools
 import threading
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -519,8 +520,9 @@ class TestQueryWebSocketLifecycle:
         from app import ws_limits
 
         monkeypatch.setattr(server.app.state, "engine", self._engine(), raising=False)
-        variants = iter([{"email": "Stud@Uni.EDU", "role": "student", "is_active": True},
-                         {"email": "stud@uni.edu", "role": "student", "is_active": True}])
+        # cycle: the per-query auth re-check looks the user up too
+        variants = itertools.cycle([{"email": "Stud@Uni.EDU", "role": "student", "is_active": True},
+                                    {"email": "stud@uni.edu", "role": "student", "is_active": True}])
 
         async def lookup(_email):
             return next(variants)
@@ -543,6 +545,34 @@ class TestQueryWebSocketLifecycle:
                             first.receive_json()
                     assert exc.value.code == ws_limits.REPLACED_CLOSE_CODE
                     assert ws_limits.limiter.connection_count("stud@uni.edu") == 1
+
+    def test_open_socket_closes_once_the_account_is_disabled(self, monkeypatch):
+        """Auth is re-checked per query: disabling the account (or a password change) must not
+        leave an already-open socket able to ask more questions."""
+        import server
+        from app.cache import user_cache
+
+        monkeypatch.setattr(server.app.state, "engine", self._engine(), raising=False)
+        user = {"email": "stud@uni.edu", "role": "student", "is_active": True}
+        user_cache.invalidate()
+        with patch("app.auth.decode_token", return_value={"sub": user["email"]}), \
+             patch("app.auth.get_user_by_email", new=AsyncMock(side_effect=lambda _e: dict(user))), \
+             patch("app.routers.query.ensure_course_access", new=AsyncMock()), \
+             patch("app.chat_history.get_course_history", new=AsyncMock(return_value=[])), \
+             patch("app.routers.query._persist_turn", new=AsyncMock(return_value=None)):
+            client = _client()
+            with client.websocket_connect("/query/ws", subprotocols=["bearer", "t"]) as ws:
+                self._auth(ws)
+                self._query(ws, "first")
+                assert self._until_done(ws)[-1]["type"] == "done"
+                user["is_active"] = False
+                user_cache.invalidate()
+                self._query(ws, "second")
+                with pytest.raises(WebSocketDisconnect) as exc:
+                    while True:
+                        ws.receive_json()
+                assert exc.value.code == 1008
+        user_cache.invalidate()
 
     def test_disconnect_mid_query_releases_slots(self, monkeypatch):
         from app import ws_limits

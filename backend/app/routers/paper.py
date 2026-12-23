@@ -1,12 +1,18 @@
+import asyncio
+import logging
+import re
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.auth import require_role
 from app.courses import ensure_course_access
 from app.llm_calls import bind_llm_context
-from app.paper_export import paper_to_latex, paper_to_pdf
-from app.paper_generator import generate_paper
+from app.paper_export import paper_sections, paper_to_latex, paper_to_pdf
+from app.paper_generator import PaperMismatchError, generate_paper
 from app.schemas import PaperExportRequest, PaperRequest
 from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -64,8 +70,11 @@ async def create_paper(
             topic_distribution=topic_distribution,
             difficulty_distribution=difficulty_distribution,
         )
-    except ValueError as e:
+    except PaperMismatchError as e:
         raise HTTPException(502, f"Generated paper did not match the blueprint: {e}")
+    except ValueError as e:  # provider failure: its message is internal
+        logger.warning("paper generation failed: %s", e)
+        raise HTTPException(502, "Paper generation failed. Please try again.") from e
     return paper
 
 
@@ -75,9 +84,10 @@ async def export_paper(
     _=Depends(require_role("faculty", "admin")),
 ):
     paper = body.paper
-    if not isinstance(paper.get("sections"), list) or not paper["sections"]:
+    if not paper_sections(paper):
         raise HTTPException(400, "Paper has no sections to export.")
-    course_code = str(paper.get("course_code") or "paper").replace("/", "-").replace("\\", "-")
+    # The paper comes from the client: only plain characters may reach the header.
+    course_code = re.sub(r"[^A-Za-z0-9._-]+", "-", str(paper.get("course_code") or "")).strip("-.")[:50] or "paper"
     filename = f"{course_code}-question-paper"
     if body.format == "latex":
         return Response(
@@ -86,7 +96,7 @@ async def export_paper(
             headers={"Content-Disposition": f'attachment; filename="{filename}.tex"'},
         )
     return Response(
-        content=paper_to_pdf(paper),
+        content=await asyncio.to_thread(paper_to_pdf, paper),
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"'},
     )

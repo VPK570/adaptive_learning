@@ -1,231 +1,88 @@
-.container {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  padding-bottom: var(--space-8);
-}
-
-.header {
-  display: flex;
+.courses li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--s3) clamp(24px, 4vw, 56px);
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-4);
+  padding: var(--s5) 0;
+  border-top: 1px solid var(--rule);
 }
 
-.headerActions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.addBtn {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 10px 20px;
-  border-radius: var(--radius-md);
-  border: none;
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-  font: var(--text-label-md);
-  cursor: pointer;
-  transition: opacity var(--transition-fast);
-}
-
-.addBtn:hover:not(:disabled) {
-  opacity: 0.9;
-}
-
-.secondaryBtn {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 10px 20px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-outline-variant);
-  background: transparent;
-  color: var(--color-primary);
-  font: var(--text-label-md);
-  cursor: pointer;
-  transition: background-color var(--transition-fast);
-}
-
-.secondaryBtn:hover:not(:disabled) {
-  background-color: var(--color-surface-container);
-}
-
-.emptyBox {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-3);
-  padding: var(--space-8);
-  border: 1px dashed var(--color-outline-variant);
-  border-radius: var(--radius-md);
-}
-
-.emptyTitle {
-  font: var(--text-headline-sm);
-  color: var(--color-on-background);
-}
-
-.emptyText {
-  font: var(--text-body-md);
-  color: var(--color-on-surface-variant);
-}
-
-.modalForm {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.fieldError {
-  font: var(--text-body-sm);
-  color: var(--color-error);
-}
-
-.fieldHint {
-  font: var(--text-body-sm);
-  color: var(--color-on-surface-variant);
-}
-
-.formError {
-  font: var(--text-body-md);
-  color: var(--color-error);
-  margin: 0;
-}
-
-.textarea {
-  width: 100%;
-  min-height: 80px;
-  resize: vertical;
-  background: var(--color-surface-container);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-md);
-  padding: 12px 16px;
-  color: var(--color-on-background);
-  font: var(--text-body-md);
-  outline: none;
-  transition: border-color var(--transition-fast), background-color var(--transition-fast);
-}
-
-.textarea:focus {
-  border-color: var(--color-primary);
-  background: var(--color-surface-container-high);
-}
-
-.textarea::placeholder {
-  color: var(--color-outline);
-}
-
-.welcomeBlock {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.greeting {
-  font: var(--text-display-sm);
-  color: var(--color-on-background);
+.courseName {
+  font: 700 clamp(1.25rem, 1rem + 1vw, 1.625rem)/1.3 var(--font-ui);
   letter-spacing: -0.02em;
 }
 
-.subtitle {
-  font: var(--text-body-lg);
-  color: var(--color-on-surface-variant);
+.courseName a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 
-.sectionTitle {
-  font: var(--text-headline-md);
-  color: var(--color-on-background);
-  margin-bottom: var(--space-4);
+/* The highlighter colour students see for this course. */
+.swatch {
+  display: inline-block;
+  width: 0.85em;
+  height: 0.85em;
+  margin-right: 0.45em;
+  border-radius: 3px;
+  vertical-align: -0.06em;
 }
 
-.statsRow {
+.code {
+  color: var(--ink-2);
+}
+
+.nudge {
+  margin-top: var(--s1);
+  color: var(--warn);
+}
+
+.nudge a {
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.numbers {
+  display: flex;
+  gap: var(--s5);
+}
+
+.numbers > div {
+  min-width: 72px;
+}
+
+.numbers dd {
+  font: 650 1.25rem/1.2 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.numbers dt {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.links {
+  display: flex;
+  gap: var(--s1);
+}
+
+.modalForm {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: var(--space-6);
+  gap: var(--s5);
 }
 
-.middleRow {
-  display: grid;
-  grid-template-columns: 2fr 1fr;
-  gap: var(--space-6);
-}
-
-.activityColumn {
-  display: flex;
-  flex-direction: column;
-}
-
-.studentCell {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.studentName {
-  font: var(--text-label-lg);
-  color: var(--color-on-background);
-}
-
-.courseMeta {
-  font: var(--text-body-md);
-  color: var(--color-on-surface-variant);
-}
-
-.heatmapColumn {
-  display: flex;
-  flex-direction: column;
-}
-
-.heatmapWrapper {
-  background-color: var(--color-surface-container-low);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--color-outline-variant);
-  padding: var(--space-6);
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.coursesSection {
-  display: flex;
-  flex-direction: column;
-}
-
-.courseGrid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: var(--space-6);
-}
-
-.skeletonCard {
-  height: 220px;
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-container);
-  animation: facultyPulse 1.5s infinite;
-}
-
-/* Local keyframes: CSS Modules hash the name, so the global `pulse` never matched. */
-@keyframes facultyPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
-}
-
-@media (max-width: 1024px) {
-  .statsRow {
-    grid-template-columns: 1fr;
+@media (max-width: 1100px) {
+  .courses li {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
-  
-  .middleRow {
-    grid-template-columns: 1fr;
+
+  .courseText {
+    grid-column: 1 / -1;
   }
-  
-  .courseGrid {
-    grid-template-columns: 1fr;
+}
+
+@media (max-width: 560px) {
+  .courses li {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

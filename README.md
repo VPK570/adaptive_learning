@@ -18,11 +18,11 @@ A RAG-based adaptive learning platform for curriculum content, quiz generation, 
 | Frontend | Next.js 16 (TypeScript, CSS custom properties) — `new_frontend/` |
 | Backend | FastAPI (Python 3.11) |
 | Database | SurrealDB |
-| LLM (chat) | Gemini via `generativanguage.googleapis.com` (or self-hosted vLLM via `LLM_PROVIDER=self_hosted`) |
+| LLM (chat) | Gemini via `generativelanguage.googleapis.com` (or self-hosted vLLM via `LLM_PROVIDER=self_hosted`) |
 | Embeddings | OpenRouter (default `openai/text-embedding-3-small`) or self-hosted llama.cpp (`EMBEDDING_PROVIDER=self_hosted`) |
 | Auth | JWT + bcrypt |
 | Background | Celery + Redis |
-| Containers | Docker Compose (`surrealdb`, `surrealdb-init`, `redis`, `backend`, `worker`, `beat`, `frontend`, `caddy`; plus `docker-compose.gpu.yml` for self-hosted `chat` + `embed`) |
+| Containers | Docker Compose (`surrealdb`, `redis`, `migrate`, `backend`, `worker`, `beat`, `frontend`, `caddy`, `prometheus`, `grafana`, one-shot init jobs; plus `docker-compose.gpu.yml` for self-hosted `chat` + `embed`) |
 
 ## Prerequisites
 
@@ -39,7 +39,7 @@ A RAG-based adaptive learning platform for curriculum content, quiz generation, 
 # Install Python 3.11+
 winget install Python.Python.3.11
 
-# Install Node.js 18+
+# Install Node.js 22 (LTS)
 winget install OpenJS.NodeJS.LTS
 
 # Install Make (optional, for make commands)
@@ -55,8 +55,8 @@ winget install GnuWin32.Make
 # Install Python 3.11+
 brew install python@3.11
 
-# Install Node.js 18+
-brew install node
+# Install Node.js 22 (LTS)
+brew install node@22
 ```
 
 </details>
@@ -68,8 +68,8 @@ brew install node
 # Install Python 3.11+
 sudo apt update && sudo apt install -y python3.11 python3.11-venv python3-pip
 
-# Install Node.js 18+
-curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash -
+# Install Node.js 22 (LTS)
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt install -y nodejs
 
 # Install Make
@@ -112,9 +112,17 @@ make docker-up
 
 | Service | URL |
 |---------|-----|
-| Frontend | http://localhost:3000 |
-| Backend API | http://localhost:8001 |
-| SurrealDB | ws://localhost:8000/rpc |
+| App and API (through Caddy) | http://localhost |
+| Grafana | http://localhost:3002 |
+| Prometheus | http://localhost:9090 |
+
+Caddy is the only service open to the network; Grafana and Prometheus listen on `127.0.0.1`. To reach
+the others from the host, for example the API docs at http://localhost:8001/docs, add the development
+override, which publishes them on `127.0.0.1` too:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+```
 
 ### 2b. Local development
 
@@ -122,18 +130,24 @@ Start only the databases, then run backend and frontend separately:
 
 ```bash
 # Start SurrealDB + Redis
-docker compose up -d surrealdb redis
+make dev-infra
 
 # Terminal 1 — Backend
 cd backend
-../backend/venv/bin/uvicorn server:app --reload --port 8001
+venv/bin/uvicorn server:app --reload --port 8001
 
 # Terminal 2 — Frontend
 cd new_frontend
 npm run dev
 ```
 
+The app is at http://localhost:3000. Ingestion (PDF and syllabus uploads) also needs the worker:
+`cd backend && venv/bin/celery -A app.tasks worker --loglevel=info`.
+
 ### Default users
+
+Created at startup when `ENV=development` (the default). Set `ENV=production` on any server other people
+can reach.
 
 | Email | Password | Role |
 |-------|----------|------|
@@ -178,10 +192,12 @@ npm run dev
 │   ├── OVERVIEW_REPORT.md # Stakeholder overview & status
 │   └── DEVELOPMENT_ROADMAP.md # Planned R&D features
 ├── docker-compose.yml     # Service orchestration
+├── docker-compose.dev.yml # Publishes service ports on 127.0.0.1 for development
 ├── docker-compose.gpu.yml # Optional self-hosted GPU stack (vLLM + llama.cpp)
 ├── Caddyfile              # Reverse proxy config
 ├── Makefile               # Common commands
-└── scripts/setup.sh       # Idempotent setup script
+├── monitoring/            # Prometheus and Grafana config
+└── scripts/               # Setup, backup/restore, test runner
 ```
 
 ## API Overview
@@ -211,24 +227,31 @@ See [`docs/API.md`](docs/API.md) for the full reference.
 make setup          # One-time setup (env, deps)
 make docker-up      # Build & start the full stack
 make docker-down    # Stop all services
-make test           # Run backend tests + frontend lint/build
+make dev-infra      # SurrealDB + Redis on 127.0.0.1 for local development
+make test           # Backup-script tests, backend tests, frontend lint + build
+make test-backend   # Backend tests only, against a throwaway SurrealDB (needs Docker)
+make test-backend ARGS="tests/test_course_access.py -v"
 make lint           # Lint backend (ruff) + frontend (eslint)
+make check-config   # Validate compose files, Caddyfile and route map
+make backup         # Back up the database and uploads (see docs/HOSTING.md)
 make deploy         # Pull published images & restart (server-side)
-make clean          # Stop containers, remove venv/node_modules
+make clean CONFIRM=yes  # DELETES the database volumes, venv and node_modules
 ```
 
 ## CI/CD
 
-GitHub Actions (public repo — free minutes). One workflow, `.github/workflows/ci.yml`, runs on PRs, pushes to `main`, and manual dispatch:
+GitHub Actions (public repo — free minutes). One workflow, `.github/workflows/ci.yml`, runs on PRs, pushes to `main`, `staging` and `dev`, and manual dispatch:
 
 | Job | Needs | Runs |
 |-----|-------|------|
 | `backend` | — | `ruff` + `pytest` against an in-memory SurrealDB container. |
 | `frontend` | — | `eslint` + production build (strict type check). |
 | `images` | `backend`, `frontend` | Builds both Docker images. On PRs it only builds. On `main` it pushes each to GHCR tagged `sha-<short>` only. |
+| `scripts`, `config` | — | `shellcheck` and backup-script tests; validates the compose files and the Caddyfile. |
+| `audit` | — | `pip-audit` and `npm audit`. Informational, never fails the run. |
 | `promote` | `images` | `main` only: retags both `sha-<short>` images as `latest` (`docker buildx imagetools create`). Runs only if every image built, so `latest` is never a mix of old and new. |
 
-A failing check means no image is published. A newer push to `main` cancels the older run, so an older run can't overwrite `latest`. Pushing needs `packages: write`, which is granted only to the `images` and `promote` jobs.
+A failing check means no image is published. Runs on `main` go one at a time, so an older run can't overwrite `latest`; if several pushes queue up, only the newest of them runs. Pushing needs `packages: write`, which is granted only to the `images` and `promote` jobs.
 
 Images:
 - `ghcr.io/vpk570/adaptive_learning-backend` (also used by `worker` and `beat`)
@@ -250,17 +273,20 @@ Auto-pull: add a cron entry or systemd timer running `make deploy`. To roll back
 TAG=sha-abc1234 make deploy
 ```
 
-Both `backend` and `frontend` define compose healthchecks; verify with `docker compose ps`. If the GHCR packages are private, run `docker login ghcr.io` with a `read:packages` token first.
+Every long-running service has a healthcheck; verify with `docker compose ps`. If the GHCR packages are private, run `docker login ghcr.io` with a `read:packages` token first.
 
 ### E2E tests (manual)
 
-The Playwright suite (`new_frontend/e2e`) is intentionally not wired into CI. To run it locally, start the stack via the local development flow (`surrealdb` + `redis` in Docker, backend on `:8001`, frontend `npm run dev`), set `ALLOW_SELF_REGISTRATION=true` and `EMBEDDING_DIM=1536` in `backend/.env`, then:
+The Playwright suite (`new_frontend/e2e`) is intentionally not wired into CI. Start the app with the local development flow above, set `EMBEDDING_DIM=1536` in `backend/.env`, then:
 
 ```bash
 cd new_frontend
 npx playwright install chromium
 npx playwright test
+E2E_BASE_URL=http://localhost:3100 npx playwright test   # frontend on another address
 ```
+
+Every request goes through the frontend, so `E2E_BASE_URL` (default `http://localhost:3000`) is the only address to set. The setup signs in as the development admin (`E2E_ADMIN_EMAIL` / `E2E_ADMIN_PASSWORD` for another one) and creates a student, a faculty member and two courses for the run. The courses are deleted afterwards; the `e2e-*@test.edu` accounts stay, so don't point it at production. Model answers are mocked, so no API key is needed.
 
 ## Environment Variables
 

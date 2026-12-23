@@ -9,11 +9,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same ref cancels the older run. On main this is what keeps
-# an older, slower run from pushing `latest` after a newer one.
+# One run at a time per ref, so on main an older, slower run can't move `latest` after a newer one.
 concurrency:
   group: ci-${{ github.ref }}
-  # only PR runs are superseded; every push to main must finish so its sha- image exists for rollback
+  # Only PR runs are cancelled part-way. On main a running build always finishes; if several pushes
+  # queue up behind it, GitHub keeps the newest, and the skipped ones get no sha- image.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -71,6 +71,12 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: new_frontend/package-lock.json
+
+      - uses: actions/cache@v6
+        with:
+          path: new_frontend/.next/cache
+          key: next-${{ hashFiles('new_frontend/package-lock.json') }}-${{ github.sha }}
+          restore-keys: next-${{ hashFiles('new_frontend/package-lock.json') }}-
 
       - run: npm ci
       - run: npm run lint
@@ -155,6 +161,53 @@ jobs:
             image="ghcr.io/vpk570/adaptive_learning-${name}"
             docker buildx imagetools create --tag "${image}:latest" "${image}:${short}"
           done
+
+  # Known vulnerabilities in dependencies. Informational: an advisory published overnight should not
+  # block an unrelated PR, so the steps never fail the run. Dependabot opens the upgrade PRs.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Python packages
+        continue-on-error: true
+        run: |
+          pip install pip-audit
+          pip-audit -r backend/requirements.txt
+
+      - name: npm packages (production only)
+        if: always()
+        continue-on-error: true
+        working-directory: new_frontend
+        run: npm audit --omit=dev --audit-level=high
+
+  # Compose files and the Caddyfile, checked the same way as `make check-config`.
+  config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compose files
+        run: |
+          cp backend/.env.example backend/.env
+          docker compose config -q
+          docker compose -f docker-compose.yml -f docker-compose.gpu.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml config -q
+      - name: Caddyfile
+        run: |
+          docker run --rm -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
   scripts:
     runs-on: ubuntu-latest

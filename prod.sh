@@ -35,8 +35,8 @@ install_caddy() {
 }
 
 wait_for_port() {
-    local port=$1 name=$2 max=$3
-    for i in $(seq 1 "$max"); do
+    local port=$1 max=$2
+    for _ in $(seq 1 "$max"); do
         if curl -sf "http://localhost:$port" >/dev/null 2>&1; then
             return 0
         fi
@@ -46,6 +46,7 @@ wait_for_port() {
 }
 
 cleanup() {
+    trap - EXIT INT TERM
     echo ""
     info "Shutting down..."
     [ -n "$CLOUDFLARED_PID" ] && kill "$CLOUDFLARED_PID" 2>/dev/null && info "Tunnel stopped"
@@ -54,6 +55,7 @@ cleanup() {
     wait 2>/dev/null
     rm -f "$CLOUDFLARED_LOG"
     info "Stopped. Docker services still running."
+    exit
 }
 trap cleanup EXIT INT TERM
 
@@ -66,6 +68,12 @@ command -v node         >/dev/null 2>&1 || { err "node is required";  exit 1; }
 command -v npm          >/dev/null 2>&1 || { err "npm is required";   exit 1; }
 command -v cloudflared  >/dev/null 2>&1 || install_cloudflared
 command -v caddy        >/dev/null 2>&1 || install_caddy
+
+# This script puts the app on a public URL.
+if ! grep -qiE '^ENV=["'"'"']?production' "$PROJECT_DIR/backend/.env"; then
+    warn "backend/.env does not set ENV=production: anyone with the URL can sign in as"
+    warn "admin@test.com with the documented development password."
+fi
 
 # ──────────────────────────────────────────────
 # 2. Frontend deps
@@ -93,8 +101,10 @@ export FRONTEND_UPSTREAM="localhost:3000"
 # ──────────────────────────────────────────────
 # 5. Start backend stack
 # ──────────────────────────────────────────────
-info "Starting backend services (SurrealDB, Redis, Backend, Worker)..."
-docker compose -f "$PROJECT_DIR/docker-compose.yml" up -d surrealdb redis backend worker
+# The dev override publishes the backend on 127.0.0.1:8001, where Caddy looks for it.
+info "Starting backend services (SurrealDB, Redis, Backend, Worker, Beat)..."
+docker compose -f "$PROJECT_DIR/docker-compose.yml" -f "$PROJECT_DIR/docker-compose.dev.yml" \
+    up -d surrealdb redis backend worker beat
 
 # ──────────────────────────────────────────────
 # 6. Free port 3000
@@ -107,16 +117,19 @@ docker compose -f "$PROJECT_DIR/docker-compose.yml" stop frontend 2>/dev/null ||
 info "Building frontend (NEXT_PUBLIC_API_URL='')..."
 cd "$FRONTEND_DIR"
 NEXT_PUBLIC_API_URL='' npm run build
+# The standalone server serves these files but the build does not copy them.
+rm -rf .next/standalone/.next/static
+cp -r .next/static .next/standalone/.next/static
 
 # ──────────────────────────────────────────────
 # 8. Start frontend server
 # ──────────────────────────────────────────────
 info "Starting frontend server..."
 cd "$FRONTEND_DIR"
-NEXT_PUBLIC_API_URL='' node .next/standalone/server.js &
+NEXT_PUBLIC_API_URL='' HOSTNAME=127.0.0.1 node .next/standalone/server.js &
 FRONTEND_PID=$!
 
-if wait_for_port 3000 "Frontend" 30; then
+if wait_for_port 3000 30; then
     info "Frontend ready on http://localhost:3000"
 else
     err "Frontend failed to start on port 3000"
@@ -130,7 +143,7 @@ info "Starting Caddy reverse proxy..."
 caddy run --config "$PROJECT_DIR/Caddyfile" --adapter caddyfile &
 CADDY_PID=$!
 
-if wait_for_port 8080 "Caddy" 10; then
+if wait_for_port 8080 10; then
     info "Caddy ready on http://localhost:8080"
 else
     err "Caddy failed to start on port 8080"
@@ -145,7 +158,7 @@ cloudflared tunnel --url http://localhost:8080 > "$CLOUDFLARED_LOG" 2>&1 &
 CLOUDFLARED_PID=$!
 
 URL=""
-for i in $(seq 1 20); do
+for _ in $(seq 1 20); do
     URL=$(grep -oP 'https://[a-z0-9-]+\.trycloudflare\.com' "$CLOUDFLARED_LOG" 2>/dev/null || true)
     [ -n "$URL" ] && break
     sleep 1

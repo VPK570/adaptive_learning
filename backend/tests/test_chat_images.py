@@ -206,3 +206,22 @@ def test_load_chat_images_rejects_sibling_prefix_dir(monkeypatch, tmp_path):
     assert _load_chat_images([str(sibling / "leak.png")]) is None
     assert _load_chat_images([str(root / ".." / "user10" / "leak.png")]) is None
     assert len(_load_chat_images([str(root / "ok.png")])) == 1
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_session_removes_only_its_own_images(surreal_db, env):
+    await _setup_courses()
+    with _user_lookup():
+        async with _client() as ac:
+            gone = (await _upload(ac, "owner@test.com", session="sess1")).json()["image_id"]
+            kept = (await _upload(ac, "owner@test.com", session="sess2")).json()["image_id"]
+            peers = (await _upload(ac, "peer@test.com", session="sess3")).json()["image_id"]
+            assert (env / gone).is_file()
+            # Someone else's session id must not delete anything.
+            await ac.delete("/chat-sessions/sess3", params={"course_code": "IMG101"}, headers=_auth("owner@test.com"))
+            r = await ac.delete("/chat-sessions/sess1", params={"course_code": "IMG101"}, headers=_auth("owner@test.com"))
+    assert r.status_code == 200
+    assert not (env / gone).exists()
+    assert (env / kept).is_file() and (env / peers).is_file()
+    rows = await surreal_db.query("SELECT VALUE image_id FROM chat_image")
+    assert sorted(rows) == sorted([kept, peers])

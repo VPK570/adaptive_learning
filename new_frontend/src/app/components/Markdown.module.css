@@ -1,0 +1,182 @@
+.prose {
+  max-width: 70ch;
+  font: var(--t-read);
+  overflow-wrap: anywhere;
+}
+
+.prose > * + * {
+  margin-top: 0.85em;
+}
+
+.prose h1,
+.prose h2,
+.prose h3,
+.prose h4 {
+  margin-top: 1.5em;
+  font: var(--t-heading);
+}
+
+.prose h1:first-child,
+.prose h2:first-child,
+.prose h3:first-child {
+  margin-top: 0;
+}
+
+.prose ul,
+.prose ol {
+  padding-left: 1.4em;
+}
+
+.prose li + li {
+  margin-top: 0.35em;
+}
+
+.prose li::marker {
+  color: var(--ink-3);
+}
+
+.prose strong {
+  font-weight: 650;
+}
+
+.prose a {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.prose blockquote {
+  padding-left: var(--s4);
+  border-left: 3px solid var(--rule);
+  color: var(--ink-2);
+}
+
+.prose hr {
+  border: none;
+  border-top: 1px solid var(--rule);
+}
+
+.prose table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font: var(--t-body);
+}
+
+.prose th,
+.prose td {
+  padding: 8px 20px 8px 0;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose th {
+  border-bottom: 2px solid var(--ink);
+  font: var(--t-label);
+}
+
+.prose code,
+.inline code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background-color: var(--paper-press);
+  font: 0.9em/1.5 var(--font-code);
+}
+
+.codeBlock {
+  position: relative;
+}
+
+.codeBlock pre {
+  padding: var(--s4);
+  overflow-x: auto;
+  border-radius: var(--r-block);
+  background-color: var(--paper-sunk);
+  border: 1px solid var(--rule);
+  font: 0.9375rem/1.6 var(--font-code);
+}
+
+.codeBlock pre code {
+  padding: 0;
+  background: none;
+  font: inherit;
+  overflow-wrap: normal;
+}
+
+.codeCopy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background-color: var(--paper-press);
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.codeCopy:hover {
+  color: var(--ink);
+}
+
+/* From your notes: the one other thing the highlighter marks. */
+.citation {
+  padding: 1px 5px;
+  border-radius: 2px;
+  background-color: var(--mark-yellow);
+  color: var(--ink);
+  font: 500 0.8125rem/1.5 var(--font-ui);
+  text-align: left;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+button.citation:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Long equations scroll instead of widening the page. */
+.prose :global(.katex),
+.inline :global(.katex) {
+  color: inherit;
+}
+
+.prose :global(.katex-display) {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 0;
+}
+
+.prose :global(.katex-error),
+.inline :global(.katex-error) {
+  color: var(--bad);
+}
+
+/* Short text inside a heading, button or card. */
+.line + .line {
+  display: block;
+  margin-top: 0.5em;
+}
+
+.inlinePre {
+  display: block;
+  margin: 0.5em 0;
+  padding: var(--s3);
+  overflow-x: auto;
+  border-radius: var(--r-control);
+  background-color: var(--paper-press);
+  font-size: 0.8em;
+  text-align: left;
+  white-space: pre;
+}
+
+.inlinePre code {
+  padding: 0;
+  background: none;
+}

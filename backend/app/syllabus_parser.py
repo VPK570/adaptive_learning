@@ -16,7 +16,7 @@ import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
 
-PARSER_VERSION = "syllabus-rules-v1"
+PARSER_VERSION = "syllabus-rules-v2"
 
 # ── Text normalisation ──────────────────────────────────────────────────────
 
@@ -79,10 +79,17 @@ class ParsedSyllabus:
 
 # ── Line classification ─────────────────────────────────────────────────────
 
-_MODULE_RE = re.compile(r"^(\s*)(?:Module|Unit)\s*[:\-.]?\s*(\d{1,2})\b[:.\-]?(.*)$", re.IGNORECASE)
-_HOURS_TAIL_RE = re.compile(r"^(.*?)\s*(\d{1,3})\s*(?:hours?|hrs?)\.?\s*$", re.IGNORECASE)
+# "Module:3", "MODULE - 3", "Unit No. 3", "UNIT-III". Roman numerals must be capitals and stand
+# alone, so "Unit X-ray" is not unit ten.
+_MODULE_RE = re.compile(
+    r"^(\s*)(?i:Module|Unit)(?i:\s+No\.?)?\s*[:\-.]?\s*"
+    r"(\d{1,2}|X?(?:IX|IV|VI{0,3}|I{1,3})|X)\b(?!-[a-z])[:.\-]?(.*)$"
+)
+_ROMAN = {"I": 1, "V": 5, "X": 10}
+_HOURS_TAIL_RE = re.compile(r"^(.*?)\s*[(\[]?\s*(\d{1,3})\s*(?:hours?|hrs?)\.?\s*[)\]]?\s*$", re.IGNORECASE)
 _HOURS_ANY_RE = re.compile(r"(\d{1,3})\s*(?:hours?|hrs?)\b\.?", re.IGNORECASE)
 _NUMBERED_RE = re.compile(r"^\s*(\d{1,2})[.)]\s+(.*)$")
+_CO_RE = re.compile(r"^\s*CO\s?-?\s?(\d{1,2})\s*([.:)\-]?)\s+(.*)$")  # "CO1: ...", "CO 1 - ..."
 _COURSE_ROW_RE = re.compile(
     r"^\s*([A-Z]{2,}[0-9]{2,}[A-Z0-9]*)\s+(.+?)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$"
 )
@@ -94,7 +101,7 @@ _SECTIONS: list[tuple[str, re.Pattern]] = [
     ("outcomes", re.compile(r"^Course\s+Outcomes?\s*(?:\(COs?\))?\s*:?$", re.I)),
     ("total_lecture", re.compile(r"^Total\s+Lecture\s+Hours?\s*:?.*$", re.I)),
     ("text_books", re.compile(r"^Text\s*Books?(?:\s*\(s\))?\s*:?$", re.I)),
-    ("reference_books", re.compile(r"^Reference\s+Books?(?:\s*\(s\))?\s*:?$", re.I)),
+    ("reference_books", re.compile(r"^(?:Reference\s+Books?(?:\s*\(s\))?|References)\s*:?$", re.I)),
     ("experiments", re.compile(r"^(?:Indicative\s+Experiments|List\s+of\s+(?:Experiments|Challenging Experiments.*))\s*:?$", re.I)),
     ("total_lab", re.compile(r"^Total\s+Laboratory\s+Hours?\s*:?.*$", re.I)),
     ("end", re.compile(r"^(?:Mode\s+of\s+(?:Evaluation|Assessment)|Recommended\s+by|Approved\s+by)\b.*$", re.I)),
@@ -119,15 +126,29 @@ def _first_int(s: str) -> int | None:
 
 # ── Numbered lists ──────────────────────────────────────────────────────────
 
-def _numbered_items(lines: list[str]) -> list[tuple[int, str]]:
-    """``1. foo`` items; un-numbered lines continue the previous item."""
+def _module_no(token: str) -> int:
+    if token.isdigit():
+        return int(token)
+    values = [_ROMAN[c] for c in token]
+    return sum(-v if v < nxt else v for v, nxt in zip(values, [*values[1:], 0]))
+
+
+def _numbered_items(lines: list[str], co: bool = False) -> list[tuple[int, str]]:
+    """``1. foo`` items; un-numbered lines continue the previous item. With ``co``,
+    ``CO1: foo`` starts an item too, if it is the next number and punctuated like the
+    first one (a wrapped line may begin with "CO2 emissions")."""
     items: list[list] = []
+    separator = None
     for line in lines:
         s = line.strip()
         if not s:
             continue
         m = _NUMBERED_RE.match(s)
-        if m:
+        cm = _CO_RE.match(s) if co and not m else None
+        if cm and int(cm.group(1)) == (items[-1][0] + 1 if items else 1) and separator in (None, cm.group(2)):
+            separator = cm.group(2)
+            items.append([int(cm.group(1)), cm.group(3)])
+        elif m:
             items.append([int(m.group(1)), m.group(2)])
         elif items:
             items[-1][1] += " " + s
@@ -194,8 +215,8 @@ def _parse_modules(lines: list[str]) -> list[Module]:
 
     for i in headers:
         m = _MODULE_RE.match(lines[i])
-        no = int(m.group(2))
-        rest = m.group(3).strip()
+        no = _module_no(m.group(2))
+        rest = m.group(3).strip().lstrip(":-. ")  # "Module 1 - Title"
         hours: int | None = None
         hm = _HOURS_TAIL_RE.match(rest)
         if hm:
@@ -309,7 +330,7 @@ def parse_syllabus(text: str) -> ParsedSyllabus | None:
     if not out.modules:
         return None
     out.objectives = [t for _, t in _numbered_items(buckets.get("objectives", []))]
-    out.outcomes = [{"co_no": n, "text": t} for n, t in _numbered_items(buckets.get("outcomes", []))]
+    out.outcomes = [{"co_no": n, "text": t} for n, t in _numbered_items(buckets.get("outcomes", []), co=True)]
     out.text_books = [t for _, t in _numbered_items(buckets.get("text_books", []))]
     out.reference_books = [t for _, t in _numbered_items(buckets.get("reference_books", []))]
     out.experiments = _parse_experiments(buckets.get("experiments", []))

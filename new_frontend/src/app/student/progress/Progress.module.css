@@ -1,260 +1,90 @@
-.container {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  padding-bottom: var(--space-8);
-}
-
-.header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.pageTitle {
-  font: var(--text-display-sm);
-  color: var(--color-on-background);
-  letter-spacing: -0.02em;
-}
-
-.pageSubtitle {
-  font: var(--text-body-lg);
-  color: var(--color-on-surface-variant);
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  gap: var(--s7) clamp(32px, 6vw, 88px);
+  align-items: start;
 }
 
 .sectionTitle {
-  font: var(--text-headline-md);
-  color: var(--color-on-background);
-  margin-bottom: var(--space-4);
+  font: var(--t-title);
 }
 
-.statsRow {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-6);
+.key {
+  max-width: 60ch;
+  margin-top: var(--s2);
+  color: var(--ink-2);
 }
 
-.middleRow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-6);
+.module {
+  margin-top: var(--s5);
+  padding-top: var(--s4);
+  border-top: 1px solid var(--rule);
 }
 
-.topicsColumn {
+.moduleTitle {
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.topics {
   display: flex;
-  flex-direction: column;
-}
-
-.topicsList {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-  background-color: var(--color-surface-container-low);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-md);
-  padding: var(--space-6);
-}
-
-.topicItem {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
-
-.topicItem + .topicItem {
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-outline-variant);
-}
-
-.topicText {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.courseTag {
-  font: var(--text-mono-md);
-  color: var(--color-on-surface-variant);
-}
-
-.actionLink {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex-shrink: 0;
-  font: var(--text-label-lg);
-  color: var(--color-primary);
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.actionLink:hover {
-  color: var(--color-primary-hover);
-}
-
-.emptyBox {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-3);
-}
-
-.errorBox {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-md);
-  background-color: var(--color-surface-container-low);
-  font: var(--text-body-md);
-  color: var(--color-on-surface-variant);
+  gap: var(--s3) var(--s6);
+  margin-top: var(--s2);
 }
 
-.retryBtn {
-  font: var(--text-label-lg);
-  padding: var(--space-2) var(--space-4);
-  border-radius: var(--radius-DEFAULT);
-  border: 1px solid var(--color-outline);
-  background: transparent;
-  color: var(--color-on-background);
-  cursor: pointer;
+.topic {
+  display: block;
+  padding: 2px 0;
+  font: 500 clamp(1.1875rem, 1rem + 0.6vw, 1.4375rem)/1.45 var(--font-read);
 }
 
-.retryBtn:hover:not(:disabled) {
-  border-color: var(--color-primary);
-  color: var(--color-primary);
+.topic:hover {
+  text-decoration: underline;
+  text-underline-offset: 5px;
 }
 
-.topicHeader {
+.pct {
+  margin-left: 8px;
+  color: var(--ink-3);
+  font: var(--t-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.pct strong {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.aside {
+  display: grid;
+  gap: var(--s6);
+}
+
+.rows {
+  margin-top: var(--s2);
+}
+
+.rows li {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: baseline;
+  gap: var(--s3);
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rule);
 }
 
-.topicName {
-  font: var(--text-body-lg);
-  color: var(--color-on-background);
-  font-weight: 500;
+.rows span {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.topicPercent {
-  font: var(--text-mono-md);
-  color: var(--color-on-surface-variant);
+.rows a {
+  flex-shrink: 0;
 }
 
-.skeletonList {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.skeletonRow {
-  height: 48px;
-  border-radius: var(--radius-md);
-  background: var(--color-surface-container);
-  animation: progressPulse 1.5s ease-in-out infinite;
-}
-
-.skeletonCards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: var(--space-3);
-}
-
-.skeletonCard {
-  height: 80px;
-  border-radius: var(--radius-md);
-  background: var(--color-surface-container);
-  animation: progressPulse 1.5s ease-in-out infinite;
-}
-
-/* Local keyframes: CSS Modules renames `pulse`, so the global one never matched. */
-@keyframes progressPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .skeletonRow,
-  .skeletonCard {
-    animation: none;
-  }
-}
-
-.emptyText {
-  font: var(--text-body-md);
-  color: var(--color-on-surface-variant);
-}
-
-.revisionSection {
-  display: flex;
-  flex-direction: column;
-}
-
-.revisionGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-4);
-}
-
-.revisionCard {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--space-6);
-  background-color: var(--color-surface-container-low);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-md);
-  gap: var(--space-4);
-  transition: border-color var(--transition-fast);
-}
-
-.revisionCard:hover {
-  border-color: var(--color-outline);
-}
-
-.revisionContent {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.revisionTitle {
-  font: var(--text-headline-sm);
-  color: var(--color-on-background);
-}
-
-.revisionNote {
-  font: var(--text-body-md);
-  color: var(--color-on-surface-variant);
-}
-
-@media (max-width: 1024px) {
-  .statsRow {
+@media (max-width: 1100px) {
+  .layout {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .middleRow {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .revisionGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 640px) {
-  .statsRow {
-    grid-template-columns: minmax(0, 1fr) !important;
-  }
-  .middleRow {
-    grid-template-columns: minmax(0, 1fr) !important;
   }
 }

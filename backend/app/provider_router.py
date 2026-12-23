@@ -19,6 +19,7 @@ from typing import Any, AsyncGenerator, Callable
 import httpx
 
 from app.config import settings
+from app.llm_json import safe_json_parse
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,67 @@ def _no_key_error(keyring: "KeyRing", context: str) -> ValueError:
     return ValueError(f"[{context}] No API key configured")
 
 
+# How long a key the provider refuses (revoked, invalid, out of credit) is left out of rotation.
+REJECTED_KEY_COOLDOWN = 600.0
+# Inputs per embeddings request; providers cap both the count and the total tokens.
+EMBED_BATCH_SIZE = 128
+
+
+def _key_rejected(status: int, body: str) -> bool:
+    """The provider refused this key, not this request. Gemini answers 400 for an invalid key."""
+    if status in (401, 402, 403):
+        return True
+    text = body.lower()
+    return status == 400 and ("api_key_invalid" in text or "api key not valid" in text)
+
+
+def _strip_thoughts(text: str) -> str:
+    return re.sub(r"<(thought|think)>.*?(?:</\1>|\Z)", "", text, flags=re.DOTALL).strip()
+
+
+class _ThoughtFilter:
+    """Drops ``<thought>``/``<think>`` sections from streamed text, also when a tag or the section
+    is split over several deltas. Reasoning can contain the full answer, so it must not be shown."""
+
+    _OPEN = re.compile(r"<(?:thought|think)>")
+    _CLOSE = re.compile(r"</(?:thought|think)>")
+    _TAGS = ("<thought>", "<think>", "</thought>", "</think>")
+
+    def __init__(self):
+        self._held = ""       # possible start of a tag, waiting for the next delta
+        self._inside = False
+
+    def feed(self, text: str) -> str:
+        buf, self._held = self._held + text, ""
+        out = ""
+        while True:
+            close = self._CLOSE.search(buf)
+            if self._inside:
+                if close is None:
+                    self._held = self._partial_tag(buf)
+                    return out
+                buf, self._inside = buf[close.end():], False
+                continue
+            start = self._OPEN.search(buf)
+            if close is not None and (start is None or close.start() < start.start()):
+                # Closes a section whose opening arrived in a delta flagged as thinking.
+                out, buf = "", buf[close.end():]
+                continue
+            if start is None:
+                self._held = self._partial_tag(buf)
+                return out + buf[:len(buf) - len(self._held)]
+            out, buf, self._inside = out + buf[:start.start()], buf[start.end():], True
+
+    def flush(self) -> str:
+        held, self._held = self._held, ""
+        return "" if self._inside else held
+
+    @classmethod
+    def _partial_tag(cls, buf: str) -> str:
+        i = buf.rfind("<")
+        return buf[i:] if i != -1 and any(t.startswith(buf[i:]) for t in cls._TAGS) else ""
+
+
 class KeyRing:
     """Round-robin key pool with per-key cooldown on 429."""
 
@@ -69,11 +131,25 @@ class KeyRing:
                 return key
         return min(self.keys, key=lambda k: self._cooldowns.get(k, now))
 
+    def has_ready_key(self) -> bool:
+        now = time.monotonic()
+        return any(now >= self._cooldowns.get(k, now) for k in self.keys)
+
+    def label(self, key: str | None) -> str:
+        """Names a key in logs without revealing any of it."""
+        return f"#{self.keys.index(key) + 1}/{len(self.keys)}" if key in self.keys else "none"
+
+    def report_rejected(self, key: str):
+        self._cooldowns[key] = time.monotonic() + REJECTED_KEY_COOLDOWN
+        logger.error("Key %s rejected by the provider; skipping it for %.0fs", self.label(key), REJECTED_KEY_COOLDOWN)
+
     def report_429(self, key: str):
+        if time.monotonic() < self._cooldowns.get(key, 0.0):
+            return  # requests already in flight when the limit hit: one event, one backoff step
         current = self._backoffs.get(key, 10.0)
         self._cooldowns[key] = time.monotonic() + current
         self._backoffs[key] = min(current * 2, 300.0)
-        logger.info("Key %s in cooldown for %.0fs (all keys: %d)", key[:12] + "...", current, len(self.keys))
+        logger.info("Key %s in cooldown for %.0fs (all keys: %d)", self.label(key), current, len(self.keys))
 
     def report_success(self, key: str):
         self._backoffs.pop(key, None)
@@ -177,7 +253,7 @@ class ProviderRouter:
                         keyring.report_success(key)
                     try:
                         return response.json()
-                    except json.JSONDecodeError:
+                    except ValueError:
                         body_preview = response.text[:500]
                         logger.error("[%s] 200 OK but non-JSON response: %s", context, body_preview)
                         raise
@@ -185,15 +261,20 @@ class ProviderRouter:
                 if response.status_code == 429:
                     if key:
                         keyring.report_429(key)
-                        logger.warning("[%s] 429 on key %s — rotating (attempt %d/3)", context, key[:12] + "...", attempt + 1)
+                        logger.warning("[%s] 429 on key %s — rotating (attempt %d/3)", context, keyring.label(key), attempt + 1)
                     last_error = ValueError(f"429: {body}")
-                    await asyncio.sleep(1)
+                    if attempt < 2 and not keyring.has_ready_key():
+                        await asyncio.sleep(1)
                     continue
+                if key and len(keyring.keys) > 1 and attempt < 2 and _key_rejected(response.status_code, body):
+                    keyring.report_rejected(key)
+                    if keyring.has_ready_key():
+                        continue
                 logger.error("[%s] attempt %d HTTP %d: %s", context, attempt + 1, response.status_code, body)
                 if 400 <= response.status_code < 500:
                     raise ValueError(f"{context} HTTP {response.status_code}: {body}")
                 raise httpx.HTTPStatusError(f"HTTP {response.status_code}", request=response.request, response=response)
-            except (httpx.TimeoutException, httpx.ConnectError, httpx.HTTPStatusError) as e:
+            except (httpx.TransportError, httpx.HTTPStatusError) as e:  # timeouts, refused or dropped connections, 5xx
                 last_error = e
                 if attempt < 2:
                     wait = 2 ** attempt
@@ -218,30 +299,56 @@ class ProviderRouter:
         context: str = "",
         allow_empty_key: bool = False,
     ) -> AsyncGenerator[bytes, None]:
-        key = keyring.get_key()
-        if key is None and not allow_empty_key:
-            raise _no_key_error(keyring, context)
-        async with self._client.stream(
-            "POST",
-            f"{base_url}{path}",
-            headers=headers_fn(key),
-            json=json_body,
-            timeout=timeout,
-        ) as response:
-            if response.status_code == 429:
+        """Response bytes. Until the first byte arrives a failure is retried, on another key after
+        a 429 or a rejected key; after that it is raised, since part of the answer is already out."""
+        last_error: Exception = ProviderTransientError(f"[{context}] stream failed")
+        for attempt in range(3):
+            key = keyring.get_key()
+            if key is None and not allow_empty_key:
+                raise _no_key_error(keyring, context)
+            started = False
+            try:
+                async with self._client.stream(
+                    "POST",
+                    f"{base_url}{path}",
+                    headers=headers_fn(key),
+                    json=json_body,
+                    timeout=httpx.Timeout(timeout, connect=10),
+                ) as response:
+                    if response.is_success:
+                        if key:
+                            keyring.report_success(key)
+                        async for chunk in response.aiter_bytes():
+                            started = True
+                            yield chunk
+                        return
+                    status = response.status_code
+                    body = (await response.aread()).decode("utf-8", errors="replace")[:300]
+            except httpx.TransportError as e:
+                error = ProviderTransientError(f"[{context}] {e.__class__.__name__}: {e}")
+                # A read timeout already used up the whole wait: don't make the student sit through more.
+                if started or attempt == 2 or isinstance(e, (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout)):
+                    raise error from e
+                last_error = error
+                await asyncio.sleep(2 ** attempt)
+                continue
+            logger.error("[%s] attempt %d HTTP %d on key %s: %s", context, attempt + 1, status, keyring.label(key), body)
+            if status == 429:
+                last_error = ProviderTransientError("429 rate limited")
                 if key:
                     keyring.report_429(key)
-                    logger.warning("[%s] 429 on key %s — streaming failed", context, key[:12] + "...")
-                raise ProviderTransientError("429 rate limited")
-            if not response.is_success:
-                body = await response.aread()
-                logger.error("[%s] HTTP %d: %s", context, response.status_code, body.decode()[:300])
-                error_cls = ProviderTransientError if response.status_code >= 500 else ValueError
-                raise error_cls(f"{context} failed: {body.decode()[:200]}")
-            if key:
-                keyring.report_success(key)
-            async for chunk in response.aiter_bytes():
-                yield chunk
+            elif status >= 500:
+                last_error = ProviderTransientError(f"{context} failed: {body[:200]}")
+            elif key and len(keyring.keys) > 1 and _key_rejected(status, body):
+                keyring.report_rejected(key)
+                last_error = ValueError(f"{context} failed: {body[:200]}")
+                if not keyring.has_ready_key():
+                    raise last_error
+            else:
+                raise ValueError(f"{context} failed: {body[:200]}")
+            if attempt < 2 and (status >= 500 or not keyring.has_ready_key()):
+                await asyncio.sleep(2 ** attempt)
+        raise last_error
 
     # ── Chat completions → Gemini ──
 
@@ -256,7 +363,8 @@ class ProviderRouter:
 
     @staticmethod
     def _extract_chat_content(data: dict) -> str:
-        content = data.get("choices", [{}])[0].get("message", {}).get("content")
+        choice = (data.get("choices") or [{}])[0] or {}
+        content = (choice.get("message") or {}).get("content")
         if content is None:
             logger.info("chat: no content in response — keys=%s", list(data.keys()))
             return ""
@@ -336,10 +444,14 @@ class ProviderRouter:
         state: dict[str, Any] = {"messages": messages, "provider": None, "model": model, "data": None}
         text: str | None = None
         error: str | None = None
+        cancelled = False
         try:
             text = await self._chat_inner(messages, model, temperature, max_tokens, images, seed,
                                           response_format, state)
             return text
+        except asyncio.CancelledError:  # caller's timeout, or the student stopped the answer
+            error, cancelled = "cancelled", True
+            raise
         except Exception as e:
             error = str(e)[:1000] or e.__class__.__name__
             raise
@@ -347,7 +459,7 @@ class ProviderRouter:
             await self._log_call(
                 purpose=purpose, log=log, messages=state["messages"], provider=state["provider"],
                 model=state["model"], temperature=temperature, max_tokens=max_tokens, started=started,
-                data=state["data"], text=text, error=error,
+                data=state["data"], text=text, error=error, background=cancelled,
             )
 
     async def _chat_inner(self, messages, model, temperature, max_tokens, images, seed, response_format,
@@ -398,7 +510,7 @@ class ProviderRouter:
         content = self._extract_chat_content(data)
         if not content:
             return ""
-        return re.sub(r"<thought>.*?</thought>", "", content, flags=re.DOTALL).strip()
+        return _strip_thoughts(content)
 
     async def stream(
         self,
@@ -431,10 +543,23 @@ class ProviderRouter:
         stats: dict[str, Any] = {"parts": [], "usage": None}
         error: str | None = None
         cancelled = False
+        yielded = False
         try:
-            async with self._llm_slots:
-                async for item in self._stream_inner(base_url, headers_fn, keyring, request_body, allow_empty,
-                                                     stats):
+            try:
+                async with self._llm_slots:
+                    async for item in self._stream_inner(base_url, headers_fn, keyring, request_body, allow_empty,
+                                                         stats):
+                        yielded = True
+                        yield item
+            except Exception as sh_err:
+                if (yielded or self._llm_provider != "self_hosted" or not self._self_hosted_fallback
+                        or not self._gemini_keys.keys):
+                    raise
+                logger.warning("Self-hosted stream failed (%s) — falling back to Gemini", sh_err)
+                keyring, resolved = self._gemini_keys, self._gemini_vision_model if images else self._gemini_model
+                request_body["model"] = resolved
+                async for item in self._stream_inner(self._gemini_base, self._gemini_headers, keyring,
+                                                     request_body, False, stats):
                     yield item
         except (GeneratorExit, asyncio.CancelledError):
             error, cancelled = "cancelled", True
@@ -452,6 +577,7 @@ class ProviderRouter:
     async def _stream_inner(self, base_url, headers_fn, keyring, request_body, allow_empty, stats: dict):
         buffer = ""
         decoder = codecs.getincrementaldecoder("utf-8")()
+        thoughts = _ThoughtFilter()
         async for raw in self._api_post_stream(
             base_url, "/chat/completions",
             headers_fn, keyring,
@@ -467,29 +593,42 @@ class ProviderRouter:
             while "\n" in buffer:
                 line, buffer = buffer.split("\n", 1)
                 line = line.strip()
-                if not line or not line.startswith("data: "):
+                if not line.startswith("data:"):
                     continue
-                data_str = line[6:]
+                data_str = line[5:].strip()
                 if data_str == "[DONE]":
+                    tail = thoughts.flush()
+                    if tail:
+                        stats["parts"].append(tail)
+                        yield {"type": "content", "content": tail}
                     return
                 try:
                     data = json.loads(data_str)
-                    if data.get("usage"):
-                        stats["usage"] = data
-                    choice = (data.get("choices") or [{}])[0]
-                    delta = choice.get("delta", {})
-                    extra = delta.get("extra_content", {})
-                    if extra.get("google", {}).get("thought"):
-                        yield {"type": "thinking", "content": delta.get("content", "")}
-                    elif "content" in delta and delta["content"]:
-                        content = delta["content"]
-                        if "</thought>" in content:
-                            content = content.split("</thought>", 1)[-1]
-                        if content:
-                            stats["parts"].append(content)
-                            yield {"type": "content", "content": content}
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(data, dict):
+                    continue
+                if data.get("error"):
+                    # Sent inside a 200 stream when generation breaks off: what came before is not
+                    # a complete answer.
+                    raise ProviderTransientError(f"provider error in stream: {str(data['error'])[:200]}")
+                if data.get("usage"):
+                    stats["usage"] = data
+                choice = (data.get("choices") or [{}])[0] or {}
+                delta = choice.get("delta") or {}
+                content = delta.get("content") or ""
+                google = (delta.get("extra_content") or {}).get("google") or {}
+                if google.get("thought"):
+                    yield {"type": "thinking", "content": content}
+                    continue
+                content = thoughts.feed(content)
+                if content:
+                    stats["parts"].append(content)
+                    yield {"type": "content", "content": content}
+        tail = thoughts.flush()  # the stream ended without [DONE]
+        if tail:
+            stats["parts"].append(tail)
+            yield {"type": "content", "content": tail}
 
     async def chat_with_schema(
         self,
@@ -504,8 +643,12 @@ class ProviderRouter:
         state: dict[str, Any] = {"messages": messages, "provider": None, "model": model, "data": None,
                                  "text": None}
         error: str | None = None
+        cancelled = False
         try:
             return await self._chat_with_schema_inner(messages, response_schema, model, max_tokens, state)
+        except asyncio.CancelledError:
+            error, cancelled = "cancelled", True
+            raise
         except Exception as e:
             error = str(e)[:1000] or e.__class__.__name__
             raise
@@ -513,7 +656,7 @@ class ProviderRouter:
             await self._log_call(
                 purpose=purpose, log=log, messages=state["messages"], provider=state["provider"],
                 model=state["model"], temperature=0.2, max_tokens=max_tokens, started=started,
-                data=state["data"], text=state["text"], error=error,
+                data=state["data"], text=state["text"], error=error, background=cancelled,
             )
 
     async def _chat_with_schema_inner(self, messages, response_schema, model, max_tokens,
@@ -576,14 +719,12 @@ class ProviderRouter:
         state["text"] = content
         if not content:
             raise ValueError("chat_with_schema: LLM returned empty response")
-        content = re.sub(r"<thought>.*?</thought>", "", content, flags=re.DOTALL).strip()
-        if content.startswith("```"):
-            first_nl = content.find("\n")
-            content = content[first_nl + 1:] if first_nl != -1 else content[3:]
-            if content.endswith("```"):
-                content = content[:-3]
-            content = content.strip()
-        return json.loads(content)
+        result = safe_json_parse(_strip_thoughts(content))
+        if result is None:
+            raise ValueError("chat_with_schema: LLM returned unparseable JSON")
+        if response_schema.get("type") == "object" and not isinstance(result, dict):
+            raise ValueError(f"chat_with_schema: expected a JSON object, got {type(result).__name__}")
+        return result
 
     # ── Embeddings ──
 
@@ -598,7 +739,8 @@ class ProviderRouter:
                 allow_empty_key=allow_empty,
             )
         except Exception as e:
-            if self._embedding_provider == "self_hosted" and self._self_hosted_fallback and self._or_keys.keys:
+            if (self._embedding_provider == "self_hosted" and self._self_hosted_fallback and self._or_keys.keys
+                    and self._same_embedding_model()):
                 logger.warning("Self-hosted %s failed (%s) — falling back to OpenRouter", context, e)
                 return await self._api_post(
                     self._or_base, "/embeddings",
@@ -608,17 +750,36 @@ class ProviderRouter:
                 )
             raise
 
+    def _same_embedding_model(self) -> bool:
+        """Vectors of different models are not comparable: falling back to another model would
+        search (or fill) the index with meaningless vectors, which is worse than failing."""
+        def name(model: str) -> str:
+            return (model or "").rsplit("/", 1)[-1].lower()
+        return name(self._self_hosted_embed_model or self._embedding_model) == name(self._embedding_model)
+
+    @staticmethod
+    def _embedding_rows(data: Any, expected: int) -> list[list[float]]:
+        """Vectors in input order, exactly one per input."""
+        rows = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError(f"No 'data' in response: {str(data)[:200]}")
+        if len(rows) != expected:
+            raise ValueError(f"expected {expected} embeddings, got {len(rows)}")
+        if all(isinstance(r.get("index"), int) for r in rows):
+            rows = sorted(rows, key=lambda r: r["index"])  # OpenAI-style responses may be unordered
+        return [r["embedding"] for r in rows]
+
     async def embed_text(self, text: str) -> list[float]:
         data = await self._embed_post([text], timeout=30, context="embed_text")
-        if "data" not in data:
-            raise ValueError(f"Missing 'data' key: {str(data)[:200]}")
-        return data["data"][0]["embedding"]
+        return self._embedding_rows(data, 1)[0]
 
     async def embed_text_batch(self, texts: list[str]) -> list[list[float]]:
-        data = await self._embed_post(texts, timeout=60, context="embed_text_batch")
-        if "data" not in data:
-            raise ValueError(f"Missing 'data' key: {str(data)[:200]}")
-        return [item["embedding"] for item in data["data"]]
+        vectors: list[list[float]] = []
+        for i in range(0, len(texts), EMBED_BATCH_SIZE):
+            part = texts[i:i + EMBED_BATCH_SIZE]
+            data = await self._embed_post(part, timeout=60, context="embed_text_batch")
+            vectors += self._embedding_rows(data, len(part))
+        return vectors
 
     async def embed_images(
         self,
@@ -674,12 +835,7 @@ class ProviderRouter:
                     total_kb = sum(len(i["image_b64"]) // 1024 for i in items)
                     raise ValueError(f"Batch too large ({total_kb}KB): {msg[:100]}")
                 raise
-        if "data" not in data:
-            raise ValueError(f"No 'data' in response: {str(data)[:200]}")
-        rows = data["data"]
-        if all(isinstance(r.get("index"), int) for r in rows):
-            rows = sorted(rows, key=lambda r: r["index"])  # OpenAI-style responses may be unordered
-        return [item["embedding"] for item in rows]
+        return self._embedding_rows(data, len(items))
 
     async def rerank(self, query: str, documents: list[str], top_n: int) -> list[dict[str, Any]]:
         if not settings.RERANK_URL:

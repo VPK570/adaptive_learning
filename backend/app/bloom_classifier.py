@@ -1,5 +1,6 @@
 """Classifies student questions into Bloom's Taxonomy levels via LLM."""
 
+from app.cache import TTLCache
 from app.llm_json import safe_json_parse
 from app.provider_router import router as client
 
@@ -30,7 +31,7 @@ Return ONLY a JSON array of integers (1-6). One entry per question, in the same 
 Questions:
 {text}"""
 
-_bloom_cache: dict[str, int] = {}
+_bloom_cache = TTLCache(ttl_seconds=24 * 3600, max_entries=5000)
 
 
 async def classify_bloom_level(question: str) -> int | None:
@@ -47,7 +48,7 @@ async def classify_bloom_level(question: str) -> int | None:
         cleaned = response.strip()
         level = int(cleaned)
         if 1 <= level <= 6:
-            _bloom_cache[question] = level
+            _bloom_cache.set(question, level)
             return level
     except (ValueError, TypeError):
         pass
@@ -58,8 +59,8 @@ async def classify_bloom_levels(questions: list[str]) -> list[int | None]:
     if not questions:
         return []
 
-    unclassified = [q for q in questions if q not in _bloom_cache]
-    results: dict[str, int] = {q: _bloom_cache[q] for q in questions if q in _bloom_cache}
+    results: dict[str, int] = {q: lvl for q in questions if (lvl := _bloom_cache.get(q)) is not None}
+    unclassified = [q for q in dict.fromkeys(questions) if q not in results]
 
     if unclassified:
         numbered = "\n".join(f"{i+1}. {q}" for i, q in enumerate(unclassified))
@@ -67,14 +68,15 @@ async def classify_bloom_levels(questions: list[str]) -> list[int | None]:
             response = await client.chat(
                 [{"role": "user", "content": CLASSIFY_BATCH_PROMPT.format(text=numbered)}],
                 temperature=0.1,
-                max_tokens=100,
+                max_tokens=max(100, 8 * len(unclassified)),
                 purpose="bloom",
             )
             parsed = safe_json_parse(response)
-            if isinstance(parsed, list):
+            # A list of another length can't be matched to its questions.
+            if isinstance(parsed, list) and len(parsed) == len(unclassified):
                 for q, level in zip(unclassified, parsed):
-                    if isinstance(level, int) and 1 <= level <= 6:
-                        _bloom_cache[q] = level
+                    if type(level) is int and 1 <= level <= 6:
+                        _bloom_cache.set(q, level)
                         results[q] = level
         except (ValueError, TypeError):
             pass

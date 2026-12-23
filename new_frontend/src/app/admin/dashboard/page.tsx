@@ -1,29 +1,35 @@
 "use client";
 
-import React, { useMemo, useState } from 'react';
-import { Search, Copy, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Copy, Plus, Search } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
-import StatTile from '@/app/components/StatTile';
-import DataTable from '@/app/components/DataTable';
-import Badge from '@/app/components/Badge';
 import AvatarOrInitials from '@/app/components/AvatarOrInitials';
-import Modal from '@/app/components/Modal';
+import DataTable from '@/app/components/DataTable';
 import FormField from '@/app/components/FormField';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import Modal from '@/app/components/Modal';
+import { useToast } from '@/app/components/ToastContext';
+import { Button, Loading, Notice, PageHead, Tag } from '@/app/components/ui';
 import { adminApi, type AdminUser } from '@/lib/api/admin';
 import { coursesApi } from '@/lib/api/courses';
 import type { Course } from '@/lib/api/types';
-import { useAuthStore } from '@/lib/store/authStore';
+import { copyText } from '@/lib/copyText';
 import { getErrorMessage } from '@/lib/errors';
-import { useToast } from '@/app/components/ToastContext';
+import { useAuthStore } from '@/lib/store/authStore';
+import BulkImportModal from './BulkImportModal';
+import LockoutsPanel from './LockoutsPanel';
+import RowMenu from './RowMenu';
 import styles from './Admin.module.css';
 
 type Role = 'student' | 'faculty' | 'admin';
-type TabKey = 'overview' | 'users' | 'courses';
+type TabKey = 'overview' | 'users' | 'courses' | 'lockouts';
 
 const ROLE_LABEL: Record<Role, string> = { student: 'Student', faculty: 'Faculty', admin: 'Admin' };
 const MIN_PASSWORD = 8;
 const MAX_NAME = 100;
+const PAGE_SIZE = 25;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function generatePassword(length = 12): string {
@@ -33,13 +39,14 @@ function generatePassword(length = 12): string {
   return Array.from(bytes, b => chars[b % chars.length]).join('');
 }
 
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
+/** `value`, once it has stopped changing for `ms`. */
+function useDebounced(value: string, ms = 300): string {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return settled;
 }
 
 function UserCell({ row }: { row: AdminUser }) {
@@ -55,21 +62,24 @@ function UserCell({ row }: { row: AdminUser }) {
 }
 
 const baseUserColumns = [
-  { key: 'name', label: 'User', render: (_val: string, row: AdminUser) => <UserCell row={row} /> },
-  { key: 'role', label: 'Role', render: (val: string) => <Badge variant="role" color={val}>{val}</Badge> },
+  { key: 'name', label: 'Name', render: (_val: string, row: AdminUser) => <UserCell row={row} /> },
+  { key: 'role', label: 'Role', render: (val: string) => ROLE_LABEL[val as Role] ?? val },
   {
     key: 'status', label: 'Status',
-    render: (val: string) => (
-      <span className={`${styles.statusDot} ${val === 'active' ? styles.active : styles.offline}`}>
-        {val === 'active' ? 'Active' : 'Disabled'}
-      </span>
-    ),
+    render: (val: string) => (val === 'active' ? 'Active' : <Tag tone="bad">Disabled</Tag>),
   },
 ];
 
 /* ---------------------------------------------------------------- modals */
 
-function AssignCoursesModal({ user, courses, onClose }: { user: AdminUser; courses: Course[]; onClose: () => void }) {
+function AssignCoursesModal({ user, courses, coursesLoading, coursesError, onRetryCourses, onClose }: {
+  user: AdminUser;
+  courses: Course[];
+  coursesLoading: boolean;
+  coursesError?: string;
+  onRetryCourses: () => void;
+  onClose: () => void;
+}) {
   const [edited, setEdited] = useState<string[] | null>(null);
   const [filter, setFilter] = useState('');
   const queryClient = useQueryClient();
@@ -84,10 +94,10 @@ function AssignCoursesModal({ user, courses, onClose }: { user: AdminUser; cours
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin-user-courses', user.id] });
       queryClient.invalidateQueries({ queryKey: ['courses'] });
-      showToast('Courses assigned', 'success');
+      showToast('Courses saved', 'success');
       onClose();
     },
-    onError: (err) => showToast(getErrorMessage(err, 'Failed to assign courses'), 'error'),
+    onError: (err) => showToast(getErrorMessage(err, 'Couldn’t assign courses'), 'error'),
   });
   const toggle = (code: string) => {
     setEdited(selected.includes(code) ? selected.filter(c => c !== code) : [...selected, code]);
@@ -100,13 +110,12 @@ function AssignCoursesModal({ user, courses, onClose }: { user: AdminUser; cours
   return (
     <Modal isOpen onClose={onClose} title={`Assign courses to ${user.name}`} busy={saveMutation.isPending}>
       <div className={styles.formStack}>
-        {isLoading ? (
-          <p className={styles.label} role="status">Loading courses...</p>
+        {isLoading || coursesLoading ? (
+          <Loading label="Loading courses" />
+        ) : coursesError ? (
+          <Notice onRetry={onRetryCourses}>{coursesError}</Notice>
         ) : isError ? (
-          <p className={styles.formError} role="alert">
-            {getErrorMessage(error, 'Could not load this user’s courses.')}{' '}
-            <button type="button" className={styles.linkBtn} onClick={() => refetch()}>Retry</button>
-          </p>
+          <Notice onRetry={() => refetch()}>{getErrorMessage(error, 'Couldn’t load this person’s courses.')}</Notice>
         ) : courses.length === 0 ? (
           <p className={styles.label}>No courses exist yet.</p>
         ) : (
@@ -138,7 +147,7 @@ function AssignCoursesModal({ user, courses, onClose }: { user: AdminUser; cours
                     />
                     <span className={styles.courseOptionName}>{c.course_name}</span>
                     <span className={styles.userEmail}>
-                      {c.course_code}{!c.owner_email && ' · No faculty yet'}
+                      {c.course_code}{!c.owner_email && ' (no faculty yet)'}
                     </span>
                   </label>
                 );
@@ -148,15 +157,15 @@ function AssignCoursesModal({ user, courses, onClose }: { user: AdminUser; cours
           </>
         )}
         <div className={styles.modalActions}>
-          <button type="button" onClick={onClose} className={styles.btnSecondary} disabled={saveMutation.isPending}>Cancel</button>
-          <button
-            type="button"
+          <Button onClick={onClose} disabled={saveMutation.isPending}>Cancel</Button>
+          <Button
+            variant="primary"
             onClick={() => saveMutation.mutate()}
-            disabled={isLoading || isError || saveMutation.isPending}
-            className={styles.btnPrimary}
+            disabled={isLoading || isError || coursesLoading || !!coursesError || saveMutation.isPending}
+            busy={saveMutation.isPending}
           >
-            {saveMutation.isPending ? 'Saving...' : 'Save'}
-          </button>
+            Save
+          </Button>
         </div>
       </div>
     </Modal>
@@ -177,17 +186,10 @@ function ConfirmModal({ title, message, confirmLabel, danger = false, pending, e
     <Modal isOpen onClose={onClose} title={title} busy={pending}>
       <div className={styles.formStack}>
         <p className={styles.confirmText}>{message}</p>
-        {error && <div className={styles.formError} role="alert">{error}</div>}
+        {error && <Notice>{error}</Notice>}
         <div className={styles.modalActions}>
-          <button type="button" onClick={onClose} className={styles.btnSecondary} disabled={pending}>Cancel</button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            disabled={pending}
-            className={danger ? styles.btnDanger : styles.btnPrimary}
-          >
-            {pending ? 'Working...' : confirmLabel}
-          </button>
+          <Button onClick={onClose} disabled={pending}>Cancel</Button>
+          <Button variant={danger ? 'danger' : 'primary'} onClick={onConfirm} busy={pending} disabled={pending}>{confirmLabel}</Button>
         </div>
       </div>
     </Modal>
@@ -222,19 +224,17 @@ function ChangeRoleModal({ user, onClose }: { user: AdminUser; onClose: () => vo
           </select>
         </div>
         {user.role === 'faculty' && role !== 'faculty' && (
-          <p className={styles.hint}>Courses this person owns stay assigned to them until you pick a new owner on the Courses tab.</p>
+          <p className={styles.hint}>Courses this person owns stay assigned to them until you pick a new owner under Courses.</p>
         )}
         {role === 'admin' && !unchanged && (
           <p className={styles.hint}>Admins can manage every user and course.</p>
         )}
         {mutation.isError && (
-          <div className={styles.formError} role="alert">{getErrorMessage(mutation.error, 'Failed to change role')}</div>
+          <Notice>{getErrorMessage(mutation.error, 'Couldn’t change role')}</Notice>
         )}
         <div className={styles.modalActions}>
-          <button type="button" onClick={onClose} className={styles.btnSecondary} disabled={mutation.isPending}>Cancel</button>
-          <button type="submit" disabled={unchanged || mutation.isPending} className={styles.btnPrimary}>
-            {mutation.isPending ? 'Saving...' : 'Change role'}
-          </button>
+          <Button onClick={onClose} disabled={mutation.isPending}>Cancel</Button>
+          <Button type="submit" variant="primary" busy={mutation.isPending} disabled={unchanged || mutation.isPending}>Change role</Button>
         </div>
       </form>
     </Modal>
@@ -253,8 +253,12 @@ function ResetPasswordModal({ user, onClose }: { user: AdminUser; onClose: () =>
   const tooShort = password.length < MIN_PASSWORD;
 
   const copy = async () => {
-    const ok = await copyText(password);
-    showToast(ok ? 'Password copied' : 'Could not copy. Select the password and copy it manually.', ok ? 'success' : 'error');
+    try {
+      await copyText(password);
+      showToast('Password copied', 'success');
+    } catch {
+      showToast('Couldn’t copy. Select the password and copy it yourself.', 'error');
+    }
   };
 
   return (
@@ -266,12 +270,10 @@ function ResetPasswordModal({ user, onClose }: { user: AdminUser; onClose: () =>
           </p>
           <div className={styles.passwordRow}>
             <code className={styles.passwordValue}>{password}</code>
-            <button type="button" className={styles.actionBtn} onClick={copy}>
-              <Copy size={14} aria-hidden="true" /> Copy
-            </button>
+            <Button onClick={copy}><Copy size={16} aria-hidden="true" />Copy</Button>
           </div>
           <div className={styles.modalActions}>
-            <button type="button" onClick={onClose} className={styles.btnPrimary}>Done</button>
+            <Button variant="primary" onClick={onClose}>Done</Button>
           </div>
         </div>
       ) : (
@@ -280,7 +282,7 @@ function ResetPasswordModal({ user, onClose }: { user: AdminUser; onClose: () =>
           onSubmit={e => { e.preventDefault(); setTouched(true); if (!tooShort) mutation.mutate(); }}
         >
           <p className={styles.confirmText}>
-            Set a new password for <strong>{user.email}</strong>. Their current password stops working right away.
+            Set a new password for <strong>{user.email}</strong>. Their current password stops working right away and they are signed out everywhere.
           </p>
           <div className={styles.passwordField}>
             <FormField
@@ -294,22 +296,14 @@ function ResetPasswordModal({ user, onClose }: { user: AdminUser; onClose: () =>
               error={touched && tooShort ? `Use at least ${MIN_PASSWORD} characters.` : undefined}
               hint="A random password is filled in. You can type your own."
             />
-            <button
-              type="button"
-              className={styles.actionBtn}
-              onClick={() => { setPassword(generatePassword()); setTouched(false); }}
-            >
-              <RefreshCw size={14} aria-hidden="true" /> Generate
-            </button>
+            <Button size="sm" onClick={() => { setPassword(generatePassword()); setTouched(false); }}>Make another</Button>
           </div>
           {mutation.isError && (
-            <div className={styles.formError} role="alert">{getErrorMessage(mutation.error, 'Failed to reset password')}</div>
+            <Notice>{getErrorMessage(mutation.error, 'Couldn’t reset password')}</Notice>
           )}
           <div className={styles.modalActions}>
-            <button type="button" onClick={onClose} className={styles.btnSecondary} disabled={mutation.isPending}>Cancel</button>
-            <button type="submit" disabled={mutation.isPending} className={styles.btnPrimary}>
-              {mutation.isPending ? 'Saving...' : 'Reset password'}
-            </button>
+            <Button onClick={onClose} disabled={mutation.isPending}>Cancel</Button>
+            <Button type="submit" variant="primary" busy={mutation.isPending} disabled={mutation.isPending}>Reset password</Button>
           </div>
         </form>
       )}
@@ -358,7 +352,7 @@ function CreateUserModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => 
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={close} title="Add user" busy={mutation.isPending}>
+    <Modal isOpen={isOpen} onClose={close} title="Add person" busy={mutation.isPending}>
       <form
         noValidate
         onSubmit={(e) => {
@@ -379,7 +373,7 @@ function CreateUserModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => 
           onChange={(e) => setEmail(e.target.value)}
           placeholder="user@university.edu"
           maxLength={254}
-          error={submitted ? emailError || undefined : undefined}
+          error={(submitted && emailError) || undefined}
         />
         <FormField
           label="Name (optional)"
@@ -411,20 +405,14 @@ function CreateUserModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => 
             hint={`At least ${MIN_PASSWORD} characters. Share it with the user privately.`}
             error={(submitted || password.length > 0) && passwordError ? passwordError : undefined}
           />
-          <button type="button" className={styles.actionBtn} onClick={() => setPassword(generatePassword())}>
-            <RefreshCw size={14} aria-hidden="true" /> Generate
-          </button>
+          <Button size="sm" onClick={() => setPassword(generatePassword())}>Make one up</Button>
         </div>
         {mutation.isError && (
-          <div className={styles.formError} role="alert">{getErrorMessage(mutation.error, 'Failed to create user')}</div>
+          <Notice>{getErrorMessage(mutation.error, 'Couldn’t create user')}</Notice>
         )}
         <div className={styles.modalActions}>
-          <button type="button" onClick={close} className={styles.btnSecondary} disabled={mutation.isPending}>
-            Cancel
-          </button>
-          <button type="submit" disabled={mutation.isPending} className={styles.btnPrimary}>
-            {mutation.isPending ? 'Adding...' : 'Add user'}
-          </button>
+          <Button onClick={close} disabled={mutation.isPending}>Cancel</Button>
+          <Button type="submit" variant="primary" busy={mutation.isPending} disabled={mutation.isPending}>Add person</Button>
         </div>
       </form>
     </Modal>
@@ -433,27 +421,34 @@ function CreateUserModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => 
 
 /* ---------------------------------------------------------------- page */
 
-const TABS: { key: TabKey; label: string; title: string; subtitle: string }[] = [
-  { key: 'overview', label: 'Overview', title: 'Admin dashboard', subtitle: 'Platform health and recent sign-ups.' },
-  { key: 'users', label: 'Users', title: 'Users', subtitle: 'Add people, change roles, reset passwords and control access.' },
-  { key: 'courses', label: 'Courses', title: 'Courses', subtitle: 'Every course on the platform and the faculty member who owns it.' },
-];
+const TABS: Record<TabKey, { title: string; lede: string }> = {
+  overview: { title: 'Overview', lede: 'Who’s here and what they’re using.' },
+  users: { title: 'People', lede: 'Add people, change roles, reset passwords and control access.' },
+  courses: { title: 'Courses', lede: 'Every course, and the faculty member who owns it.' },
+  lockouts: { title: 'Lockouts', lede: 'Failed sign-ins on record, and who is locked out right now.' },
+};
 
 type PendingStatus = { user: AdminUser };
 type PendingOwner = { course: Course; ownerEmail: string };
 
 export default function AdminDashboard() {
   const me = useAuthStore(s => s.user);
-  const [activeTab, setActiveTab] = useState<TabKey>('overview');
+  // The sidebar links here with ?tab=, so the section is whatever the URL says.
+  const tabParam = useSearchParams().get('tab') ?? '';
+  const activeTab: TabKey = Object.hasOwn(TABS, tabParam) ? (tabParam as TabKey) : 'overview';
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [assignUser, setAssignUser] = useState<AdminUser | null>(null);
   const [roleUser, setRoleUser] = useState<AdminUser | null>(null);
   const [passwordUser, setPasswordUser] = useState<AdminUser | null>(null);
   const [statusConfirm, setStatusConfirm] = useState<PendingStatus | null>(null);
   const [ownerConfirm, setOwnerConfirm] = useState<PendingOwner | null>(null);
+  const [signOutUser, setSignOutUser] = useState<AdminUser | null>(null);
+  const [showImport, setShowImport] = useState(false);
   const [userQuery, setUserQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | Role>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
   const [userSort, setUserSort] = useState<'newest' | 'name'>('newest');
+  const [page, setPage] = useState(0);
   const [courseQuery, setCourseQuery] = useState('');
   const queryClient = useQueryClient();
   const { showToast } = useToast();
@@ -463,9 +458,32 @@ export default function AdminDashboard() {
     queryFn: () => adminApi.getStats(),
     staleTime: 30_000,
   });
+  // Every user query starts with 'admin-users', so one invalidation refreshes all three.
+  const recentQuery = useQuery({
+    queryKey: ['admin-users', 'recent'],
+    queryFn: ({ signal }) => adminApi.listUsers({ limit: 5 }, signal),
+    staleTime: 30_000,
+  });
+  const facultyQuery = useQuery({
+    queryKey: ['admin-users', 'faculty'],
+    queryFn: ({ signal }) => adminApi.listUsers({ role: 'faculty', sort: 'name' }, signal),
+    enabled: activeTab === 'courses',
+    staleTime: 30_000,
+  });
+  const search = useDebounced(userQuery.trim());
+  const userParams = {
+    q: search || undefined,
+    role: roleFilter === 'all' ? undefined : roleFilter,
+    status: statusFilter === 'all' ? undefined : statusFilter,
+    sort: userSort,
+    limit: PAGE_SIZE,
+    offset: page * PAGE_SIZE,
+  };
   const usersQuery = useQuery({
-    queryKey: ['admin-users'],
-    queryFn: () => adminApi.listUsers(),
+    queryKey: ['admin-users', 'list', userParams],
+    queryFn: ({ signal }) => adminApi.listUsers(userParams, signal),
+    enabled: activeTab === 'users',
+    placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
   const coursesQuery = useQuery({
@@ -473,7 +491,12 @@ export default function AdminDashboard() {
     queryFn: ({ signal }) => coursesApi.list(signal),
     staleTime: 30_000,
   });
-  const users = useMemo(() => usersQuery.data ?? [], [usersQuery.data]);
+  const users = usersQuery.data?.users ?? [];
+  const usersTotal = usersQuery.data?.total ?? 0;
+  const pageCount = Math.max(1, Math.ceil(usersTotal / PAGE_SIZE));
+  // The last page can empty out (e.g. a user disabled while filtering by Active): step back.
+  if (usersQuery.data && !usersQuery.isPlaceholderData && page >= pageCount) setPage(pageCount - 1);
+  const filtered = !!search || roleFilter !== 'all' || statusFilter !== 'all';
   const courses = useMemo(() => coursesQuery.data ?? [], [coursesQuery.data]);
 
   const statusMutation = useMutation({
@@ -482,6 +505,14 @@ export default function AdminDashboard() {
       queryClient.invalidateQueries({ queryKey: ['admin-users'] });
       showToast(`${row.name} ${row.status === 'active' ? 'disabled' : 'enabled'}`, 'success');
       setStatusConfirm(null);
+    },
+  });
+
+  const signOutMutation = useMutation({
+    mutationFn: (row: AdminUser) => adminApi.signOutUser(row.id),
+    onSuccess: (_data, row) => {
+      showToast(`${row.name} was signed out everywhere`, 'success');
+      setSignOutUser(null);
     },
   });
 
@@ -505,47 +536,33 @@ export default function AdminDashboard() {
     {
       key: 'id',
       label: 'Actions',
+      actions: true,
       render: (_val: string, row: AdminUser) => {
         const self = isSelf(row);
         const busy = rowBusy(row);
         return (
-          <div className={styles.rowActions}>
-            {row.role === 'student' && (
-              <button type="button" onClick={() => setAssignUser(row)} className={styles.actionBtn} disabled={busy}>
-                Assign courses
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setRoleUser(row)}
-              className={styles.actionBtn}
-              disabled={self || busy}
-              title={self ? 'You can’t change your own role' : undefined}
-            >
-              Change role
-            </button>
-            <button type="button" onClick={() => setPasswordUser(row)} className={styles.actionBtn} disabled={busy}>
-              Reset password
-            </button>
-            <button
-              type="button"
-              onClick={() => { statusMutation.reset(); setStatusConfirm({ user: row }); }}
-              disabled={self || busy}
-              title={self ? 'You can’t disable your own account' : undefined}
-              className={`${styles.actionBtn} ${row.status === 'active' ? styles.actionDanger : ''}`}
-            >
-              {busy ? 'Saving...' : row.status === 'active' ? 'Disable' : 'Enable'}
-            </button>
-          </div>
+          <RowMenu
+            label={`Actions for ${row.name}`}
+            busy={busy}
+            note={self ? 'This is you. Change your password on your profile; another admin can change the rest.' : undefined}
+            items={self ? [] : [
+              ...(row.role === 'student' ? [{ label: 'Assign courses', onSelect: () => setAssignUser(row) }] : []),
+              { label: 'Change role', onSelect: () => setRoleUser(row) },
+              { label: 'Reset password', onSelect: () => setPasswordUser(row) },
+              { label: 'Sign out everywhere', onSelect: () => { signOutMutation.reset(); setSignOutUser(row); } },
+              {
+                label: row.status === 'active' ? 'Disable account' : 'Enable account',
+                danger: row.status === 'active',
+                onSelect: () => { statusMutation.reset(); setStatusConfirm({ user: row }); },
+              },
+            ]}
+          />
         );
       },
     },
   ];
 
-  const facultyUsers = useMemo(
-    () => users.filter(u => u.role === 'faculty').sort((a, b) => a.name.localeCompare(b.name)),
-    [users],
-  );
+  const facultyUsers = facultyQuery.data?.users ?? [];
 
   const courseColumns = [
     {
@@ -570,7 +587,7 @@ export default function AdminDashboard() {
             aria-label={`Owner of ${row.course_code}`}
             className={styles.ownerSelect}
             value={current}
-            disabled={saving || usersQuery.isLoading}
+            disabled={saving || !facultyQuery.data}
             onChange={(e) => {
               if (e.target.value === current) return;
               ownerMutation.reset();
@@ -588,16 +605,6 @@ export default function AdminDashboard() {
     },
   ];
 
-  const filteredUsers = useMemo(() => {
-    const q = userQuery.trim().toLowerCase();
-    const list = users.filter(u =>
-      (roleFilter === 'all' || u.role === roleFilter) &&
-      (!q || u.name?.toLowerCase().includes(q) || u.email?.toLowerCase().includes(q)),
-    );
-    if (userSort === 'name') return [...list].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-    return [...list].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-  }, [users, userQuery, roleFilter, userSort]);
-
   const filteredCourses = useMemo(() => {
     const q = courseQuery.trim().toLowerCase();
     return courses
@@ -605,107 +612,84 @@ export default function AdminDashboard() {
       .sort((a, b) => a.course_code.localeCompare(b.course_code));
   }, [courses, courseQuery]);
 
-  const recentUsers = useMemo(
-    () => [...users].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '')).slice(0, 5),
-    [users],
-  );
+  const tab = TABS[activeTab];
+  // A failed background refresh keeps showing the rows we have; only a failed first load is an error.
+  const usersError = usersQuery.isError && (!usersQuery.data || usersQuery.isPlaceholderData)
+    ? getErrorMessage(usersQuery.error, 'Couldn’t load users.') : undefined;
+  const recentError = recentQuery.isError && !recentQuery.data
+    ? getErrorMessage(recentQuery.error, 'Couldn’t load users.') : undefined;
+  const coursesError = coursesQuery.isError && !coursesQuery.data ? getErrorMessage(coursesQuery.error, 'Couldn’t load courses.') : undefined;
 
-  const statTiles = stats ? [
-    { icon: 'Users', value: String(stats.total_users), label: 'Total Users', accent: 'primary' },
-    { icon: 'Library', value: String(stats.total_courses), label: 'Total Courses', accent: 'tertiary' },
-    { icon: 'FileText', value: String(stats.total_documents), label: 'Docs Processed', accent: 'secondary' },
-    { icon: 'MessagesSquare', value: String(stats.total_conversations), label: 'AI Conversations', accent: 'primary-container' },
-  ] : [];
-
-  const tab = TABS.find(t => t.key === activeTab) ?? TABS[0];
-  const usersError = usersQuery.isError ? getErrorMessage(usersQuery.error, 'Could not load users.') : undefined;
-  const coursesError = coursesQuery.isError ? getErrorMessage(coursesQuery.error, 'Could not load courses.') : undefined;
-
-  const onTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-    e.preventDefault();
-    const idx = TABS.findIndex(t => t.key === activeTab);
-    const next = TABS[(idx + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length];
-    setActiveTab(next.key);
-    document.getElementById(`admin-tab-${next.key}`)?.focus();
-  };
-
+  const unowned = courses.filter(c => !c.owner_email);
   const statusTarget = statusConfirm?.user;
   const ownerTargetName = ownerConfirm?.ownerEmail
     ? (facultyUsers.find(f => f.email === ownerConfirm.ownerEmail)?.name || ownerConfirm.ownerEmail)
     : '';
 
   return (
-    <AppShell navRole="admin" activeNavKey="dashboard">
-      <div className={styles.container}>
-        <header className={styles.header}>
-          <h1 className={styles.pageTitle}>{tab.title}</h1>
-          <p className={styles.pageSubtitle}>{tab.subtitle}</p>
-        </header>
-
-        <div className={styles.tabList} role="tablist" aria-label="Admin sections" onKeyDown={onTabKeyDown}>
-          {TABS.map(t => (
-            <button
-              key={t.key}
-              id={`admin-tab-${t.key}`}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === t.key}
-              aria-controls={`admin-panel-${t.key}`}
-              tabIndex={activeTab === t.key ? 0 : -1}
-              className={`${styles.tabBtn} ${activeTab === t.key ? styles.tabActive : ''}`}
-              onClick={() => setActiveTab(t.key)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+    <AppShell role="admin" nav={activeTab}>
+      <PageHead
+        title={tab.title}
+        actions={activeTab === 'users' && (
+          <>
+            <Button onClick={() => setShowImport(true)}>Import CSV</Button>
+            <Button variant="primary" onClick={() => setShowCreateModal(true)}><Plus size={18} aria-hidden="true" />Add person</Button>
+          </>
+        )}
+      >
+        {tab.lede}
+      </PageHead>
 
         {activeTab === 'overview' && (
-          <div id="admin-panel-overview" role="tabpanel" aria-labelledby="admin-tab-overview" className={styles.panel}>
-            <section className={styles.statsRow} aria-busy={statsLoading || undefined}>
-              {statsLoading ? (
-                [1, 2, 3, 4].map(i => <div key={i} className={styles.skeletonTile} aria-hidden="true" />)
-              ) : statsError ? (
-                <p className={`${styles.formError} ${styles.fullRow}`} role="alert">
-                  Could not load platform stats.{' '}
-                  <button type="button" className={styles.linkBtn} onClick={() => refetchStats()}>Retry</button>
-                </p>
-              ) : (
-                statTiles.map(s => (
-                  <StatTile key={s.label} iconName={s.icon} value={s.value} label={s.label} trend="" accent={s.accent} />
-                ))
-              )}
-            </section>
+          <>
+            {statsLoading ? (
+              <Loading label="Loading totals" lines={2} />
+            ) : statsError && !stats ? (
+              <Notice onRetry={() => refetchStats()}>Couldn’t load the totals.</Notice>
+            ) : stats && (
+              <p className={styles.totals}>
+                <strong>{stats.total_users.toLocaleString()}</strong> people share <strong>{stats.total_courses.toLocaleString()}</strong> courses.
+                The tutor has read <strong>{stats.total_documents.toLocaleString()}</strong> documents and held{' '}
+                <strong>{stats.total_conversations.toLocaleString()}</strong> conversations.
+              </p>
+            )}
 
-            <section className={styles.usersSection}>
-              <h2 className={styles.sectionTitle}>Recent sign-ups</h2>
+            {unowned.length > 0 && (
+              <Notice tone="warn">
+                {unowned.length === 1 ? `${unowned[0].course_name} has` : `${unowned.length} courses have`} no faculty owner, so students can’t join.{' '}
+                <Link href="/admin/dashboard?tab=courses" className={styles.linkBtn}>Assign an owner</Link>
+              </Notice>
+            )}
+
+            <section className={styles.section}>
+              <div className={styles.sectionHead}>
+                <h2 className={styles.sectionTitle}>Newest people</h2>
+                <Link href="/admin/dashboard?tab=users" className={styles.linkBtn}>See everyone</Link>
+              </div>
               <DataTable
-                ariaLabel="Recent sign-ups"
+                ariaLabel="Newest people"
                 columns={baseUserColumns}
-                data={recentUsers}
+                data={recentQuery.data?.users ?? []}
                 rowKey={(u: AdminUser) => u.id}
-                isLoading={usersQuery.isLoading}
-                error={usersError}
-                onRetry={() => usersQuery.refetch()}
-                emptyMessage="No users yet."
+                isLoading={recentQuery.isLoading}
+                error={recentError}
+                onRetry={() => recentQuery.refetch()}
+                emptyMessage="No one yet."
                 skeletonRows={3}
-                onViewAll={users.length > 0 ? () => setActiveTab('users') : undefined}
-                viewAllLabel={`View all ${users.length} users`}
               />
             </section>
-          </div>
+          </>
         )}
 
         {activeTab === 'users' && (
-          <section id="admin-panel-users" role="tabpanel" aria-labelledby="admin-tab-users" className={styles.usersSection}>
+          <section className={styles.section} aria-label="People">
             <div className={styles.toolbar}>
               <div className={styles.searchBox}>
                 <Search size={16} aria-hidden="true" />
                 <input
                   type="search"
                   value={userQuery}
-                  onChange={e => setUserQuery(e.target.value)}
+                  onChange={e => { setUserQuery(e.target.value); setPage(0); }}
                   placeholder="Search by name or email"
                   aria-label="Search users"
                 />
@@ -714,7 +698,7 @@ export default function AdminDashboard() {
                 className={styles.toolbarSelect}
                 aria-label="Filter by role"
                 value={roleFilter}
-                onChange={e => setRoleFilter(e.target.value as 'all' | Role)}
+                onChange={e => { setRoleFilter(e.target.value as 'all' | Role); setPage(0); }}
               >
                 <option value="all">All roles</option>
                 <option value="student">Students</option>
@@ -723,39 +707,51 @@ export default function AdminDashboard() {
               </select>
               <select
                 className={styles.toolbarSelect}
+                aria-label="Filter by status"
+                value={statusFilter}
+                onChange={e => { setStatusFilter(e.target.value as typeof statusFilter); setPage(0); }}
+              >
+                <option value="all">Any status</option>
+                <option value="active">Active</option>
+                <option value="disabled">Disabled</option>
+              </select>
+              <select
+                className={styles.toolbarSelect}
                 aria-label="Sort users"
                 value={userSort}
-                onChange={e => setUserSort(e.target.value as 'newest' | 'name')}
+                onChange={e => { setUserSort(e.target.value as 'newest' | 'name'); setPage(0); }}
               >
                 <option value="newest">Newest first</option>
                 <option value="name">Name A–Z</option>
               </select>
-              <button type="button" onClick={() => setShowCreateModal(true)} className={`${styles.btnPrimary} ${styles.toolbarAction}`}>
-                + Add user
-              </button>
             </div>
-            {!usersQuery.isLoading && !usersQuery.isError && (
+            {usersQuery.data && !usersError && (
               <p className={styles.resultCount} aria-live="polite">
-                {filteredUsers.length === users.length
-                  ? `${users.length} user${users.length === 1 ? '' : 's'}`
-                  : `${filteredUsers.length} of ${users.length} users`}
+                {usersTotal} {filtered ? 'matching ' : ''}{usersTotal === 1 ? 'person' : 'people'}
               </p>
             )}
             <DataTable
               ariaLabel="Users"
               columns={userColumnsWithActions}
-              data={filteredUsers}
+              data={users}
               rowKey={(u: AdminUser) => u.id}
               isLoading={usersQuery.isLoading}
               error={usersError}
               onRetry={() => usersQuery.refetch()}
-              emptyMessage={users.length === 0 ? 'No users yet. Add the first one.' : 'No users match your filters.'}
+              emptyMessage={filtered ? 'No one matches those filters.' : 'No one yet. Add the first person.'}
             />
+            {pageCount > 1 && !usersError && (
+              <nav className={styles.pager} aria-label="Users pages">
+                <Button size="sm" onClick={() => setPage(p => Math.max(0, p - 1))} disabled={page === 0 || usersQuery.isPlaceholderData}>Previous</Button>
+                <span className={styles.label} aria-live="polite">Page {page + 1} of {pageCount}</span>
+                <Button size="sm" onClick={() => setPage(p => p + 1)} disabled={page + 1 >= pageCount || usersQuery.isPlaceholderData}>Next</Button>
+              </nav>
+            )}
           </section>
         )}
 
         {activeTab === 'courses' && (
-          <section id="admin-panel-courses" role="tabpanel" aria-labelledby="admin-tab-courses" className={styles.usersSection}>
+          <section className={styles.section} aria-label="Courses">
             <div className={styles.toolbar}>
               <div className={styles.searchBox}>
                 <Search size={16} aria-hidden="true" />
@@ -768,7 +764,10 @@ export default function AdminDashboard() {
                 />
               </div>
             </div>
-            {!coursesQuery.isLoading && !coursesQuery.isError && (
+            {facultyQuery.isError && !facultyQuery.data && (
+              <Notice onRetry={() => facultyQuery.refetch()}>Couldn’t load the faculty list, so owners can’t be changed.</Notice>
+            )}
+            {coursesQuery.data && (
               <p className={styles.resultCount} aria-live="polite">
                 {filteredCourses.length === courses.length
                   ? `${courses.length} course${courses.length === 1 ? '' : 's'}`
@@ -787,10 +786,22 @@ export default function AdminDashboard() {
             />
           </section>
         )}
-      </div>
+
+        {activeTab === 'lockouts' && (
+          <section className={styles.section} aria-label="Lockouts">
+            <LockoutsPanel />
+          </section>
+        )}
 
       {assignUser && (
-        <AssignCoursesModal user={assignUser} courses={courses} onClose={() => setAssignUser(null)} />
+        <AssignCoursesModal
+          user={assignUser}
+          courses={courses}
+          coursesLoading={coursesQuery.isLoading}
+          coursesError={coursesError}
+          onRetryCourses={() => coursesQuery.refetch()}
+          onClose={() => setAssignUser(null)}
+        />
       )}
       {roleUser && <ChangeRoleModal user={roleUser} onClose={() => setRoleUser(null)} />}
       {passwordUser && <ResetPasswordModal user={passwordUser} onClose={() => setPasswordUser(null)} />}
@@ -799,14 +810,26 @@ export default function AdminDashboard() {
         <ConfirmModal
           title={statusTarget.status === 'active' ? `Disable ${statusTarget.name}?` : `Enable ${statusTarget.name}?`}
           message={statusTarget.status === 'active'
-            ? `${statusTarget.email} won't be able to sign in until you enable the account again.`
+            ? `${statusTarget.email} won’t be able to sign in until you enable the account again.`
             : `${statusTarget.email} will be able to sign in again.`}
           confirmLabel={statusTarget.status === 'active' ? 'Disable' : 'Enable'}
           danger={statusTarget.status === 'active'}
           pending={statusMutation.isPending}
-          error={statusMutation.isError ? getErrorMessage(statusMutation.error, 'Failed to update user') : undefined}
+          error={statusMutation.isError ? getErrorMessage(statusMutation.error, 'Couldn’t update user') : undefined}
           onConfirm={() => statusMutation.mutate(statusTarget)}
           onClose={() => setStatusConfirm(null)}
+        />
+      )}
+
+      {signOutUser && (
+        <ConfirmModal
+          title={`Sign ${signOutUser.name} out everywhere?`}
+          message={`Every device where ${signOutUser.email} is signed in has to sign in again. Their password stays the same; reset it instead if someone else may know it.`}
+          confirmLabel="Sign out everywhere"
+          pending={signOutMutation.isPending}
+          error={signOutMutation.isError ? getErrorMessage(signOutMutation.error, 'Couldn’t sign the user out') : undefined}
+          onConfirm={() => signOutMutation.mutate(signOutUser)}
+          onClose={() => setSignOutUser(null)}
         />
       )}
 
@@ -819,12 +842,13 @@ export default function AdminDashboard() {
           confirmLabel={ownerConfirm.ownerEmail ? 'Transfer' : 'Unassign'}
           danger={!ownerConfirm.ownerEmail}
           pending={ownerMutation.isPending}
-          error={ownerMutation.isError ? getErrorMessage(ownerMutation.error, 'Failed to update course owner') : undefined}
+          error={ownerMutation.isError ? getErrorMessage(ownerMutation.error, 'Couldn’t update course owner') : undefined}
           onConfirm={() => ownerMutation.mutate(ownerConfirm)}
           onClose={() => setOwnerConfirm(null)}
         />
       )}
 
+      {showImport && <BulkImportModal onClose={() => setShowImport(false)} />}
       <CreateUserModal isOpen={showCreateModal} onClose={() => setShowCreateModal(false)} />
     </AppShell>
   );

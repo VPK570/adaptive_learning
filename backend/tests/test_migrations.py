@@ -192,6 +192,19 @@ async def test_stale_lock_is_broken(fresh):
     assert await mig.migrate(fresh, [M1], lock_timeout=5) == [1]
 
 
+@pytest.mark.asyncio
+async def test_lock_stays_fresh_during_a_long_run(fresh, monkeypatch):
+    """A reindex can outlast LOCK_STALE_SECONDS; another runner must not break its lock."""
+    monkeypatch.setattr(mig, "LOCK_STALE_SECONDS", 1)
+    monkeypatch.setattr(mig, "LOCK_RENEW_SECONDS", 0.2)
+    await mig.bootstrap(fresh)
+    async with mig.migration_lock(fresh, 5):
+        await asyncio.sleep(1.5)
+        with pytest.raises(mig.MigrationLockError):
+            await mig.acquire_lock(fresh, "other", timeout=0.5, poll=0.1)
+    await mig.acquire_lock(fresh, "other", timeout=1)
+
+
 # ------------------------------------------------------------------ startup check
 
 @pytest_asyncio.fixture

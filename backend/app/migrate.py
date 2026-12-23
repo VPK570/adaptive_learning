@@ -24,6 +24,8 @@ import socket
 import sys
 import time
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from app.config import settings
@@ -38,6 +40,7 @@ HNSW_INDEXES = {
 }
 LOCK_RECORD = "schema_lock:migrate"
 LOCK_STALE_SECONDS = 30 * 60
+LOCK_RENEW_SECONDS = 60
 _DIM_RE = re.compile(r"\bHNSW\s+DIMENSION\s+(\d+)", re.IGNORECASE)
 
 
@@ -179,6 +182,31 @@ async def release_lock(db, owner: str) -> None:
         logger.exception("Could not release the migration lock (owner %s)", owner)
 
 
+async def _renew_lock(db, owner: str) -> None:
+    """Keep the lock fresh: re-embedding a large corpus takes longer than LOCK_STALE_SECONDS,
+    and another runner would break the lock half way through."""
+    while True:
+        await asyncio.sleep(LOCK_RENEW_SECONDS)
+        try:
+            await _run_retrying(db, f"UPDATE {LOCK_RECORD} SET acquired_at = time::now() WHERE owner = $owner",
+                                {"owner": owner})
+        except Exception:
+            logger.warning("Could not renew the migration lock (owner %s)", owner, exc_info=True)
+
+
+@asynccontextmanager
+async def migration_lock(db, timeout: float) -> AsyncIterator[None]:
+    owner = _owner()
+    await acquire_lock(db, owner, timeout=timeout)
+    renewer = asyncio.create_task(_renew_lock(db, owner))
+    try:
+        yield
+    finally:
+        renewer.cancel()
+        await asyncio.gather(renewer, return_exceptions=True)
+        await release_lock(db, owner)
+
+
 async def probe_dimension() -> int:
     """EMBEDDING_DIM when set, else one live embedding call."""
     if settings.EMBEDDING_DIM > 0:
@@ -205,9 +233,7 @@ async def migrate(
     """Apply pending migrations in order under the lock. Returns the versions applied."""
     migrations = load_migrations() if migrations is None else migrations
     await bootstrap(db)
-    owner = _owner()
-    await acquire_lock(db, owner, timeout=lock_timeout)
-    try:
+    async with migration_lock(db, lock_timeout):
         # Read state only once we hold the lock: another runner may have just finished.
         pending = pending_migrations(await applied_migrations(db), migrations)
         if not pending:
@@ -247,8 +273,6 @@ async def migrate(
             logger.info("Applied migration %04d_%s", mig.version, mig.name)
             done.append(mig.version)
         return done
-    finally:
-        await release_lock(db, owner)
 
 
 async def verify_dimension(db, expected: int | None) -> int:
@@ -377,10 +401,8 @@ async def reindex(db, dim: int, *, batch_size: int = 64, lock_timeout: float = 3
                           f"Fix the embedding provider config before reindexing.")
 
     migrations = load_migrations()
-    owner = _owner()
     await bootstrap(db)
-    await acquire_lock(db, owner, timeout=lock_timeout)
-    try:
+    async with migration_lock(db, lock_timeout):
         applied = await applied_migrations(db)
         if not applied or pending_migrations(applied, migrations):
             raise SchemaError("Apply pending migrations (`python -m app.migrate`) before reindexing.")
@@ -403,8 +425,6 @@ async def reindex(db, dim: int, *, batch_size: int = 64, lock_timeout: float = 3
         report = await verify_reindex(db, dim, counts)
         logger.info("Reindex verified: %s", report)
         return report
-    finally:
-        await release_lock(db, owner)
 
 
 # --------------------------------------------------------------------- CLI

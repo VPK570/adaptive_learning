@@ -58,11 +58,12 @@ def build_messages(question: str, course_ctx: dict, previous_turn: str = "") -> 
 
 
 def parse_label(raw: str | None) -> str | None:
-    data = safe_json_parse(raw or "")
+    # exact: a chatty reply is a failure (fail closed), never something to dig a label out of.
+    data = safe_json_parse(raw or "", exact=True)
     if not isinstance(data, dict):
         return None
     label = data.get("label")
-    return label if label in LABELS else None
+    return label if isinstance(label, str) and label in LABELS else None
 
 
 async def classify(question: str, course_ctx: dict, previous_turn: str = "") -> str | None:

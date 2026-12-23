@@ -159,12 +159,17 @@ async def _backoff(attempt: int) -> None:
 
 
 def _statement_errors(raw: Any) -> list[str]:
+    """Errors of every statement of a query_raw() reply; empty only if all of them succeeded.
+
+    db.query() is no use for a transaction: it checks the first statement (BEGIN) only, so a
+    rolled-back award would look committed."""
     if isinstance(raw, dict) and raw.get("error"):
         return [str(raw["error"])]
     results = raw.get("result") if isinstance(raw, dict) else None
-    if not isinstance(results, list):
-        return [str(raw)] if raw else []
-    return [str(r.get("result")) for r in results if isinstance(r, dict) and r.get("status") == "ERR"]
+    if not isinstance(results, list) or not results:
+        return [f"unexpected response from database: {raw!r}"]
+    return [str(r.get("result") if isinstance(r, dict) else r) for r in results
+            if not isinstance(r, dict) or r.get("status") != "OK"]
 
 
 def plan_award(row: dict, kind: str, points: int, cap_exempt: bool, today: date) -> dict:
@@ -362,10 +367,13 @@ async def _badge_met(code: str, user_id: str, course_code: str, row: dict, ctx: 
     if code == "perfect_quiz":
         return bool(ctx.get("perfect_quiz"))
     if code in ("first_quiz", "quiz_10"):
-        # First attempts only (saved from a quiz_draft): retakes don't count toward quiz badges.
+        # First attempts only: retakes don't count toward quiz badges. A retake has retake_of
+        # set; older retakes (before retakes used drafts) carry a `quiz:` draft_id instead.
+        # A quiz saved with every question blank wasn't taken.
         n = await _count(
-            "SELECT count() AS n FROM quiz WHERE user_id = $uid AND course_code = $cc "
-            "AND string::starts_with(draft_id ?? '', 'quiz_draft:') GROUP ALL", p,
+            "SELECT count() AS n FROM quiz WHERE user_id = $uid AND course_code = $cc AND retake_of = NONE "
+            "AND string::starts_with(draft_id ?? '', 'quiz_draft:') "
+            "AND array::len((questions ?? [])[WHERE user_answer_index >= 0]) > 0 GROUP ALL", p,
         )
         return n >= (1 if code == "first_quiz" else 10)
     if code == "flashcards_50":

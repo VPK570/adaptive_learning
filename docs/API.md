@@ -69,7 +69,9 @@ Form fields:
 
 Response: same as `TokenResponse` above.
 
-> **Note:** JWT tokens are validated on every request via auth middleware. Protected routes require a valid Bearer token.
+Brute-force throttle: after `LOGIN_MAX_FAILURES` (default 8) failed attempts for one email from one client IP within `LOGIN_LOCKOUT_SECONDS` (default 900), that pair gets `429` with a `Retry-After` header until the window passes. A looser per-IP ceiling (`LOGIN_MAX_FAILURES_PER_IP`, default 200, sized for campus NAT) stops password spraying across accounts. A successful login clears the account's counter. Unknown emails cost the same bcrypt time as a wrong password, so response time does not reveal which accounts exist.
+
+> **Note:** JWT tokens are validated on every request via auth middleware. Protected routes require a valid Bearer token. Tokens carry `iat`; a token issued before the user's last password change (self-service or admin reset) is rejected with `401`, so a password change signs out every other session. The chat WebSocket re-checks this (and expiry/deactivation) before each query.
 
 ### Ingestion
 
@@ -90,6 +92,8 @@ Response:
 }
 ```
 Poll `GET /tasks/{task_id}` for progress and final chunk counts.
+
+Errors (also for `POST`/`PUT /curriculum`): `400` not a PDF, damaged, or needs a password to open; `404` unknown course; `413` over 15 MB or 2000 pages; `415` wrong content type; `503` the task queue is unreachable (nothing was stored, try again). A PDF with no readable text or images fails its task.
 
 **`POST /curriculum`**
 
@@ -118,11 +122,11 @@ The pending draft: `{draft_id, course_code, doc_title, status, method, created_a
 
 **`DELETE /materials/{course_code}`**
 
-Delete an ingested material document and its text/image chunks. Query param: `filename`. Requires `faculty` or `admin` role.
+Delete an ingested material document and its text/image chunks. Query param: `filename`. A curriculum with the same title is not touched. `404` if the course has no such material. Requires `faculty` or `admin` role.
 
 **`DELETE /curriculum/{course_code}`**
 
-Delete an ingested curriculum document, its chunks, the live modules/topics/prerequisites/outcomes and any draft. Query param: `filename`. Requires `faculty` or `admin` role.
+Delete an ingested curriculum document, its chunks, the live modules/topics/prerequisites/outcomes and any draft. Query param: `filename`. `404` (and nothing is deleted) if the course has no such curriculum. Requires `faculty` or `admin` role.
 
 ---
 
@@ -191,15 +195,15 @@ Same response shape, but the learner model picks the topic and Bloom levels: ove
 
 **`GET /review/due`**
 
-Query param `course_code`. Returns `{ "due": [{topic, mastery, overdue_days, bloom_level}], "recommended": {topic, reason, bloom_levels, mastery, frontier_bloom} }`.
+Query param `course_code`. Returns `{ "due": [{topic, mastery, overdue_days, bloom_level, bloom_levels}], "recommended": {topic, reason, bloom_levels, mastery, frontier_bloom} }`.
 
 **`POST /quiz/save`**
 
-Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answer_index`), and `quiz_id` (the `quiz_draft:*` id for a first attempt, or a saved `quiz:*` id for a retake). The **server grades** against its stored answer key and only then updates knowledge state (BKT + forgetting; retakes count as weaker evidence). `score` / `is_correct` sent by the client are ignored. A request without `quiz_id` is rejected (400); a second save of the same draft gets 409. Response: `{id, status, score, total, questions, rewards}` with server-graded questions; `rewards` is the XP summary (see Rewards).
+Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answer_index`), and `quiz_id` (the `quiz_draft:*` id of the attempt: a newly generated quiz, or a retake started with `POST /quiz/saved/{quiz_id}/retake`). A `quiz:*` id gets `409`. The **server grades** against its stored answer key and only then updates knowledge state (BKT + forgetting; retakes count as weaker evidence). `score` / `is_correct` sent by the client are ignored. A request without `quiz_id` is rejected (400); saving is idempotent per draft: a repeat (e.g. a retry after a lost response) returns the stored result with `rewards: null` and changes nothing. Response: `{id, status, score, total, questions, rewards}` with server-graded questions; `rewards` is the XP summary (see Rewards).
 
 **`POST /quiz/answer`**
 
-Body `{quiz_id, q_index, answer_index}`. Grades one question and reveals its key and explanation. On a first attempt the first answer is locked and logged once as a `quiz_question_answered` learning event with the server-measured time since the previous answer (or since generation). Earns no XP by itself: XP comes from the graded save.
+Body `{quiz_id, q_index, answer_index}`. Grades one question and reveals its key and explanation. `quiz_id` must be a `quiz_draft:*` attempt (a saved `quiz:*` id gets `409`: start a retake first). The first answer to each question is locked (first attempts and retakes alike, so a revealed key can't be used to change it) and logged once as a `quiz_question_answered` learning event with the server-measured time since the previous answer (or since generation). Earns no XP by itself: XP comes from the graded save.
 
 **`GET /quiz/saved`**
 
@@ -220,6 +224,14 @@ Response: JSON array:
   }
 ]
 ```
+
+**`GET /quiz/saved/{quiz_id}`**
+
+Questions of one saved quiz, without the answer key: `{quiz_id, topic, bloom_levels, questions}`. Read-only preview; answering needs a retake.
+
+**`POST /quiz/saved/{quiz_id}/retake`**
+
+Start a retake: creates a new `quiz_draft` with the same questions (answer key kept server-side) and returns `{quiz_id, topic, bloom_levels, questions}` with the draft's id. Answer and save it like a first attempt. A saved retake is stored with `retake_of` set; it feeds knowledge tracing as weaker evidence (`quiz_retake`), earns XP only for questions never answered correctly before, and does not count toward quiz badges. A quiz saved with every question blank earns nothing and counts toward no streak or badge.
 
 **`DELETE /quiz/saved/{quiz_id}`**
 
@@ -271,7 +283,7 @@ One card as the student rates it: `{card_index, rating: "again"|"good", session_
 
 **`POST /flashcards/saved/{set_id}/record`**
 
-Record a flashcard study session (updates the set's totals). `results` is optional; when provided, each card is handled like a `/review` call in `session_id` (cards already reviewed in that session are skipped). The study page sends cards one by one through `/review` and then calls `/record` without `results`.
+Record a flashcard study session (updates the set's totals). `results` is optional; when provided, each card is handled like a `/review` call in `session_id` (cards already reviewed in that session are skipped). A `session_id` counts toward the totals once per set, however often it is sent. The study page sends cards one by one through `/review` and then calls `/record` without `results`.
 ```json
 {
   "known_count": 4,
@@ -486,7 +498,8 @@ Delete all messages in the session. Query param: `course_code`.
 
 **`GET /chat-history`**
 
-Get chat history for a session. Query params: `course_code`, `session_id`.
+Get chat history for a session. Query params: `course_code`, `session_id`. Assistant messages carry
+`sources`: what the answer cites, as in the socket's `cited_sources` (`source_title`, `page`, `file_url`, ...).
 
 **`POST /chat-history`**
 
@@ -518,11 +531,11 @@ Get current user's mastery, topic breakdown, and study progress for a course. Qu
 
 Get course analytics. Query param: `course_code` (default: `"BAECE102"`). Requires `faculty` or `admin` role.
 
-Returns aggregated analytics (query counts, activity, etc.). Includes `feedback`: overall helpful percentage and `by_topic` breakdown of rated assistant answers.
+Returns aggregated, anonymous analytics (query counts, activity, etc.). `weak_topics` are syllabus topics without materials that students have asked about (most asked first); `suggested_revision` are those without materials that nobody has asked about. Includes `feedback`: overall helpful percentage and `by_topic` breakdown of rated assistant answers.
 
 **`GET /analytics/unanswered`**
 
-Get unanswered/hard questions. Query param: `course_code`. Requires `faculty` or `admin` role.
+Get unanswered/hard questions, newest first, at most 500. Query param: `course_code`. Requires `faculty` or `admin` role.
 
 **`GET /analytics/coverage`**
 
@@ -538,7 +551,7 @@ Detect cognitive-level (Bloom) gaps for the current student. Query params: `cour
 
 **`GET /questions`**
 
-Get all asked questions with metadata. Query param: `course_code`. Requires `faculty` or `admin` role.
+Get asked questions with metadata, newest first, at most 500. Query param: `course_code`. Requires `faculty` or `admin` role.
 
 **`GET /students/me/stats`**
 
@@ -550,7 +563,7 @@ Response:
   "courses": [...],
   "total_quizzes": 8,
   "current_streak": 3,
-  "active_days": ["2026-12-10", "2026-12-11", "2026-12-12"]
+  "active_days": 12
 }
 ```
 
@@ -576,6 +589,10 @@ Request body:
   "bio": "Short bio, up to 500 characters"
 }
 ```
+
+**`POST /users/me/password`**
+
+Change your own password. Body: `{"current_password": "...", "new_password": "..."}`. The new password must be 8+ characters, at most 72 bytes (bcrypt's limit), not only whitespace, and different from the current one; a wrong current password returns `400`. After `LOGIN_MAX_FAILURES` wrong current passwords within `LOGIN_LOCKOUT_SECONDS` the account gets `429` with `Retry-After` on this route (signing in is not affected). Every token issued before the change stops working; the response `{"access_token": "...", "token_type": "bearer"}` carries a fresh one for the calling session.
 
 `skills` are trimmed and de-duplicated case-insensitively (at most 30, each up to 40 characters). `github_username` must be a valid GitHub handle (a leading `@` is stripped). `reg_no` is upper-cased and must be alphanumeric. An invalid value returns `422`. `GET` and `PUT` both return the profile with these fields.
 
@@ -611,15 +628,31 @@ Get process-local HTTP metrics: request/error counts, latency percentiles, top p
 
 **`GET /admin/users`**
 
-List all users. Requires admin role.
+List users as a JSON array. Requires admin role. Without parameters: everyone, newest first. Optional query params: `q` (matches name or email, case-insensitive), `role`, `status` (`active` | `disabled`), `sort` (`newest` | `name`), `limit` (1–200) and `offset`. The `X-Total-Count` response header is the number of matches before paging.
 
 **`POST /admin/users`**
 
 Provision a new user (`email`, `password`, `role`, optional `name`). Requires admin role.
 
+**`POST /admin/users/bulk`**
+
+Create users from a CSV (multipart field `file`, UTF-8, at most 1 MB and 500 users). Requires admin role. The first line names the columns: `email` and `password` are required, `name` and `role` optional (`role` defaults to `student`). All or nothing: if any row is bad, no account is created and the response is `422` (or `409` if an email was taken while importing) with `{"detail": "...", "errors": [{"line": 3, "email": "a@b.edu", "errors": ["..."]}]}`; `email` is `null` when it isn't a valid address. An unusable file (no header, unknown column, not UTF-8) returns `400`. Success returns `201` `{"created": 2, "users": [...]}`. Passwords are never returned or logged.
+
+**`GET /admin/users/lockouts`**
+
+Failed sign-ins in the current throttle window, locked ones first: `{"accounts": [{email, ip, failures, locked, retry_after}], "ips": [{ip, failures, locked, retry_after}], "total_accounts", "total_ips", "limits": {per_account, per_ip, window_seconds}}`. `retry_after` is in seconds (0 = not locked). Each list holds at most 200 entries. Counters live in memory and reset on backend restart. Requires admin role.
+
+**`POST /admin/users/lockouts/clear`**
+
+Clear a lockout. Body: `{"email", "ip"}` for one pair, `{"email"}` for that account from every IP, `{"ip"}` for the per-IP limit only. Returns `{"cleared": <buckets>}`. Requires admin role.
+
+**`POST /admin/users/{user_id}/sign-out`**
+
+Sign a user out everywhere: every token issued up to now is rejected. The password is unchanged, so they can sign in again. Requires admin role.
+
 **`PATCH /admin/users/{user_id}`**
 
-Update a user's `role`, `is_active`, or `password`. Requires admin role.
+Update a user's `role`, `is_active`, or `password`. Requires admin role. A password reset also signs that user out everywhere and clears their sign-in lockout. Admins can't remove their own admin role or deactivate themselves (`400`); another admin can.
 
 **`GET /admin/users/{user_id}/courses`**
 
@@ -652,11 +685,11 @@ Check status, result/error, and `progress` metadata of a background task.
 Ingestion tasks that hit a transient error (provider 429/5xx or timeout, network error, SurrealDB connection drop)
 retry automatically up to 2 times with backoff. Meanwhile `status` is `RETRY` and `progress` is
 `{"stage": "retrying", "percent": 0, "message": "Temporary error (...); retrying in 31s (retry 1 of 2)"}`.
-Other errors, and the last failed retry, end in `FAILURE`. A `RETRY` task can still be cancelled with `DELETE`.
+Other errors, the last failed retry, and an ingestion running longer than 50 minutes end in `FAILURE`. A `RETRY` task can still be cancelled with `DELETE`.
 
 **`DELETE /tasks/{task_id}`**
 
-Revoke/terminate a running background task. Requires `faculty` or `admin` role.
+Cancel a task that has not started (or is waiting to retry). A running task is not interrupted: `409`. Requires `faculty` or `admin` role.
 
 **`POST /scheduler/run`**
 
@@ -723,7 +756,7 @@ Returns array of:
 | `count` | integer | `5` | 1–20 |
 
 ## Rate Limiting
-60 requests/minute per IP across all routes (via `slowapi`; in-memory in development, Redis via `RATE_LIMIT_STORAGE_URI` / `REDIS_URL` in production).
+`RATE_LIMIT_DEFAULT` (default 120/minute) per authenticated user, or per IP before login, counted separately for each URL path (via `slowapi`; in-memory in development, Redis via `RATE_LIMIT_STORAGE_URI` / `REDIS_URL` in production).
 
 ## CORS
 Configured via `CORS_ORIGINS` env var (default: `http://localhost:3000`).

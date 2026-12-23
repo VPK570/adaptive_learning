@@ -4,7 +4,7 @@ Upgrade path: swap `_schedule_simple` for `py-fsrs` Scheduler when
 Python 3.14+ compat is available (pip install py-fsrs).
 """
 
-import importlib
+import importlib.util
 import logging
 from datetime import datetime, timedelta, timezone
 

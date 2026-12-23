@@ -25,6 +25,7 @@ _CONNECT_MAX_RETRIES = 5
 _CONNECT_RETRY_DELAY = 2.0
 _CONNECT_TIMEOUT = 30.0
 _POOL_CONNECT_TIMEOUT = 10.0
+_CLOSE_TIMEOUT = 2.0
 _QUERY_TIMEOUT = float(__import__("os").getenv("SURREAL_QUERY_TIMEOUT", "30"))
 
 # Errors that mean the connection itself is unusable (as opposed to a query error).
@@ -89,6 +90,8 @@ class SurrealPool:
             ) from None
         DB_POOL_WAIT.observe(time.perf_counter() - start)
         try:
+            if self._closed:  # while this call was queued
+                raise ConnectionError("SurrealDB pool is closed")
             while self._idle:
                 conn = self._idle.pop()
                 if self._is_alive(conn):
@@ -116,7 +119,9 @@ class SurrealPool:
         self._open -= 1
         DB_POOL_OPEN.set(self._open)
         try:
-            await conn.close()
+            # The closing handshake waits for a reply that a dead peer never sends, and the
+            # caller still holds a pool slot.
+            await asyncio.wait_for(conn.close(), timeout=_CLOSE_TIMEOUT)
         except Exception:
             pass
 
@@ -273,7 +278,7 @@ class SurrealDBManager:
             return await asyncio.wait_for(_do_connect(), timeout=timeout)
         except BaseException:
             try:
-                await instance.close()
+                await asyncio.wait_for(instance.close(), timeout=_CLOSE_TIMEOUT)
             except Exception:
                 pass
             raise

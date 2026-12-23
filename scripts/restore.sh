@@ -195,11 +195,20 @@ PY
   img_path=$(manifest_get "$stage" '(m["files"]["sample_chat_image"] or {}).get("path")')
   if [[ -n $img_path ]]; then
     img_sha=$(manifest_get "$stage" 'm["files"]["sample_chat_image"]["sha256"]')
-    # uploads/chat/<session>/<file> is served publicly at /chat-images/<session>/<file>
-    got=$(backend_py 'import hashlib,sys,urllib.parse as up,urllib.request as ur; _,_,s,f=sys.argv[1].split("/"); print(hashlib.sha256(ur.urlopen("http://localhost:8001/chat-images/%s/%s" % (up.quote(s), up.quote(f)), timeout=10).read()).hexdigest())' "$img_path") \
-      || die "GET of restored chat image failed"
-    [[ $got == "$img_sha" ]] || die "chat image served by the app does not match backup ($img_path)"
-    log "app: /chat-images serves restored image $img_path"
+    # uploads/chat/<image_id> is served at /chat-images/<image_id> with a signed URL. Images from
+    # before ownership records existed can't be signed and are never served: check the file itself.
+    got=$(backend_py '
+import asyncio, hashlib, sys, urllib.request
+from app import chat_images
+record = asyncio.run(chat_images.get_record(sys.argv[1].split("/", 2)[2]))
+if record:
+    data = urllib.request.urlopen("http://localhost:8001" + chat_images.signed_url(record), timeout=10).read()
+else:
+    data = open("/app/" + sys.argv[1], "rb").read()
+print(hashlib.sha256(data).hexdigest())' "$img_path") \
+      || die "backend cannot serve restored chat image $img_path"
+    [[ $got == "$img_sha" ]] || die "restored chat image $img_path does not match the backup"
+    log "app: backend serves restored chat image $img_path"
   else
     warn "no chat image in backup; image fetch check skipped"
   fi

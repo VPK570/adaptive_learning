@@ -1,11 +1,19 @@
-.PHONY: setup test test-backup lint check-config docker-up docker-down deploy migrate migrate-status backup restore restore-drill clean
+.PHONY: setup dev-infra test test-backend test-backup lint check-config docker-up docker-down deploy migrate migrate-status backup restore restore-drill clean
 
 setup:
 	./scripts/setup.sh
 
-test: test-backup
-	cd backend && ../backend/venv/bin/pytest tests/ -v
+# SurrealDB and Redis for local development, on 127.0.0.1:8000 and :6379.
+dev-infra:
+	docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d surrealdb redis
+
+test: test-backup test-backend
 	cd new_frontend && npm run lint && npm run build
+
+# Backend tests against a throwaway SurrealDB container, never your development database.
+# One file or test: make test-backend ARGS="tests/test_course_access.py -k enrol"
+test-backend:
+	./scripts/test_backend.sh $(ARGS)
 
 # Offline checks for the backup scripts (archive, checksums, retention); no Docker needed.
 test-backup:
@@ -20,6 +28,7 @@ lint:
 check-config:
 	docker compose config -q
 	docker compose -f docker-compose.yml -f docker-compose.gpu.yml config -q
+	docker compose -f docker-compose.yml -f docker-compose.dev.yml config -q
 	docker run --rm -v "$(CURDIR)/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 	cd backend && ../backend/venv/bin/pytest tests/test_route_parity.py -q
 

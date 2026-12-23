@@ -114,6 +114,10 @@ class Settings:
     JWT_SECRET: str = os.getenv("JWT_SECRET", "")
     JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256")
     JWT_EXPIRE_MINUTES: int = int(os.getenv("JWT_EXPIRE_MINUTES", "1440"))
+    # Login brute-force throttle (app/login_throttle.py): failed attempts per window.
+    LOGIN_MAX_FAILURES: int = int(os.getenv("LOGIN_MAX_FAILURES", "8"))
+    LOGIN_MAX_FAILURES_PER_IP: int = int(os.getenv("LOGIN_MAX_FAILURES_PER_IP", "200"))
+    LOGIN_LOCKOUT_SECONDS: int = int(os.getenv("LOGIN_LOCKOUT_SECONDS", "900"))
     CHAT_IMAGE_URL_TTL_SECONDS: int = int(os.getenv("CHAT_IMAGE_URL_TTL_SECONDS", "600"))
 
     CURRICULUM_K: int = int(os.getenv("CURRICULUM_K", "3"))
@@ -133,6 +137,12 @@ class Settings:
     # ── Chat pipeline / guardrails ──
     # Max tokens for a tutor answer (bounds GPU time per request on the self-hosted model).
     TUTOR_MAX_TOKENS: int = int(os.getenv("TUTOR_MAX_TOKENS", "900"))
+    # Upper bounds (seconds) on the small LLM calls and query embeddings around an answer. The
+    # provider layer retries slow calls, so without these a hanging provider holds a chat for minutes.
+    # Past them the documented fallbacks apply: planner heuristics, "unverified", BM25-only search.
+    PLANNER_TIMEOUT: float = float(os.getenv("PLANNER_TIMEOUT", "30"))
+    VERIFIER_TIMEOUT: float = float(os.getenv("VERIFIER_TIMEOUT", "45"))
+    QUERY_EMBED_TIMEOUT: float = float(os.getenv("QUERY_EMBED_TIMEOUT", "15"))
     # Context budget (characters) for retrieved material and history. The self-hosted model
     # runs with an 8k-token window; ~4 chars/token keeps prompt + answer inside it.
     CONTEXT_CHAR_BUDGET: int = int(os.getenv("CONTEXT_CHAR_BUDGET", "12000"))

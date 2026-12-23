@@ -1,9 +1,16 @@
 """Process-local request metrics for the admin observability endpoint."""
+import math
 import time
 from collections import Counter, deque
 
 _MAX_LATENCIES = 1000
 _MAX_ERRORS = 20
+_MAX_PATHS = 200  # distinct prefixes kept; URL scanners would otherwise grow the counter forever
+
+
+def _percentile(ordered: list[float], q: float) -> float:
+    """Nearest-rank percentile of an ascending list."""
+    return round(ordered[max(0, math.ceil(q * len(ordered)) - 1)], 1) if ordered else 0.0
 
 
 class Metrics:
@@ -19,7 +26,10 @@ class Metrics:
         self.total += 1
         self.by_status[f"{status_code // 100}xx"] += 1
         parts = [p for p in path.split("/") if p]
-        self.by_path["/" + parts[0] if parts else "/"] += 1
+        prefix = "/" + parts[0] if parts else "/"
+        if prefix not in self.by_path and len(self.by_path) >= _MAX_PATHS:
+            prefix = "other"
+        self.by_path[prefix] += 1
         self.durations.append(duration_ms)
         if status_code >= 500:
             self.recent_errors.append({
@@ -46,8 +56,8 @@ class Metrics:
             },
             "latency_ms": {
                 "avg": round(sum(latencies) / len(latencies), 1) if latencies else 0.0,
-                "p50": round(latencies[int(len(latencies) * 0.50)], 1) if latencies else 0.0,
-                "p95": round(latencies[min(int(len(latencies) * 0.95), len(latencies) - 1)], 1) if latencies else 0.0,
+                "p50": _percentile(latencies, 0.50),
+                "p95": _percentile(latencies, 0.95),
             },
             "top_paths": [{"path": p, "count": c} for p, c in self.by_path.most_common(10)],
             "recent_errors": list(self.recent_errors),

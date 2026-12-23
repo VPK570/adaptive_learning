@@ -1,0 +1,247 @@
+/* Shared by Combobox (pick one) and MultiSelect (pick several). */
+.root {
+  position: relative;
+  min-width: 0;
+}
+
+.label {
+  display: block;
+  margin-bottom: 6px;
+  font: var(--t-label);
+}
+
+.control {
+  position: relative;
+}
+
+.input {
+  padding-right: 76px;
+  text-overflow: ellipsis;
+}
+
+.actions {
+  position: absolute;
+  inset: 0 4px 0 auto;
+  display: flex;
+  align-items: center;
+}
+
+.iconBtn {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  color: var(--ink-2);
+}
+
+.iconBtn:hover:not(:disabled) {
+  background-color: var(--paper-press);
+  color: var(--ink);
+}
+
+.trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  width: 100%;
+  min-height: var(--control);
+  padding: 10px 12px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-control);
+  background-color: var(--paper);
+  text-align: left;
+}
+
+.trigger:hover:not(:disabled) {
+  border-color: var(--ink-2);
+}
+
+.trigger:disabled {
+  background-color: var(--paper-sunk);
+  color: var(--ink-3);
+}
+
+.invalid {
+  border-color: var(--bad);
+}
+
+.triggerPlaceholder {
+  color: var(--ink-3);
+}
+
+.triggerValue {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  flex-shrink: 0;
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+}
+
+/* ── The list that opens ── */
+.popup,
+.control ~ .list {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-block);
+  background-color: var(--paper);
+  box-shadow: var(--shadow-pop);
+}
+
+.dropUp {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.list {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.list[hidden] {
+  display: none;
+}
+
+.searchRow {
+  position: relative;
+  padding: 8px 8px 0;
+}
+
+.searchIcon {
+  position: absolute;
+  left: 20px;
+  top: 22px;
+  color: var(--ink-3);
+}
+
+.search {
+  padding-left: 36px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: 6px 8px 6px 14px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.count {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.toolbarActions {
+  display: flex;
+}
+
+.toolbarBtn {
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  color: var(--link);
+  font: var(--t-label);
+}
+
+.toolbarBtn:hover:not(:disabled) {
+  background-color: var(--paper-press);
+}
+
+.toolbarBtn:disabled {
+  color: var(--ink-3);
+  opacity: 0.7;
+}
+
+.option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.optionActive {
+  background-color: var(--paper-press);
+}
+
+.optionText {
+  flex: 1;
+  min-width: 0;
+}
+
+.optionLabel {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.optionSelected .optionLabel {
+  font-weight: 650;
+}
+
+.optionDesc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--ink-3);
+  font: var(--t-small);
+}
+
+.check {
+  flex-shrink: 0;
+  margin-top: 4px;
+}
+
+.checkbox {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-top: 3px;
+  border: 1.5px solid var(--edge);
+  border-radius: 4px;
+}
+
+.checkboxOn {
+  border-color: var(--action);
+  background-color: var(--action);
+  color: var(--on-action);
+}
+
+.empty,
+.noResults {
+  padding: 12px 10px;
+  color: var(--ink-2);
+}
+
+.emptyState {
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r-control);
+  background-color: var(--paper-sunk);
+  color: var(--ink-2);
+}
+
+.hint {
+  margin-top: 6px;
+  color: var(--ink-3);
+  font: var(--t-small);
+}
+
+.hintError {
+  color: var(--bad);
+}

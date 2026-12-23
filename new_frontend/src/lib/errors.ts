@@ -16,6 +16,8 @@ function describeValidationItem(item: ValidationItem): string {
 export function getErrorMessage(err: unknown, fallback = 'Something went wrong. Please try again.'): string {
   if (axios.isAxiosError(err)) {
     const detail = (err.response?.data as { detail?: unknown } | undefined)?.detail;
+    // The server's catch-all says nothing useful; the fallback names what failed.
+    if (detail === 'Internal server error') return fallback;
     if (typeof detail === 'string' && detail.trim()) return detail;
     if (Array.isArray(detail) && detail.length) {
       return detail.map(d => (typeof d === 'string' ? d : describeValidationItem(d as ValidationItem))).join('; ');

@@ -1,4 +1,5 @@
-import os
+import asyncio
+import logging
 import uuid
 from pathlib import Path
 from typing import Annotated
@@ -8,19 +9,28 @@ from fastapi.responses import JSONResponse
 
 from app.auth import require_role
 from app.config import settings
-from app.courses import ensure_course_access, invalidate_course_context, remove_file_within
+from app.courses import (
+    course_exists,
+    ensure_course_access,
+    invalidate_course_context,
+    remove_file_within,
+    run_transaction,
+)
 from app.db import get_db
 from app.pdf_extractor import PDFValidationError, validate_pdf_bytes
 from app.schemas import CurriculumDraftAction
-from app.task_registry import record_task
+from app.task_registry import finish_task, record_task
 from app.tasks import ingest_curriculum_task, ingest_pdf_task
 from app.validation import (
-    MAX_COURSE_NAME_LENGTH,
+    MAX_DOCUMENT_TITLE_LENGTH,
     MAX_FILE_SIZE,
     MAX_TOPIC_LENGTH,
     sanitize_text,
+    strip_invisible,
     validate_course_code,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -28,14 +38,56 @@ router = APIRouter()
 async def _read_valid_pdf(file: UploadFile) -> bytes:
     if not (file.filename or "").lower().endswith(".pdf"):
         raise HTTPException(400, "Only PDF files are supported")
-    content = await file.read()
+    # One byte over the limit is enough to know: a chunked request has no Content-Length for
+    # the middleware to check.
+    content = await file.read(MAX_FILE_SIZE + 1)
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(413, "File size exceeds limit (15MB)")
     try:
-        validate_pdf_bytes(content, file.content_type)
+        # In a thread: parsing a large PDF would stall every other request of the one API worker.
+        await asyncio.to_thread(validate_pdf_bytes, content, file.content_type)
     except PDFValidationError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
     return content
+
+
+def _document_title(filename: str) -> str:
+    """Title shown to users and matched on re-upload: the file name without folders or suffix."""
+    name = strip_invisible(filename).replace("\\", "/").rsplit("/", 1)[-1]
+    title = Path(name).stem.replace("-", " ").replace("_", " ")
+    return sanitize_text(title, MAX_DOCUMENT_TITLE_LENGTH) or "Untitled"
+
+
+async def _enqueue_upload(task, kind: str, prefix: str, file: UploadFile, course_code: str, user: dict, **extra) -> dict:
+    """Validate and store an uploaded PDF, then queue the task that ingests it."""
+    if not await course_exists(course_code):  # admins pass ensure_course_access for any code
+        raise HTTPException(404, f"Course {course_code} not found")
+    content = await _read_valid_pdf(file)
+    owner = user.get("email", "")
+    task_id = uuid.uuid4().hex
+    storage_dir = Path(settings.STORAGE_DIR)
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    # Named after the task, so the reaper can tell whose upload a leftover file is.
+    upload = storage_dir / f"{prefix}_{task_id}.pdf"
+    try:
+        await asyncio.to_thread(upload.write_bytes, content)
+        # Record the owner before enqueueing so the task is never visible unowned.
+        await record_task(task_id, owner_email=owner, course_code=course_code, kind=kind)
+        try:
+            await asyncio.to_thread(
+                task.apply_async,
+                kwargs={"course_code": course_code, "document_title": _document_title(file.filename),
+                        "filepath": str(upload), "owner_email": owner, **extra},
+                task_id=task_id,
+            )
+        except Exception as exc:
+            logger.exception("Could not queue %s task %s", kind, task_id)
+            await finish_task(task_id, "FAILURE", error="The upload could not be queued")
+            raise HTTPException(503, "The upload could not be queued. Please try again in a minute.") from exc
+    except Exception:
+        upload.unlink(missing_ok=True)
+        raise
+    return {"task_id": task_id, "status": "PENDING"}
 
 
 @router.post("/ingest")
@@ -48,59 +100,12 @@ async def ingest_pdf(
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
     topic = sanitize_text(topic, MAX_TOPIC_LENGTH)
-
-    content = await _read_valid_pdf(file)
-
-    storage_dir = Path(settings.STORAGE_DIR)
-    storage_dir.mkdir(parents=True, exist_ok=True)
-    temp_path = str(storage_dir / f"ingest_{uuid.uuid4().hex}.pdf")
-    try:
-        with open(temp_path, "wb") as f:
-            f.write(content)
-
-        title = Path(file.filename).stem.replace("-", " ").replace("_", " ")
-        title = sanitize_text(title, MAX_COURSE_NAME_LENGTH)
-
-        # Record the owner before enqueueing so the task is never visible unowned.
-        task_id = uuid.uuid4().hex
-        await record_task(task_id, owner_email=user.get("email", ""), course_code=course_code, kind="pdf")
-        ingest_pdf_task.apply_async(
-            kwargs={"course_code": course_code, "document_title": title, "filepath": temp_path, "topic": topic,
-                    "owner_email": user.get("email", "")},
-            task_id=task_id,
-        )
-        return {"task_id": task_id, "status": "PENDING"}
-    except Exception:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        raise
+    return await _enqueue_upload(ingest_pdf_task, "pdf", "ingest", file, course_code, user, topic=topic)
 
 
 async def _enqueue_curriculum(file: UploadFile, course_code: str, topic: str, user: dict, replace: bool) -> dict:
-    content = await _read_valid_pdf(file)
-    storage_dir = Path(settings.STORAGE_DIR)
-    storage_dir.mkdir(parents=True, exist_ok=True)
-    temp_path = str(storage_dir / f"curriculum_{uuid.uuid4().hex}.pdf")
-    try:
-        with open(temp_path, "wb") as f:
-            f.write(content)
-
-        title = Path(file.filename).stem.replace("-", " ").replace("_", " ")
-        title = sanitize_text(title, MAX_COURSE_NAME_LENGTH)
-
-        # Record the owner before enqueueing so the task is never visible unowned.
-        task_id = uuid.uuid4().hex
-        await record_task(task_id, owner_email=user.get("email", ""), course_code=course_code, kind="curriculum")
-        ingest_curriculum_task.apply_async(
-            kwargs={"course_code": course_code, "document_title": title, "filepath": temp_path,
-                    "topic": topic, "replace": replace, "owner_email": user.get("email", "")},
-            task_id=task_id,
-        )
-        return {"task_id": task_id, "status": "PENDING"}
-    except Exception:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        raise
+    return await _enqueue_upload(ingest_curriculum_task, "curriculum", "curriculum", file, course_code, user,
+                                 topic=topic, replace=replace)
 
 
 async def _remove_unreferenced_pdf(db, file_path: str | None) -> None:
@@ -111,6 +116,7 @@ async def _remove_unreferenced_pdf(db, file_path: str | None) -> None:
     others = await db.query("SELECT id FROM document WHERE file_path = $fp LIMIT 1", {"fp": file_path})
     if not others:
         remove_file_within(file_path, settings.PDFS_DIR)
+
 
 @router.post("/curriculum")
 async def upload_curriculum(
@@ -206,6 +212,38 @@ async def reject_curriculum_draft(
     return {"status": "rejected"}
 
 
+async def _delete_document(course_code: str, title: str, chunk_tables: tuple[str, ...], type_filter: str,
+                           also: str = "") -> None:
+    """Delete a document row, its chunks and its file. 404 if the course has no such document.
+
+    ``type_filter`` keeps a material and a curriculum with the same title apart.
+    """
+    db = await get_db()
+    params = {"code": course_code, "title": title}
+    docs = await db.query(
+        f"SELECT file_path FROM document WHERE course_code = $code AND filename = $title AND {type_filter}", params,
+    ) or []
+    found = bool(docs)
+    for table in chunk_tables:
+        found = found or bool(await db.query(
+            f"SELECT id FROM {table} WHERE course_code = $code AND source_title = $title LIMIT 1", params))
+    if not found:
+        raise HTTPException(404, "Document not found")
+
+    chunk_deletes = " ".join(
+        f"DELETE {table} WHERE course_code = $code AND source_title = $title;" for table in chunk_tables)
+    await run_transaction(
+        db,
+        f"BEGIN TRANSACTION; {chunk_deletes}"
+        f" DELETE document WHERE course_code = $code AND filename = $title AND {type_filter};"
+        f" {also} COMMIT TRANSACTION;",
+        params,
+    )
+    invalidate_course_context(course_code)
+    for doc in docs:
+        await _remove_unreferenced_pdf(db, doc.get("file_path"))
+
+
 @router.delete("/materials/{course_code}")
 async def delete_material(
     course_code: str,
@@ -214,23 +252,7 @@ async def delete_material(
 ):
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
-    # Get file_path from document record for physical file cleanup
-    db = await get_db()
-    doc = await db.query(
-        "SELECT file_path FROM document WHERE course_code = $code AND filename = $title",
-        {"code": course_code, "title": filename},
-    )
-    file_path = doc[0].get("file_path") if doc else None
-
-    await db.query("DELETE text_chunk WHERE course_code = $code AND source_title = $title",
-                   {"code": course_code, "title": filename})
-    await db.query("DELETE image_chunk WHERE course_code = $code AND source_title = $title",
-                   {"code": course_code, "title": filename})
-    await db.query("DELETE document WHERE course_code = $code AND filename = $title",
-                   {"code": course_code, "title": filename})
-
-    invalidate_course_context(course_code)
-    await _remove_unreferenced_pdf(db, file_path)
+    await _delete_document(course_code, filename, ("text_chunk", "image_chunk"), "doc_type != 'curriculum'")
     return {"status": "success"}
 
 
@@ -242,24 +264,10 @@ async def delete_curriculum(
 ):
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
-    db = await get_db()
-
-    # Get file_path from document record for physical file cleanup
-    doc = await db.query(
-        "SELECT file_path FROM document WHERE course_code = $code AND filename = $title",
-        {"code": course_code, "title": filename},
-    )
-    file_path = doc[0].get("file_path") if doc else None
-
-    await db.query("DELETE curriculum_chunk WHERE course_code = $code AND source_title = $title",
-                   {"code": course_code, "title": filename})
-    await db.query("DELETE document WHERE course_code = $code AND filename = $title",
-                   {"code": course_code, "title": filename})
     # One curriculum per course: removing it clears the live tree and any draft.
-    from app.topics import clear_curriculum
-    await clear_curriculum(course_code)
-    await db.query("DELETE curriculum_draft WHERE course_code = $code", {"code": course_code})
-
-    invalidate_course_context(course_code)
-    await _remove_unreferenced_pdf(db, file_path)
+    live_tables = ("course_topic", "topic_prerequisite", "course_module", "course_outcome", "curriculum_draft")
+    await _delete_document(
+        course_code, filename, ("curriculum_chunk",), "doc_type = 'curriculum'",
+        also=" ".join(f"DELETE {table} WHERE course_code = $code;" for table in live_tables),
+    )
     return {"status": "success"}

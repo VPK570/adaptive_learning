@@ -149,6 +149,8 @@ class TestIngestTaskCleanup:
         upload.write_bytes(b"%PDF-1.4 hello")
         persisted = []
         monkeypatch.setattr(tasks, "_persist_outcome", lambda tid, status, **kw: persisted.append(status))
+        monkeypatch.setattr(tasks, "_task_record", lambda tid: None)
+        monkeypatch.setattr("app.courses.course_exists", AsyncMock(return_value=True))
         monkeypatch.setattr(tasks, "_remove_if_unreferenced",
                             AsyncMock(side_effect=lambda fp: tasks._remove_upload(fp)))
         monkeypatch.setattr(type(tasks.ingest_pdf_task._get_current_object()), "update_state", lambda self, **kw: None)

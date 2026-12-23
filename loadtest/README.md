@@ -13,7 +13,11 @@ people can it handle" as VUs with realistic think time, not raw QPS.
    `./loadtest/capture-host.sh` → `~/loadtest-full-<ts>.log` (all container logs + GPU + full
    vLLM metrics + docker stats). `./loadtest/monitor-host.sh` is the lighter GPU/vLLM-only loop.
    The host needs this folder: `scp -r loadtest user@host:~/workspace/adaptive_learning/`.
-4. Off-peak / users warned. The test writes `query_log` and chat-history rows for
+4. Every VU signs in as the same user, and the API allows one chat connection, one running query and
+   20 queries a minute per user. For the test, set `WS_MAX_CONNECTIONS_PER_USER=0`,
+   `WS_MAX_RUNNING_QUERIES_PER_USER=0` and `WS_QUERIES_PER_MINUTE=0` in the host's `backend/.env` and
+   recreate the backend; put them back afterwards.
+5. Off-peak / users warned. The test writes `query_log` and chat-history rows for
    `faculty@test.com` (~300–600 rows per full run, session prefix `lt-`).
 
 ## Run
@@ -55,7 +59,7 @@ Results: `loadtest/results/<run>/vus-<N>.json` (k6 summary) + a table printed by
 - Each VU opens a fresh WS connection per query (the UI keeps one per session); query metrics
   exclude connect/auth time.
 - Each VU keeps one session id for the whole run, so its history grows like a real student's.
-- The 60/min HTTP rate limit does not apply to WebSocket messages; login happens once in `setup()`.
+- The HTTP rate limit (`RATE_LIMIT_DEFAULT`) does not apply to WebSocket messages; login happens once in `setup()`.
 - `k6/ws` is the native k6 WebSocket module.
 - After the run, compare `~/loadtest-metrics.log` peaks: `num_requests_waiting`, KV %, TTFT.
 - Optional tuning (needs a chat restart): `--enable-chunked-prefill`, `--max-num-seqs 16`,

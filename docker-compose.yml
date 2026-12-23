@@ -4,12 +4,32 @@ x-logging: &default-logging
     max-size: "50m"
     max-file: "3"
 
+# Our own images run as non-root and need no Linux capabilities. `init` reaps orphaned child
+# processes (tesseract, pdftoppm, healthchecks) and forwards SIGTERM.
+x-app-hardening: &app-hardening
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
 services:
   redis:
     container_name: redis
     image: redis:7-alpine
     restart: unless-stopped
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-changeme}
+    # At maxmemory a write fails with an error (noeviction: a broker must never drop queued tasks);
+    # without it the container would be OOM-killed at mem_limit.
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 384mb
+      - --maxmemory-policy
+      - noeviction
+      - --requirepass
+      - "${REDIS_PASSWORD:-changeme}"
+    environment:
+      - REDISCLI_AUTH=${REDIS_PASSWORD:-changeme}
     expose:
       - "6379"
     volumes:
@@ -17,7 +37,8 @@ services:
     mem_limit: 512m
     logging: *default-logging
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-changeme}", "ping"]
+      # redis-cli exits 0 even when the server answers with an error, so check the reply.
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -33,12 +54,18 @@ services:
     container_name: surrealdb
     image: surrealdb/surrealdb:v3.1.5
     restart: unless-stopped
-    command: start --user ${SURREAL_USER:-root} --pass ${SURREAL_PASS:-root} surrealkv:///data/surrealdb.db
+    command: start surrealkv:///data/surrealdb.db
+    # Read by `surreal start`; as arguments they would show up in the host's process list.
+    environment:
+      - SURREAL_USER=${SURREAL_USER:-root}
+      - SURREAL_PASS=${SURREAL_PASS:-root}
     expose:
       - "8000"
     volumes:
       - surreal_data:/data
     mem_limit: 4g
+    stop_grace_period: 30s
+    security_opt: ["no-new-privileges:true"]
     logging: *default-logging
     depends_on:
       surrealdb-init:
@@ -76,6 +103,8 @@ services:
       - AUTO_MIGRATE=false
     command: python -m app.migrate
     restart: "no"
+    mem_limit: 1g
+    <<: *app-hardening
     logging: *default-logging
     healthcheck:
       disable: true
@@ -107,6 +136,9 @@ services:
       - LOG_FORMAT=${LOG_FORMAT:-json}
     restart: unless-stopped
     mem_limit: 4g
+    # uvicorn gives open requests 20 s (--timeout-graceful-shutdown); Docker's default is to kill at 10.
+    stop_grace_period: 30s
+    <<: *app-hardening
     logging: *default-logging
     # Readiness, not liveness: unhealthy while SurrealDB or Redis is unreachable,
     # so the frontend only starts once the API can serve. The image's own
@@ -114,7 +146,7 @@ services:
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/readyz', timeout=5)"]
       interval: 30s
-      timeout: 5s
+      timeout: 10s
       retries: 3
       start_period: 120s
     depends_on:
@@ -152,6 +184,9 @@ services:
       - LOG_FORMAT=${LOG_FORMAT:-json}
     restart: unless-stopped
     mem_limit: 4g
+    # On SIGTERM Celery finishes the running task. One killed after this is redelivered (acks_late).
+    stop_grace_period: 2m
+    <<: *app-hardening
     logging: *default-logging
     # Fails when this worker cannot answer a ping through the broker (stalled, or Redis down).
     healthcheck:
@@ -191,6 +226,7 @@ services:
       - LOG_FORMAT=${LOG_FORMAT:-json}
     restart: unless-stopped
     mem_limit: 512m
+    <<: *app-hardening
     logging: *default-logging
     # Beat writes a heartbeat file on every scheduler tick (at least every 30 s).
     healthcheck:
@@ -219,9 +255,12 @@ services:
     expose:
       - "3000"
     mem_limit: 1g
+    <<: *app-hardening
     logging: *default-logging
     environment:
       - API_PROXY_TARGET=http://backend:8001
+      # Only Caddy can reach this container, so its X-Forwarded-For is genuine (see server.js).
+      - TRUST_PROXY=true
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/"]
       interval: 30s
@@ -240,7 +279,16 @@ services:
       - "443:443"
     env_file: ./backend/.env
     mem_limit: 256m
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
     logging: *default-logging
+    # The admin API on loopback answers whatever SITE_ADDRESS is.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -264,6 +312,8 @@ services:
       - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
     mem_limit: 512m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     logging: *default-logging
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
@@ -290,7 +340,15 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
     mem_limit: 512m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     logging: *default-logging
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     depends_on:
       - prometheus
 

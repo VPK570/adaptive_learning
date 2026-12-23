@@ -9,7 +9,9 @@ State is kept per (student, course, topic, bloom_level). Each observation:
 2. BKT evidence update with source-specific slip/guess (MCQ quiz vs self-rated flashcard).
 3. BKT learning transition: p <- p + (1 - p) * T.
 4. Stability update (FSRS-style): successful recall grows S, more so when recall was hard
-   (low R); a lapse shrinks it. next_review_at = now + S * f_student.
+   (low R) and only in proportion to the spacing since the last review, so answering ten
+   questions in one sitting does not push the next review out by months; a lapse shrinks S.
+   next_review_at = now + S * f_student.
 5. Personal forgetting scale: compare the outcome with the predicted P(correct) after a
    gap; doing worse than predicted means the student forgets faster than modelled, so
    f_student shrinks (and vice versa). Bounded and slow-moving, so it is interpretable.
@@ -18,6 +20,7 @@ Everything below `KnowledgeStateManager` is pure and unit-tested.
 """
 import asyncio
 import math
+import weakref
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -51,6 +54,9 @@ S_MIN, S_MAX = 0.5, 180.0
 F_MIN, F_MAX = 0.3, 3.0
 F_LR = 0.15
 RECALL_TARGET = 0.9
+# Right answers needed at a level before the untried levels below it count as mastered. Two put
+# P(known) above 0.7, but one student in 16 guesses two MCQs right; four is one in 256.
+SKIP_MIN_CORRECT = 4
 
 
 @dataclass
@@ -91,7 +97,12 @@ def bkt_update(p: float, is_correct: bool, source: str) -> float:
 def update_stability(stability: float, r: float, is_correct: bool) -> float:
     if is_correct:
         # harder successful recall (low r) strengthens memory more
-        s = stability * (1.6 + 2.4 * (1 - r))
+        # Spacing effect: full growth when the review comes at or after its due time, scaled down
+        # before that. The 1/S^2 floor lets massed practice still build a young memory a little
+        # (S grows roughly with the square root of the number of same-session successes).
+        spacing = math.log(max(r, 1e-12)) / math.log(RECALL_TARGET)  # elapsed / (S * f_student)
+        weight = min(1.0, max(spacing, 1 / stability ** 2 if stability > 1 else 1.0))
+        s = stability * (1 + (0.6 + 2.4 * (1 - r)) * weight)
     else:
         s = stability * 0.4
     return max(S_MIN, min(S_MAX, s))
@@ -107,18 +118,23 @@ def update_forget_scale(scale: float, outcome: bool, predicted: float, r: float)
     return max(F_MIN, min(F_MAX, new))
 
 
+def _before(state: dict[str, Any], now: datetime, forget_scale: float) -> tuple[float, float]:
+    """(P(known), retrievability) just before an observation. A new skill starts at P_INIT."""
+    p = float(state.get("p_known", state.get("mastery_score", P_INIT)) or P_INIT)
+    last = _as_dt(state.get("last_reviewed_at"))
+    seen = last and int(state.get("total_attempts") or 0) > 0
+    dt_days = max(0.0, (now - last).total_seconds() / 86400) if seen else 0.0
+    r = retrievability(dt_days, float(state.get("stability") or S_INIT), forget_scale)
+    return P_INIT + (p - P_INIT) * r, r
+
+
 def apply_observation(
     state: dict[str, Any], obs: Observation, now: datetime, forget_scale: float = 1.0
 ) -> tuple[dict[str, Any], float]:
     """Return (new_state_fields, new_forget_scale). Pure."""
-    p = float(state.get("p_known", state.get("mastery_score", P_INIT)) or P_INIT)
     stability = float(state.get("stability") or S_INIT)
-    last = _as_dt(state.get("last_reviewed_at"))
     total = int(state.get("total_attempts") or 0)
-    dt_days = max(0.0, (now - last).total_seconds() / 86400) if (last and total > 0) else 0.0
-
-    r = retrievability(dt_days, stability, forget_scale)
-    p_now = P_INIT + (p - P_INIT) * r
+    p_now, r = _before(state, now, forget_scale)
     predicted = predict_correct(p_now, obs.source)
 
     p_new = max(0.001, min(0.999, bkt_update(p_now, obs.is_correct, obs.source)))
@@ -172,19 +188,30 @@ def topic_mastery(states: list[dict[str, Any]], now: datetime | None = None, for
         else:
             m = 0.0
         levels = {int(r.get("bloom_level") or 0): current_mastery(r, now, forget_scale) for r in rows}
+        correct = {int(r.get("bloom_level") or 0): int(r.get("correct_attempts") or 0) for r in rows}
         out[tid] = {
             "mastery": round(m, 3),
             "attempts": attempts,
             "bloom_mastery": levels,
-            "frontier_bloom": bloom_frontier(levels),
+            "frontier_bloom": bloom_frontier(levels, correct=correct),
             "next_review_at": min((r.get("next_review_at") for r in rows if r.get("next_review_at")), default=None, key=lambda v: _as_dt(v) or now),
         }
     return out
 
 
-def bloom_frontier(level_mastery: dict[int, float], threshold: float = 0.7) -> int:
-    """Lowest Bloom level (1-6) the student has not yet mastered."""
+def bloom_frontier(level_mastery: dict[int, float], threshold: float = 0.7,
+                   correct: dict[int, int] | None = None) -> int:
+    """Lowest Bloom level (1-6) the student has not yet mastered. Bloom levels are cumulative, so
+    a level with no evidence below a mastered one counts as mastered; a level practised and still
+    weak does not.
+
+    `correct` (right answers per level) guards that inference: a level mastered on fewer than
+    SKIP_MIN_CORRECT of them implies nothing about those below, so the student is asked there."""
+    top = max((lvl for lvl, m in level_mastery.items()
+               if m >= threshold and (correct is None or correct.get(lvl, 0) >= SKIP_MIN_CORRECT)), default=0)
     for lvl in range(1, 7):
+        if lvl not in level_mastery and lvl < top:
+            continue
         if level_mastery.get(lvl, 0.0) < threshold:
             return lvl
     return 6
@@ -203,8 +230,19 @@ def _as_dt(v: Any) -> datetime | None:
 
 
 class KnowledgeStateManager:
-    # Updates are read-modify-write; serialize per key within this process (single API process).
-    _locks: dict[tuple, asyncio.Lock] = defaultdict(asyncio.Lock)
+    # Updates are read-modify-write on the topic state *and* on the student's forgetting scale,
+    # which every topic shares, so serialize per student within this process (single API
+    # process). A student's updates are cheap and rarely concurrent; this costs nothing.
+    # Held weakly: a lock lives exactly as long as some caller holds or waits on it, so the map
+    # never grows with the number of students and a lock in use can never be replaced.
+    _locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+    @classmethod
+    def _student_lock(cls, student_id: str) -> asyncio.Lock:
+        lock = cls._locks.get(student_id)
+        if lock is None:
+            lock = cls._locks[student_id] = asyncio.Lock()
+        return lock
 
     async def get_state(self, student_id: str, course_code: str, topic_id: str, bloom_level: int) -> dict:
         db = await get_db()
@@ -259,14 +297,17 @@ class KnowledgeStateManager:
         }
 
     async def update_state(
-        self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool, source: str = "quiz"
+        self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool, source: str = "quiz",
+        item_id: str | None = None, evidence: dict[str, Any] | None = None,
     ):
-        key = (student_id, course_code, topic_id, bloom_level)
-        async with self._locks[key]:
+        """Apply one graded answer. `item_id` and `evidence` (app/evidence.py) are only logged."""
+        lock = self._student_lock(student_id)  # keep a reference: the map holds it weakly
+        async with lock:
             db = await get_db()
             existing = await self.get_state(student_id, course_code, topic_id, bloom_level)
             scale = await self.get_forget_scale(student_id)
             now = datetime.now(timezone.utc)
+            p_before, _ = _before(existing, now, scale)
             fields, new_scale = apply_observation(existing, Observation(is_correct, source), now, scale)
             data = {"student_id": student_id, "course_code": course_code, "topic_id": topic_id,
                     "bloom_level": bloom_level, **fields}
@@ -279,16 +320,20 @@ class KnowledgeStateManager:
                 await db.query("CREATE knowledge_state CONTENT $data", {"data": data})
             if abs(new_scale - scale) > 1e-6:
                 await self._set_forget_scale(student_id, new_scale)
-        await self._log_question(student_id, course_code, topic_id, bloom_level, is_correct, source)
-        if len(self._locks) > 10000:
-            self._locks.clear()
+        await self._log_question(student_id, course_code, topic_id, bloom_level, is_correct, source, {
+            "item_id": item_id, "p_before": p_before, "p_predicted": predict_correct(p_before, source),
+            "p_after": fields["p_known"], "evidence": evidence,
+        })
         return data
 
-    async def _log_question(self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool, source: str = "quiz"):
+    async def _log_question(self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool, source: str = "quiz",
+                            context: dict[str, Any] | None = None):
         db = await get_db()
         await db.query(
-            "CREATE question_log CONTENT { student_id: $sid, course_code: $cc, topic_id: $tid, bloom_level: $bl, is_correct: $cor, source: $src, timestamp: time::now() }",
-            {"sid": student_id, "cc": course_code, "tid": topic_id, "bl": bloom_level, "cor": is_correct, "src": source},
+            "CREATE question_log CONTENT object::extend($ctx, { student_id: $sid, course_code: $cc, topic_id: $tid, "
+            "bloom_level: $bl, is_correct: $cor, source: $src, timestamp: time::now() })",
+            {"sid": student_id, "cc": course_code, "tid": topic_id, "bl": bloom_level, "cor": is_correct, "src": source,
+             "ctx": {k: v for k, v in (context or {}).items() if v is not None}},
         )
 
     def _default_state(self, student_id: str, course_code: str, topic_id: str, bloom_level: int) -> dict:

@@ -69,3 +69,19 @@ export const useAuthStore = create<AuthState>()(
     }
   )
 );
+
+/**
+ * Keep open tabs on one session. Without this, a tab holding the token from before a password
+ * change (or another tab's sign-out) hits a 401 and logs out, wiping the newer session too.
+ */
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', async (e) => {
+    if (e.key !== 'uniauth' && e.key !== null) return; // null: localStorage.clear()
+    const before = useAuthStore.getState();
+    await useAuthStore.persist.rehydrate();
+    if (e.newValue === null) useAuthStore.setState({ token: null, user: null, isAuthenticated: false });
+    const after = useAuthStore.getState();
+    // Signed out or switched account elsewhere: reload to drop this session's cached queries.
+    if (before.isAuthenticated && before.user?.email !== after.user?.email) window.location.reload();
+  });
+}

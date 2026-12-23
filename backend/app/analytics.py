@@ -1,6 +1,8 @@
-from collections import Counter
-from datetime import date, datetime, timedelta
+import re
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
 
+from app.config import settings
 from app.db import SurrealDBManager
 from app.topics import get_topic_coverage
 from app.validation import (
@@ -9,11 +11,21 @@ from app.validation import (
     validate_course_code,
 )
 
+# What the course views need from query_log: never user_id, and not the bulky per-turn trace.
+_LOG_FIELDS = "id, course_code, question, topic, timestamp, out_of_scope"
+MAX_QUESTION_ROWS = 500  # newest questions returned by the list endpoints
 
-def _compute_streak(days: list[date]) -> int:
-    """Length of trailing run of consecutive dates (deduped, caller-normalized to UTC date)."""
+
+def _limit(limit: int | None) -> str:
+    return f" LIMIT {int(limit)}" if limit is not None else ""
+
+
+def _compute_streak(days: list[date], today: date | None = None) -> int:
+    """Consecutive active UTC days up to now. Like rewards.current_streak, it stays alive until the
+    end of the day after the last activity, then drops to 0."""
+    today = today or datetime.now(timezone.utc).date()
     unique = sorted({d for d in days if d is not None})
-    if not unique:
+    if not unique or unique[-1] < today - timedelta(days=1):
         return 0
     streak, ref = 1, unique[-1]
     for d in reversed(unique[:-1]):
@@ -35,6 +47,14 @@ def _serialize_query_log(r: dict) -> dict:
     }
 
 
+def _overall_mastery(agg: dict[str, dict]) -> float:
+    """Attempt-weighted mastery over the topics of one course (output of topic_mastery)."""
+    total = sum(v["attempts"] for v in agg.values())
+    if not total:
+        return 0.0
+    return round(sum(v["mastery"] * v["attempts"] for v in agg.values()) / total, 3)
+
+
 async def get_course_mastery(user_email: str, course_code: str) -> float:
     """Attempt-weighted, forgetting-adjusted mastery across the course's topics."""
     from app.knowledge_state import KnowledgeStateManager, topic_mastery
@@ -43,14 +63,25 @@ async def get_course_mastery(user_email: str, course_code: str) -> float:
     states = await ks.get_student_course_states(user_email, course_code)
     if not states:
         return 0.0
-    agg = topic_mastery(states, forget_scale=await ks.get_forget_scale(user_email))
-    total = sum(v["attempts"] for v in agg.values())
-    if not total:
-        return 0.0
-    return round(sum(v["mastery"] * v["attempts"] for v in agg.values()) / total, 3)
+    return _overall_mastery(topic_mastery(states, forget_scale=await ks.get_forget_scale(user_email)))
+
+
+async def _active_days(user_email: str) -> set[date]:
+    """UTC days on which the student asked the tutor something or gave quiz/flashcard evidence."""
+    db = await SurrealDBManager.get_db()
+    days: set[date] = set()
+    for table, col in (("query_log", "user_id"), ("question_log", "student_id")):
+        rows = await db.query(
+            f"SELECT time::format(timestamp, '%Y-%m-%d') AS day FROM {table} WHERE {col} = $uid GROUP BY day",
+            {"uid": user_email},
+        ) or []
+        days.update(date.fromisoformat(r["day"]) for r in rows if r.get("day"))
+    return days
 
 
 async def get_student_stats(user_email: str) -> dict:
+    from app.knowledge_state import KnowledgeStateManager, topic_mastery
+
     db = await SurrealDBManager.get_db()
     enrolled = await db.query(
         "SELECT course_code FROM enrollment WHERE student_id = $uid",
@@ -58,67 +89,59 @@ async def get_student_stats(user_email: str) -> dict:
     ) or []
     course_codes = list(dict.fromkeys(r["course_code"] for r in enrolled if r.get("course_code")))
 
-    course_stats = []
-    total_quizzes = 0
-    for cc in course_codes:
-        mastery = await get_course_mastery(user_email, cc)
-        quiz_res = await db.query(
-            "SELECT count() AS cnt FROM quiz WHERE user_id = $uid AND course_code = $cc GROUP ALL",
-            {"uid": user_email, "cc": cc},
-        )
-        quizzes = quiz_res[0]["cnt"] if quiz_res else 0
-        total_quizzes += quizzes
-        course_stats.append({"course_code": cc, "overall_mastery": mastery, "quizzes_taken": quizzes})
+    quiz_rows = await db.query(
+        "SELECT course_code, count() AS cnt FROM quiz WHERE user_id = $uid GROUP BY course_code",
+        {"uid": user_email},
+    ) or []
+    quizzes = {r["course_code"]: r["cnt"] for r in quiz_rows}
+    states_by_course: dict[str, list[dict]] = defaultdict(list)
+    for row in await db.query("SELECT * FROM knowledge_state WHERE student_id = $uid", {"uid": user_email}) or []:
+        states_by_course[row.get("course_code")].append(row)
+    scale = await KnowledgeStateManager().get_forget_scale(user_email)
 
-    activity_dates: list[date] = []
-    for table, col in (("query_log", "user_id"), ("question_log", "student_id")):
-        res = await db.query(f"SELECT timestamp FROM {table} WHERE {col} = $uid", {"uid": user_email})
-        for r in res or []:
-            ts = r.get("timestamp")
-            if ts:
-                try:
-                    activity_dates.append(datetime.fromisoformat(str(ts).replace("Z", "+00:00")).date())
-                except (ValueError, TypeError):
-                    pass
-
+    course_stats = [
+        {"course_code": cc,
+         "overall_mastery": _overall_mastery(topic_mastery(states_by_course.get(cc, []), forget_scale=scale)),
+         "quizzes_taken": quizzes.get(cc, 0)}
+        for cc in course_codes
+    ]
+    active = await _active_days(user_email)
     return {
         "courses": course_stats,
-        "total_quizzes": total_quizzes,
-        "current_streak": _compute_streak(activity_dates),
-        "active_days": len({d for d in activity_dates}),
+        "total_quizzes": sum(c["quizzes_taken"] for c in course_stats),
+        "current_streak": _compute_streak(list(active)),
+        "active_days": len(active),
     }
 
 
 async def get_student_course_map(user_email: str, course_code: str) -> dict:
-    from app.knowledge_state import KnowledgeStateManager
+    from app.knowledge_state import KnowledgeStateManager, topic_mastery
     from app.learning_path import TopicPrerequisiteGraph
     from app.topics import get_course_topics
 
     ksm = KnowledgeStateManager()
     states = await ksm.get_student_course_states(user_email, course_code)
-    from app.knowledge_state import topic_mastery as aggregate
-
-    agg = aggregate(states, forget_scale=await ksm.get_forget_scale(user_email))
-    topic_mastery: dict[str, float] = {tid: v["mastery"] for tid, v in agg.items()}
-    topic_attempts: dict[str, int] = {tid: v["attempts"] for tid, v in agg.items()}
+    scale = await ksm.get_forget_scale(user_email)
+    agg = topic_mastery(states, forget_scale=scale)
+    threshold = settings.MASTERY_THRESHOLD
 
     topic_list = []
     for t in await get_course_topics(course_code):
         name = t["topic_name"]
-        mastery = round(topic_mastery.get(name, 0.0), 3)
-        status = "mastered" if mastery >= 0.7 else "in_progress" if mastery > 0 else "not_started"
+        mastery = agg.get(name, {}).get("mastery", 0.0)
+        attempts = agg.get(name, {}).get("attempts", 0)
         topic_list.append({
             "topic_id": name,
             "topic_name": name,
             "mastery_score": mastery,
             "module_no": t.get("module_no"),
             "prerequisites": t.get("prerequisites", []),
-            "status": status,
-            "attempts": topic_attempts.get(name, 0),
+            "status": "not_started" if not attempts else "mastered" if mastery >= threshold else "in_progress",
+            "attempts": attempts,
         })
 
-    graph = TopicPrerequisiteGraph()
-    candidates = await graph.get_zpd_candidates(user_email, course_code, states=states)
+    candidates = await TopicPrerequisiteGraph().get_zpd_candidates(
+        user_email, course_code, mastery_threshold=threshold, states=states, forget_scale=scale)
     if not candidates:
         # ponytail: no prereq graph — fall back to lowest-mastery unmastered topics
         not_mastered = sorted(
@@ -129,7 +152,7 @@ async def get_student_course_map(user_email: str, course_code: str) -> dict:
 
     return {
         "course_code": course_code,
-        "overall_mastery": await get_course_mastery(user_email, course_code),
+        "overall_mastery": _overall_mastery(agg),
         "topics": topic_list,
         "next": candidates,
     }
@@ -162,11 +185,13 @@ async def log_query(
     )
 
 
-async def get_unanswered_questions(course_code: str):
+async def get_unanswered_questions(course_code: str, limit: int | None = MAX_QUESTION_ROWS):
+    """Out-of-scope questions, newest first. `limit=None` returns all of them (the report export)."""
     course_code = validate_course_code(course_code)
     db = await SurrealDBManager.get_db()
     result = await db.query(
-        "SELECT * FROM query_log WHERE course_code = $code AND out_of_scope = true ORDER BY timestamp DESC",
+        f"SELECT {_LOG_FIELDS} FROM query_log WHERE course_code = $code AND out_of_scope = true "
+        f"ORDER BY timestamp DESC{_limit(limit)}",
         {"code": course_code},
     )
     rows = result if result else []
@@ -191,66 +216,61 @@ async def get_coverage(course_code: str):
     return doc_hits
 
 
+def _topic_hits(topics: list[str], course_logs: list) -> dict[str, int]:
+    """Questions per syllabus topic: the planner assigned the topic, or the question names it as a
+    whole phrase (so a topic called "C" does not match every question containing the letter)."""
+    # Many students ask the same thing: match each distinct (topic, question) pair once.
+    asked = Counter(
+        (str(log.get("topic") or "").lower(), str(log.get("question") or "").lower()) for log in course_logs
+    )
+    hits = {}
+    for topic in topics:
+        name = topic.strip().lower()
+        if not name:
+            hits[topic] = 0
+            continue
+        phrase = re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
+        hits[topic] = sum(n for (planned, q), n in asked.items() if planned == name or phrase.search(q))
+    return hits
+
+
 async def _compute_topic_insights(course_code: str, course_logs: list) -> dict:
-    db = await SurrealDBManager.get_db()
-    syllabus_topics = []
-    try:
-        topics_res = await db.query(
-            "SELECT topic_name FROM course_topic WHERE course_code = $code",
-            {"code": course_code},
-        )
-        syllabus_topics = [r["topic_name"] for r in (topics_res if topics_res else [])]
-    except Exception:
-        pass
-
-    coverage = await get_topic_coverage(course_code)
-    coverage_map = {t["topic_name"]: t for t in coverage.get("topics", [])}
-
-    topic_hits = {}
-    for topic in syllabus_topics:
-        hits = sum(1 for log in course_logs if topic.lower() in log.get("question", "").lower())
-        topic_hits[topic] = hits
-
-    weak = []
-    revision = []
-    for topic in syllabus_topics:
-        info = coverage_map.get(topic, {})
-        has_chunks = info.get("status") == "covered"
-        hits = topic_hits.get(topic, 0)
-        if hits == 0 and not has_chunks:
-            revision.append(topic)
-        elif 0 < hits < 2 and not has_chunks:
-            weak.append(topic)
-
+    """Coverage gaps: topics without materials that students ask about (`weak_topics`, most asked
+    first), and those nobody has asked about yet (`suggested_revision`)."""
+    topics = (await get_topic_coverage(course_code)).get("topics", [])
+    uncovered = [t["topic_name"] for t in topics if t.get("status") != "covered"]
+    hits = _topic_hits(uncovered, course_logs)
     return {
-        "weak_topics": weak,
-        "suggested_revision": revision,
-        "topic_coverage": coverage.get("topics", []),
+        "weak_topics": sorted((t for t in uncovered if hits[t]), key=lambda t: -hits[t]),
+        "suggested_revision": [t for t in uncovered if not hits[t]],
+        "topic_coverage": topics,
     }
 
 
+def _day(ts) -> str | None:
+    """UTC day of a query_log timestamp."""
+    try:
+        parsed = ts if isinstance(ts, datetime) else datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    if parsed.tzinfo:
+        parsed = parsed.astimezone(timezone.utc)
+    return parsed.strftime("%Y-%m-%d")
+
+
 async def _summarize_query_logs(course_code: str, course_logs: list) -> dict:
+    """`course_logs` must be newest first."""
     top_questions = Counter(row["question"] for row in course_logs).most_common(10)
-
-    dates = []
-    for row in course_logs:
-        ts = row.get("timestamp")
-        if ts:
-            try:
-                dates.append(datetime.fromisoformat(str(ts).replace("Z", "+00:00")).strftime("%Y-%m-%d"))
-            except (ValueError, TypeError):
-                pass
-
-    recent = sorted(course_logs, key=lambda x: x.get("timestamp") or "", reverse=True)[:10]
+    days = Counter(d for d in (_day(row.get("timestamp")) for row in course_logs) if d)
     insights = await _compute_topic_insights(course_code, course_logs)
 
     return {
         "top_questions": [{"question": q, "count": c} for q, c in top_questions],
-        "questions_per_day": dict(Counter(dates)),
+        "questions_per_day": dict(days),
         "weak_topics": insights["weak_topics"],
         "suggested_revision": insights["suggested_revision"],
         "topic_coverage": insights["topic_coverage"],
-        "recent_questions": [_serialize_query_log(r) for r in recent],
+        "recent_questions": [_serialize_query_log(r) for r in course_logs[:10]],
     }
 
 
@@ -258,7 +278,7 @@ async def get_analytics(course_code: str):
     course_code = validate_course_code(course_code)
     db = await SurrealDBManager.get_db()
     result = await db.query(
-        "SELECT * FROM query_log WHERE course_code = $code ORDER BY timestamp DESC",
+        f"SELECT {_LOG_FIELDS} FROM query_log WHERE course_code = $code ORDER BY timestamp DESC",
         {"code": course_code},
     )
     summary = await _summarize_query_logs(course_code, result if result else [])
@@ -297,45 +317,53 @@ async def get_feedback_stats(course_code: str) -> dict:
     }
 
 
-async def get_student_bloom_mastery(student_id: str, course_code: str) -> dict:
-    db = await SurrealDBManager.get_db()
-    rows = await db.query(
-        "SELECT bloom_level, mastery_score FROM knowledge_state WHERE student_id = $sid AND course_code = $cc",
-        {"sid": student_id, "cc": course_code},
-    )
-    return {r["bloom_level"]: r["mastery_score"] for r in (rows or [])}
+def _bloom_mastery(states: list[dict], forget_scale: float = 1.0) -> dict[int, float]:
+    """Bloom level -> attempt-weighted current mastery over all of the course's topics."""
+    from app.knowledge_state import current_mastery
+
+    now = datetime.now(timezone.utc)
+    weighted: dict[int, float] = defaultdict(float)
+    attempts: dict[int, int] = defaultdict(int)
+    for s in states:
+        n = int(s.get("total_attempts") or 0)
+        level = s.get("bloom_level")
+        if not n or level is None:
+            continue
+        weighted[level] += current_mastery(s, now, forget_scale) * n
+        attempts[level] += n
+    return {level: round(weighted[level] / n, 3) for level, n in sorted(attempts.items())}
 
 
 async def get_my_analytics(user_email: str, course_code: str):
+    from app.adaptive import due_topics
+    from app.knowledge_state import KnowledgeStateManager, topic_mastery
+
     course_code = validate_course_code(course_code)
     db = await SurrealDBManager.get_db()
     result = await db.query(
-        "SELECT * FROM query_log WHERE course_code = $code AND user_id = $uid ORDER BY timestamp DESC",
+        f"SELECT {_LOG_FIELDS} FROM query_log WHERE course_code = $code AND user_id = $uid ORDER BY timestamp DESC",
         {"code": course_code, "uid": user_email},
     )
     summary = await _summarize_query_logs(course_code, result if result else [])
-    summary["bloom_mastery"] = await get_student_bloom_mastery(user_email, course_code)
     # For a student, "weak" and "revise" come from the learner model, not from question counts.
-    from app.adaptive import get_due_reviews
-    from app.knowledge_state import KnowledgeStateManager
-    from app.knowledge_state import topic_mastery as aggregate
-
     ks = KnowledgeStateManager()
     states = await ks.get_student_course_states(user_email, course_code)
-    agg = aggregate(states, forget_scale=await ks.get_forget_scale(user_email))
-    from app.config import settings
-    weak = sorted((t for t, v in agg.items() if v["attempts"] and v["mastery"] < settings.MASTERY_THRESHOLD),
-                  key=lambda t: agg[t]["mastery"])
-    summary["weak_topics"] = weak
-    summary["suggested_revision"] = [d["topic"] for d in await get_due_reviews(user_email, course_code, ks)]
+    scale = await ks.get_forget_scale(user_email)
+    agg = topic_mastery(states, forget_scale=scale)
+    summary["bloom_mastery"] = _bloom_mastery(states, scale)
+    summary["weak_topics"] = sorted(
+        (t for t, v in agg.items() if v["attempts"] and v["mastery"] < settings.MASTERY_THRESHOLD),
+        key=lambda t: agg[t]["mastery"])
+    summary["suggested_revision"] = [d["topic"] for d in due_topics(states, datetime.now(timezone.utc), scale)]
     return summary
 
 
-async def get_all_questions(course_code: str):
+async def get_all_questions(course_code: str, limit: int | None = MAX_QUESTION_ROWS):
+    """The course's questions, newest first."""
     course_code = validate_course_code(course_code)
     db = await SurrealDBManager.get_db()
     result = await db.query(
-        "SELECT * FROM query_log WHERE course_code = $code ORDER BY timestamp DESC",
+        f"SELECT {_LOG_FIELDS} FROM query_log WHERE course_code = $code ORDER BY timestamp DESC{_limit(limit)}",
         {"code": course_code},
     )
     rows = result if result else []

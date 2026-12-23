@@ -267,7 +267,7 @@ async def add_member(project_id: str, email: str, role: str = "member") -> dict[
     # seat, so the cap holds without relying on transaction isolation.
     db = await SurrealDBManager.get_db()
     seats = [str(n) for n in range(1, project["max_members"] + 1)]
-    for _ in range(len(seats) + 3):
+    for attempt in range(len(seats) + _WRITE_ATTEMPTS):
         rows = await db.query("SELECT seat FROM project_member WHERE project_id = $pid", {"pid": project_id})
         taken = {r["seat"] for r in rows or []}
         free = next((s for s in seats if s not in taken), None)
@@ -278,7 +278,9 @@ async def add_member(project_id: str, email: str, role: str = "member") -> dict[
         # Lost the race for that seat (or joined concurrently): re-check and try the next one.
         if await get_member_role(project_id, email):
             raise ValueError("Already a member of this project")
-    raise ValueError("Project is full")
+        await _retry_pause(min(attempt, _WRITE_ATTEMPTS - 1))
+    # Never saw a full project, only conflicts: don't claim there is no seat.
+    raise RuntimeError("Could not join: too many concurrent writes")
 
 
 async def _create_member(project_id: str, email: str, role: str, seat: str) -> bool:

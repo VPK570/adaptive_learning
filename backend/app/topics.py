@@ -1,7 +1,9 @@
 import asyncio
 import logging
+import re
 from typing import Any
 
+from app.courses import run_transaction
 from app.db import get_db
 from app.validation import validate_course_code
 
@@ -46,7 +48,8 @@ async def store_course_topics(course_code: str, topics: list[dict[str, Any]]) ->
     that predate modules; approved curricula go through ``store_curriculum``."""
     db = await get_db()
     topic_rows, prereq_rows = _topic_rows(course_code, topics)
-    await db.query(
+    await run_transaction(
+        db,
         """BEGIN TRANSACTION;
         DELETE course_topic WHERE course_code = $code;
         DELETE topic_prerequisite WHERE course_code = $code;
@@ -74,7 +77,8 @@ async def store_curriculum(course_code: str, payload: dict[str, Any]) -> None:
          "module_nos": list(o.get("module_nos") or []), "topic_names": list(o.get("topic_names") or [])}
         for o in payload.get("outcomes") or []
     ]
-    await db.query(
+    await run_transaction(
+        db,
         """BEGIN TRANSACTION;
         DELETE course_topic WHERE course_code = $code;
         DELETE topic_prerequisite WHERE course_code = $code;
@@ -87,23 +91,6 @@ async def store_curriculum(course_code: str, payload: dict[str, Any]) -> None:
         COMMIT TRANSACTION;""",
         {"code": course_code, "modules": modules, "topics": topic_rows,
          "prereqs": prereq_rows, "outcomes": outcomes},
-    )
-    stored = await db.query("SELECT count() AS n FROM course_topic WHERE course_code = $code GROUP ALL",
-                            {"code": course_code}) or []
-    if (stored[0]["n"] if stored else 0) != len(topic_rows):
-        raise RuntimeError(f"Curriculum for {course_code} was not committed")
-
-
-async def clear_curriculum(course_code: str) -> None:
-    db = await get_db()
-    await db.query(
-        """BEGIN TRANSACTION;
-        DELETE course_topic WHERE course_code = $code;
-        DELETE topic_prerequisite WHERE course_code = $code;
-        DELETE course_module WHERE course_code = $code;
-        DELETE course_outcome WHERE course_code = $code;
-        COMMIT TRANSACTION;""",
-        {"code": course_code},
     )
 
 
@@ -304,17 +291,25 @@ async def classify_sections_llm(sections: list, course_code: str) -> list[dict] 
 
     batches = [sections_str_parts[i:i + 10] for i in range(0, len(sections_str_parts), 10)]
     batch_results = await asyncio.gather(*[_classify_batch(b) for b in batches])
-    all_results = [item for sublist in batch_results for item in sublist]
+    # Models return the odd malformed entry (no idx, an unknown section, a null topic):
+    # skip it, so the section counts as uncategorized instead of failing the ingest.
+    all_results = [
+        item for sublist in batch_results for item in sublist
+        if isinstance(item, dict) and isinstance(item.get("idx"), int) and 0 <= item["idx"] < len(sections)
+    ]
+    if not all_results:
+        return None  # nothing usable: let the caller fall back to embeddings
 
     valid_topics = {t["topic_name"].lower(): t["topic_name"] for t in course_topics}
     for r in all_results:
-        tl = r.get("topic", "").lower()
+        tl = str(r.get("topic") or "").strip().lower()
         if tl in valid_topics:
             r["topic"] = valid_topics[tl]
         else:
             matched = False
             for cl, cn in valid_topics.items():
-                if levenshtein(tl, cl) <= 2:
+                # Typos only: two edits turn one short name into another (TCP / UDP).
+                if tl and levenshtein(tl, cl) <= min(2, len(cl) // 5):
                     r["topic"] = cn
                     matched = True
                     break
@@ -365,13 +360,15 @@ def resolve_topic_boundaries(sections: list, classifications: list[dict]) -> lis
         c = class_map.get(i, {"topic": "uncategorized", "confidence": "low", "split_at_paragraph": None})
         topic = c.get("topic", "uncategorized")
         split = c.get("split_at_paragraph")
-        if split is not None and 0 < split < len(sec.text):
+        if isinstance(split, int) and split > 0:
             paragraphs = sec.text.split("\n\n")
             if split < len(paragraphs):
                 text_a = "\n\n".join(paragraphs[:split])
                 text_b = "\n\n".join(paragraphs[split:])
                 regions.append({"topic": topic, "heading": sec.heading, "page_start": sec.page_start, "page_end": sec.page_end, "text": text_a})
-                regions.append({"topic": "uncategorized", "heading": sec.heading + " (cont.)", "page_start": sec.page_start, "page_end": sec.page_end, "text": text_b})
+                marks = re.findall(r"\[Page (\d+)\]", text_a)
+                page_b = int(marks[-1]) if marks else sec.page_start
+                regions.append({"topic": "uncategorized", "heading": sec.heading + " (cont.)", "page_start": page_b, "page_end": sec.page_end, "text": text_b})
                 continue
         regions.append({"topic": topic, "heading": sec.heading, "page_start": sec.page_start, "page_end": sec.page_end, "text": sec.text})
 
@@ -508,20 +505,23 @@ async def classify_sections_fallback(sections: list, course_code: str) -> list[d
         "prologue": "Prologue",
     }
 
+    # Whole words only: "lab" is not in "available", nor "part" in "particle".
+    patterns = [(re.compile(rf"\b{re.escape(k)}(?:s|es)?\b"), name) for k, name in topic_keywords.items()]
+
     results = []
     for i, sec in enumerate(sections):
         heading_lower = sec.heading.lower()
         text_lower = sec.text.lower()[:500]
 
         topic_found = None
-        for keyword, topic_name in topic_keywords.items():
-            if keyword in heading_lower:
+        for pattern, topic_name in patterns:
+            if pattern.search(heading_lower):
                 topic_found = topic_name
                 break
 
         if not topic_found:
-            for keyword, topic_name in topic_keywords.items():
-                if keyword in text_lower:
+            for pattern, topic_name in patterns:
+                if pattern.search(text_lower):
                     topic_found = topic_name
                     break
 

@@ -1,0 +1,19 @@
+# Publishes ports on 127.0.0.1 for local development. The base file publishes only Caddy.
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d surrealdb redis
+# or `make dev-infra`. If a port is taken, set the matching variable, e.g. DEV_SURREAL_PORT=8010.
+services:
+  surrealdb:
+    ports:
+      - "127.0.0.1:${DEV_SURREAL_PORT:-8000}:8000"
+
+  redis:
+    ports:
+      - "127.0.0.1:${DEV_REDIS_PORT:-6379}:6379"
+
+  backend:
+    ports:
+      - "127.0.0.1:${DEV_BACKEND_PORT:-8001}:8001"
+
+  frontend:
+    ports:
+      - "127.0.0.1:${DEV_FRONTEND_PORT:-3000}:3000"

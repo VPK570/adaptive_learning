@@ -1,3 +1,18 @@
+{
+	# Don't let open chat sockets hold up a restart.
+	grace_period 8s
+	servers {
+		# Whose X-Forwarded-For to believe. Everyone else's is replaced with the address they
+		# connected from, which the login throttle and rate limits rely on. Loopback only
+		# covers a tunnel on this host (cloudflared, see prod.sh). Set TRUSTED_PROXIES if a
+		# load balancer sits in front; never list a network that users connect from.
+		trusted_proxies static {$TRUSTED_PROXIES:127.0.0.1/32 ::1/128}
+		timeouts {
+			read_header 10s
+		}
+	}
+}
+
 {$SITE_ADDRESS::80} {
 	encode gzip
 
@@ -5,7 +20,17 @@
 		X-Content-Type-Options nosniff
 		X-Frame-Options SAMEORIGIN
 		Referrer-Policy strict-origin-when-cross-origin
+		# The app uses none of these; deny them so an injected script can't either.
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		Cross-Origin-Opener-Policy same-origin
+		# Browsers only honour this over HTTPS (ignored on plain-HTTP SITE_ADDRESS values).
+		Strict-Transport-Security "max-age=31536000"
 		-Server
+	}
+
+	# A backstop above the backend's own 15 MB upload limit, which answers with a readable error.
+	request_body {
+		max_size 20MB
 	}
 
 	# API docs are never served through the public proxy (the backend also disables them when
@@ -29,6 +54,8 @@
 	}
 
 	handle @api {
+		# API responses are data, never documents. The pages' own policy is in next.config.mjs.
+		header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
 		reverse_proxy {$BACKEND_UPSTREAM:backend:8001} {
 			flush_interval -1
 		}

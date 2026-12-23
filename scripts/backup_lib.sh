@@ -40,8 +40,12 @@ read_env_key() {
   line=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}=" "$file" | tail -n1) || return 0
   line=${line#*=}
   line=${line%$'\r'}
-  if [[ $line =~ ^\"(.*)\"$ || $line =~ ^\'(.*)\'$ ]]; then
+  # Like docker compose and python-dotenv: quotes protect a '#', otherwise " #" starts a comment.
+  if [[ $line =~ ^\"([^\"]*)\"[[:space:]]*(#.*)?$ || $line =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then
     line=${BASH_REMATCH[1]}
+  else
+    line=${line%%[[:space:]]#*}
+    line=${line%"${line##*[![:space:]]}"}
   fi
   printf '%s' "$line"
 }
@@ -197,17 +201,49 @@ run_in_files_env() {
   fi
 }
 
+# hash_tar_members TARBALL: `sha256sum` lines for every regular file in the tarball, sorted by path.
+hash_tar_members() {
+  python3 - "$1" <<'PY'
+import hashlib, os, sys, tarfile
+
+digests = {}
+with tarfile.open(sys.argv[1], "r|") as tar:
+    for member in tar:
+        if member.islnk():
+            digests[member.name] = digests[member.linkname]
+        elif member.isreg():
+            h, fh = hashlib.sha256(), tar.extractfile(member)
+            while chunk := fh.read(1 << 20):
+                h.update(chunk)
+            digests[member.name] = h.hexdigest()
+for name in sorted(digests, key=os.fsencode):
+    # sha256sum marks a line whose name needed escaping with a leading backslash.
+    escaped = name.replace("\\", "\\\\").replace("\n", "\\n")
+    line = f"{'' if escaped == name else chr(92)}{digests[name]}  {escaped}\n"
+    sys.stdout.buffer.write(os.fsencode(line))
+PY
+}
+
 # archive_files BACKEND_DIR STAGE: write STAGE/files.tar and STAGE/files.sha256.
 archive_files() {
   local bdir=$1 stage=$2 d
   for d in storage uploads; do
     [[ -d $bdir/$d ]] || { log "ERROR: $bdir/$d does not exist (wrong repo root?)"; return 1; }
   done
-  run_in_files_env "$bdir" tar -cf - storage uploads > "$stage/files.tar" \
-    || { log "ERROR: tar of storage/uploads failed"; return 1; }
-  # NUL-safe, sorted per-file hashes. Works with GNU and busybox tools.
-  run_in_files_env "$bdir" sh -c 'find storage uploads -type f -print0 | sort -z | xargs -0 -r sha256sum' \
-    > "$stage/files.sha256" || { log "ERROR: hashing storage/uploads failed"; return 1; }
+  local rc=0
+  run_in_files_env "$bdir" tar -cf - storage uploads > "$stage/files.tar" || rc=$?
+  # GNU tar exits 1 when a file changed or vanished while it was read. The archive is complete
+  # otherwise, and uploads don't stop for the backup. (In the helper container 1 is a real error.)
+  if ((rc == 1)) && all_readable "$bdir/storage" "$bdir/uploads"; then
+    warn "files changed while they were being archived"
+  elif ((rc != 0)); then
+    log "ERROR: tar of storage/uploads failed"
+    return 1
+  fi
+  # Hash what is in the tarball, not the live directories: a file uploaded in between would be
+  # listed but missing from the archive, and the restore would then fail its check.
+  hash_tar_members "$stage/files.tar" > "$stage/files.sha256" \
+    || { log "ERROR: hashing storage/uploads failed"; return 1; }
 }
 
 # extract_files FILES_TAR BACKEND_DIR: extract storage/ + uploads/ into BACKEND_DIR.
@@ -287,20 +323,26 @@ recompress_weekly() {
 }
 
 # apply_retention DIR KEEP_DAILY KEEP_WEEKS
+# An archive that can't be recompressed (for example, a corrupt one) doesn't stop the rest, but
+# the other archives of its week are kept, and the function returns 1 at the end.
 apply_retention() {
-  local dir=$1 keep_daily=$2 keep_weeks=$3 action name plan
+  local dir=$1 keep_daily=$2 keep_weeks=$3 action name plan rc=0
+  local -A failed_week=()
   plan=$(plan_retention "$dir" "$keep_daily" "$keep_weeks") || return 1
   while read -r action name; do
-    [[ -n ${action:-} ]] || continue
-    case $action in
-      KEEP) ;;
-      WEEKLY)
-        log "retention: consolidating $name into weekly ${name%.tar.zst}.tar.xz"
-        recompress_weekly "$dir" "$name" || return 1 ;;
-      DELETE)
-        log "retention: deleting $name"
-        rm -f "${dir:?}/$name" "${dir:?}/$name.sha256" ;;
-      *) log "ERROR: unknown retention action $action"; return 1 ;;
-    esac
+    [[ ${action:-} == WEEKLY ]] || continue
+    log "retention: consolidating $name into weekly ${name%.tar.zst}.tar.xz"
+    if ! recompress_weekly "$dir" "$name"; then
+      log "ERROR: retention: could not consolidate $name; keeping every archive of its week"
+      failed_week[$(iso_week_of "$(backup_ts_of "$name")")]=1
+      rc=1
+    fi
   done <<< "$plan"
+  while read -r action name; do
+    [[ ${action:-} == DELETE ]] || continue
+    [[ -z ${failed_week[$(iso_week_of "$(backup_ts_of "$name")")]:-} ]] || continue
+    log "retention: deleting $name"
+    rm -f "${dir:?}/$name" "${dir:?}/$name.sha256" || rc=1
+  done <<< "$plan"
+  return "$rc"
 }

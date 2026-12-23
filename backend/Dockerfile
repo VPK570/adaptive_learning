@@ -5,6 +5,11 @@ FROM python:3.11-slim
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
+# Peers whose X-Forwarded-For uvicorn believes: Caddy and the frontend on the compose network, which
+# may use any private range. Without it every user shares Caddy's address in the login throttle.
+# The port must not be reachable except through those proxies (compose publishes only Caddy).
+ENV FORWARDED_ALLOW_IPS=127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+
 # Install system deps for OCR
 RUN apt-get update && apt-get install -y --no-install-recommends \
     poppler-utils \
@@ -21,7 +26,7 @@ WORKDIR /app
 COPY requirements.txt .
 
 # Upgrade pip and install dependencies
-RUN pip install --upgrade pip \
+RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir -r requirements.txt
 
 # Pre-download tiktoken BPE data so chunking works offline

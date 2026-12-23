@@ -8,6 +8,7 @@ record can be signed, so legacy uploads (no record) are never served.
 
 import hashlib
 import hmac
+import logging
 import time
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,8 @@ from urllib.parse import quote
 
 from app.config import settings
 from app.db import get_db
+
+logger = logging.getLogger(__name__)
 
 UPLOAD_DIR = Path(settings.UPLOAD_DIR) / "chat"
 
@@ -108,6 +111,25 @@ async def owned_records(
     rows = await (await get_db()).query(query, params) or []
     by_id = {r["image_id"]: r for r in rows}
     return [by_id[i] for i in ids if i in by_id]
+
+
+async def delete_session_images(user_id: str, course_code: str, session_id: str) -> int:
+    """Remove the images a user uploaded in a conversation, rows and files. Returns how many."""
+    if not user_id:
+        return 0
+    rows = await (await get_db()).query(
+        "DELETE chat_image WHERE user_id = $uid AND course_code = $code AND session_id = $sid RETURN BEFORE",
+        {"uid": user_id, "code": course_code, "sid": session_id},
+    ) or []
+    for row in rows:
+        path = resolve_path(row)
+        if path is None:
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning("could not delete chat image %s: %s", row.get("image_id"), e)
+    return len(rows)
 
 
 def resolve_path(record: dict) -> Path | None:

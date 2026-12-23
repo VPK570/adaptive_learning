@@ -1,0 +1,82 @@
+import { useCallback, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useQuery } from '@tanstack/react-query';
+import { analyticsApi } from './api/analytics';
+import { coursesApi } from './api/courses';
+import { quizApi } from './api/quiz';
+
+export const useCourses = () => useQuery({
+  queryKey: ['courses'],
+  queryFn: ({ signal }) => coursesApi.list(signal),
+  staleTime: 30_000,
+});
+
+export const useMyStats = () => useQuery({
+  queryKey: ['my-stats'],
+  queryFn: ({ signal }) => analyticsApi.getMyStats(signal),
+  staleTime: 30_000,
+  refetchOnWindowFocus: true,
+});
+
+/** Topics due for review and the next one to practise. Under 'analytics' so refreshRewards() refetches it. */
+export const reviewQueueQuery = (courseCode: string) => ({
+  queryKey: ['analytics', 'review', courseCode],
+  queryFn: () => quizApi.reviewQueue(courseCode),
+  staleTime: 60_000,
+});
+
+/** Every topic of a course with this student's mastery. */
+export const courseMapQuery = (courseCode: string) => ({
+  queryKey: ['analytics', 'map', courseCode],
+  queryFn: () => coursesApi.getStudentMap(courseCode),
+  staleTime: 30_000,
+});
+
+const LAST_COURSE = 'student:lastCourse';
+
+export function lastCourse(): string {
+  try { return localStorage.getItem(LAST_COURSE) ?? ''; } catch { return ''; }
+}
+
+export function rememberCourse(code: string) {
+  try { localStorage.setItem(LAST_COURSE, code); } catch { /* storage blocked: the choice lasts for this page */ }
+}
+
+/** Change the query string without a navigation; useSearchParams follows. Null or [] removes a parameter. */
+export function setUrlParams(changes: Record<string, string | string[] | null>) {
+  const params = new URLSearchParams(window.location.search);
+  for (const [key, value] of Object.entries(changes)) {
+    params.delete(key);
+    for (const v of [value ?? []].flat()) if (v) params.append(key, v);
+  }
+  const query = params.toString();
+  const url = window.location.pathname + (query ? `?${query}` : '');
+  if (url !== window.location.pathname + window.location.search) window.history.replaceState(null, '', url);
+}
+
+/**
+ * The chosen course: the one just picked, else ?course=, else the one used last, else the first.
+ * The pick is kept in state too, because useSearchParams only catches up with the URL a moment later.
+ */
+export function useCourseChoice(courses: { course_code: string }[]) {
+  const param = useSearchParams().get('course') ?? '';
+  const [picked, setPicked] = useState('');
+  const wanted = [picked, param, lastCourse()].find(code => code && courses.some(c => c.course_code === code));
+  const choose = useCallback((next: string) => {
+    setPicked(next);
+    rememberCourse(next);
+    setUrlParams({ course: next, topic: null });
+  }, []);
+  return [wanted ?? courses[0]?.course_code ?? '', choose] as const;
+}
+
+export const topicsQuery = (courseCode: string) => ({
+  queryKey: ['topics', courseCode],
+  queryFn: () => coursesApi.getStructuredTopics(courseCode),
+  staleTime: 30_000,
+});
+
+export const practiceHref = (course: string, topic: string) =>
+  `/student/quiz?course=${encodeURIComponent(course)}&topic=${encodeURIComponent(topic)}`;
+
+export const courseHref = (course: string) => `/student/courses/${encodeURIComponent(course)}`;

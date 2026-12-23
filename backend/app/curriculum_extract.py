@@ -35,6 +35,7 @@ import shutil
 from typing import Any
 
 from app.config import settings
+from app.learning_path import acyclic_prerequisites
 from app.llm_json import safe_json_parse
 from app.syllabus_parser import (
     PARSER_VERSION,
@@ -71,6 +72,21 @@ GROUNDING_MIN_RATIO = 0.88
 
 class CurriculumExtractionError(RuntimeError):
     """The syllabus could not be turned into a usable structure."""
+
+
+def _as_int(value: Any, default: int) -> int:
+    """``value`` as a positive int. LLMs and edited drafts also send "3", "CO3" or "Unit 3"."""
+    if isinstance(value, (int, float)) and math.isfinite(value) and value >= 1:
+        return int(value)
+    m = re.search(r"[0-9]{1,4}", value) if isinstance(value, str) else None
+    return int(m.group()) if m and int(m.group()) else default
+
+
+def _as_list(value: Any) -> list:
+    """Lists as they are; a bare string is one item (iterating it would give letters)."""
+    if isinstance(value, list):
+        return value
+    return [value] if isinstance(value, str) else []
 
 
 # ── Text ────────────────────────────────────────────────────────────────────
@@ -223,17 +239,19 @@ _FALLBACK_PROMPT = (
 
 # ── Draft building ──────────────────────────────────────────────────────────
 
-def _rules_modules(parsed) -> tuple[list[dict], list[tuple[int, str]]]:
+def _rules_modules(parsed) -> tuple[list[dict], list[tuple[dict, str]]]:
     modules, unsure_all = [], []
     for m in parsed.modules:
         topics: list[dict] = []
+        unsure: list[str] = []
         if m.assessable:
             cands, unsure = split_module_topics(m.body)
-            unsure_all.extend((m.module_no, u) for u in unsure)
             topics = [{"topic_name": c.topic_name, "subtopics": c.subtopics, "prerequisites": [],
                        "source_quote": c.source_quote, "method": "rules"} for c in cands]
         modules.append({"module_no": m.module_no, "title": m.title, "hours": m.hours,
                         "assessable": m.assessable, "source_text": m.body, "topics": topics})
+        # Keyed by the module itself: a syllabus may use one module number twice.
+        unsure_all.extend((modules[-1], u) for u in unsure)
     return modules, unsure_all
 
 
@@ -242,12 +260,12 @@ async def _fallback_modules(text: str) -> tuple[dict, list[dict], list[dict]]:
     if not data:
         raise CurriculumExtractionError("LLM fallback returned no usable JSON")
     modules = []
-    for i, m in enumerate(data.get("modules") or [], 1):
+    for i, m in enumerate(_as_list(data.get("modules")), 1):
         if not isinstance(m, dict):
             continue
         title = collapse_ws(str(m.get("title") or f"Module {i}"))
         topics = []
-        for t in m.get("topics") or []:
+        for t in _as_list(m.get("topics")):
             if not isinstance(t, dict):
                 continue
             quote = collapse_ws(str(t.get("source_quote") or ""))
@@ -257,22 +275,22 @@ async def _fallback_modules(text: str) -> tuple[dict, list[dict], list[dict]]:
                 continue
             topics.append({
                 "topic_name": name,
-                "subtopics": [collapse_ws(str(s)) for s in (t.get("subtopics") or []) if collapse_ws(str(s))],
-                "prerequisites": [collapse_ws(str(p)) for p in (t.get("prerequisites") or []) if collapse_ws(str(p))],
+                "subtopics": [collapse_ws(str(s)) for s in _as_list(t.get("subtopics")) if collapse_ws(str(s))],
+                "prerequisites": [collapse_ws(str(p)) for p in _as_list(t.get("prerequisites")) if collapse_ws(str(p))],
                 "source_quote": quote, "method": "llm_fallback",
             })
         body = " ".join(t["source_quote"] for t in topics)
         hours = m.get("hours")
         assessable = not is_non_assessable(title, body)
         modules.append({
-            "module_no": int(m.get("module_no") or i), "title": title,
+            "module_no": _as_int(m.get("module_no"), i), "title": title,
             "hours": int(hours) if isinstance(hours, (int, float)) else None,
             "assessable": assessable, "source_text": body, "topics": topics if assessable else [],
         })
     outcomes = []
-    for o in data.get("outcomes") or []:
+    for o in _as_list(data.get("outcomes")):
         if isinstance(o, dict) and collapse_ws(str(o.get("text") or "")):
-            outcomes.append({"co_no": int(o.get("co_no") or len(outcomes) + 1), "text": collapse_ws(str(o["text"]))})
+            outcomes.append({"co_no": _as_int(o.get("co_no"), len(outcomes) + 1), "text": collapse_ws(str(o["text"]))})
     course = {"course_code": collapse_ws(str(data.get("course_code") or "")),
               "course_title": collapse_ws(str(data.get("course_title") or ""))}
     if not any(m["topics"] for m in modules):
@@ -296,13 +314,12 @@ async def build_draft(text: str, *, use_cache: bool = True) -> dict[str, Any]:
     if parsed is not None:
         method = "rules"
         modules, unsure = _rules_modules(parsed)
-        for module_no, piece in unsure:
-            mod = next(m for m in modules if m["module_no"] == module_no)
+        for mod, piece in unsure:
             replacement = await _llm_resplit(mod["title"], piece)
             if replacement:
                 idx = next(i for i, t in enumerate(mod["topics"]) if t["source_quote"] == piece)
                 mod["topics"][idx:idx + 1] = replacement
-                warnings.append(f"Module {module_no}: split a run-on fragment with the LLM")
+                warnings.append(f"Module {mod['module_no']}: split a run-on fragment with the LLM")
         course = {"course_code": parsed.course_code, "course_title": parsed.course_title,
                   "prerequisite": parsed.prerequisite, "ltpc": parsed.ltpc}
         extras = {
@@ -326,6 +343,8 @@ async def build_draft(text: str, *, use_cache: bool = True) -> dict[str, Any]:
     }
     payload, issues = validate_payload(payload)
     payload["warnings"].extend(issues)
+    if not any(m["topics"] for m in payload["modules"]):
+        payload["warnings"].append("No topics were found under any module: add them by hand before approving.")
 
     degraded = await map_outcomes(payload)
     if degraded:
@@ -344,24 +363,21 @@ def validate_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]
     seen: dict[str, str] = {}
     modules = []
     used_nos: set[int] = set()
-    for i, m in enumerate(p.get("modules") or [], 1):
+    for i, m in enumerate(_as_list(p.get("modules")), 1):
         if not isinstance(m, dict):
             continue
-        try:
-            no = int(m.get("module_no") or i)
-        except (TypeError, ValueError):
-            no = i
+        no = _as_int(m.get("module_no"), i)
         while no in used_nos:
             no += 1
         used_nos.add(no)
         hours = m.get("hours")
         try:
             hours = int(hours) if hours not in (None, "") else None
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             hours = None
         assessable = bool(m.get("assessable", True))
         topics = []
-        for t in (m.get("topics") or []) if assessable else []:
+        for t in _as_list(m.get("topics")) if assessable else []:
             if not isinstance(t, dict):
                 continue
             name = clean_topic_name(str(t.get("topic_name") or ""))
@@ -374,8 +390,8 @@ def validate_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]
             seen[k] = name
             topics.append({
                 "topic_name": name,
-                "subtopics": [collapse_ws(str(s)) for s in (t.get("subtopics") or []) if collapse_ws(str(s))],
-                "prerequisites": [collapse_ws(str(x)) for x in (t.get("prerequisites") or []) if collapse_ws(str(x))],
+                "subtopics": [collapse_ws(str(s)) for s in _as_list(t.get("subtopics")) if collapse_ws(str(s))],
+                "prerequisites": [collapse_ws(str(x)) for x in _as_list(t.get("prerequisites")) if collapse_ws(str(x))],
                 "source_quote": collapse_ws(str(t.get("source_quote") or "")) or name,
                 "method": t.get("method") or "faculty",
             })
@@ -399,23 +415,29 @@ def validate_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]
                     issues.append(f"Dropped prerequisite {pre!r} of {t['topic_name']!r}: not an extracted topic")
             t["prerequisites"] = kept
 
+    # Topics that wait for each other could never be recommended to a student.
+    ordered = [t for m in modules for t in m["topics"]]
+    acyclic, circular = acyclic_prerequisites(
+        {t["topic_name"]: t["prerequisites"] for t in ordered}, [t["topic_name"] for t in ordered])
+    for t in ordered:
+        t["prerequisites"] = acyclic[t["topic_name"]]
+    issues.extend(f"Dropped prerequisite {pre!r} of {name!r}: it would create a circular dependency"
+                  for pre, name in circular)
+
     module_nos = {m["module_no"] for m in modules}
     topic_module = {t["topic_name"]: m["module_no"] for m in modules for t in m["topics"]}
     outcomes = []
     used_cos: set[int] = set()
-    for i, o in enumerate(p.get("outcomes") or [], 1):
+    for i, o in enumerate(_as_list(p.get("outcomes")), 1):
         if not isinstance(o, dict) or not collapse_ws(str(o.get("text") or "")):
             continue
-        try:
-            co_no = int(o.get("co_no") or i)
-        except (TypeError, ValueError):
-            co_no = i
+        co_no = _as_int(o.get("co_no"), i)
         if co_no in used_cos:
             continue
         used_cos.add(co_no)
-        mods = sorted({int(n) for n in (o.get("module_nos") or []) if str(n).lstrip("-").isdigit() and int(n) in module_nos})
+        mods = sorted({n for n in (_as_int(x, 0) for x in _as_list(o.get("module_nos"))) if n in module_nos})
         tops = []
-        for name in o.get("topic_names") or []:
+        for name in _as_list(o.get("topic_names")):
             target = seen.get(topic_key(str(name)))
             if target and target not in tops:
                 tops.append(target)
@@ -428,7 +450,7 @@ def validate_payload(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]
         outcomes.append(out)
     outcomes.sort(key=lambda o: o["co_no"])
     p["outcomes"] = outcomes
-    p.setdefault("warnings", [])
+    p["warnings"] = _as_list(p.get("warnings"))
     return p, issues
 
 

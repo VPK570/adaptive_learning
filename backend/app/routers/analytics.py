@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
@@ -62,21 +64,21 @@ async def questions(course_code: str = "BAECE102", user=Depends(require_role("fa
 async def analytics_report(course_code: str, user=Depends(require_role("faculty", "admin"))):
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
-    from datetime import datetime
     analytics_data = await get_analytics(course_code)
     coverage_data = await get_coverage(course_code)
     topic_coverage = await get_topic_coverage(course_code)
-    unanswered = await get_unanswered_questions(course_code)
+    unanswered = await get_unanswered_questions(course_code, limit=None)
+    now = datetime.now(timezone.utc)
     return JSONResponse(
         content={
-            "generated_at": datetime.now().isoformat(),
+            "generated_at": now.isoformat(),
             "course_code": course_code,
             "analytics": analytics_data,
             "document_coverage": coverage_data,
             "topic_coverage": topic_coverage,
             "unanswered_questions": unanswered,
         },
-        headers={"Content-Disposition": f'attachment; filename="analytics_{course_code}_{datetime.now().strftime("%Y%m%d")}.json"'},
+        headers={"Content-Disposition": f'attachment; filename="analytics_{course_code}_{now.strftime("%Y%m%d")}.json"'},
     )
 
 

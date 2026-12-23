@@ -2,70 +2,44 @@
 
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { Check, Trash2, X } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
-import Combobox, { type ComboboxOption } from '@/app/components/Combobox';
+import Combobox from '@/app/components/Combobox';
+import { StudyText } from '@/app/components/Markdown';
 import Modal from '@/app/components/Modal';
-import { quizApi, type SavedQuizSummary } from '@/lib/api/quiz';
-import { coursesApi } from '@/lib/api/courses';
-import { analyticsApi } from '@/lib/api/analytics';
-import { Library, CheckCircle, SlidersHorizontal, BarChart3, Timer, Check, Lightbulb, ArrowRight, Trophy, X, LogOut } from 'lucide-react';
-import type { GeneratedQuiz, QuizQuestion, StructuredTopic } from '@/lib/api/types';
-import { refreshRewards, resolveCourse, rewardsText } from '@/lib/rewards';
-import { getErrorMessage } from '@/lib/errors';
 import { useToast } from '@/app/components/ToastContext';
+import { Button, ButtonLink, CoursePicker, Empty, Loading, Mark, Notice, PageHead, Stepper, Tag, ToggleChips } from '@/app/components/ui';
+import { analyticsApi } from '@/lib/api/analytics';
+import { quizApi, type SavedQuizSummary } from '@/lib/api/quiz';
+import type { GeneratedQuiz, QuizQuestion, StructuredTopic } from '@/lib/api/types';
+import { getErrorMessage } from '@/lib/errors';
+import { markerFor } from '@/lib/markers';
+import { reviewQueueQuery, topicsQuery, useCourseChoice, useCourses } from '@/lib/queries';
+import { refreshRewards, rewardsText } from '@/lib/rewards';
+import { askHref, BLOOM_LEVELS, bloomName, duration, friendlyDate, MAX_TOPIC_LENGTH, topicOptions } from '@/lib/study';
 import styles from './Quiz.module.css';
 
-const BLOOM_LEVELS = [
-  { level: 1, label: 'Remember' },
-  { level: 2, label: 'Understand' },
-  { level: 3, label: 'Apply' },
-  { level: 4, label: 'Analyze' },
-  { level: 5, label: 'Evaluate' },
-  { level: 6, label: 'Create' },
-];
-
-// Must match the backend limits (backend/app/validation.py MAX_TOPIC_LENGTH, schemas.QuizRequest.count).
-const MAX_TOPIC_LENGTH = 100;
+// Must match the backend limit (schemas.QuizRequest.count).
 const MIN_QUESTIONS = 5;
 const MAX_QUESTIONS = 20;
-// Shared with the flashcards page so both open on the course the student last used.
-const LAST_COURSE_KEY = 'student:lastCourse';
 
 const ADAPTIVE_REASONS: Record<string, string> = {
-  spaced_review_due: 'because it is due for review',
-  ready_next_topic: 'because you have mastered its prerequisites',
-  weakest_topic: 'because it is your weakest topic',
-  not_started: 'because you have not started it yet',
-  maintain_lowest: 'to keep your weakest topic fresh',
+  spaced_review_due: 'It’s due for review, before you forget it.',
+  ready_next_topic: 'You’ve mastered what it builds on.',
+  weakest_topic: 'It’s your weakest topic.',
+  not_started: 'You haven’t started it yet.',
+  maintain_lowest: 'A short round keeps it fresh.',
 };
 
 // Questions as the server sends them before an answer: no key, nothing answered yet.
 const unanswered = (qs: QuizQuestion[]): QuizQuestion[] =>
   qs.map(({ correct_index: _key, explanation: _why, ...rest }) => ({ ...rest, user_answer_index: -1, is_correct: false }));
 
-function readLastCourse(): string {
-  try { return typeof window !== 'undefined' ? window.localStorage.getItem(LAST_COURSE_KEY) || '' : ''; } catch { return ''; }
-}
-
-function topicOptions(topics: StructuredTopic[]): ComboboxOption[] {
-  return [...topics]
-    .sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0))
-    .map(t => ({
-      value: t.topic_name,
-      label: t.module_no != null ? `Module ${t.module_no}: ${t.topic_name}` : undefined,
-      description: (t.subtopics || []).slice(0, 3).join(', ') || undefined,
-    }));
-}
-
 export default function QuizPage() {
   const { showToast } = useToast();
   const queryClient = useQueryClient();
-  const router = useRouter();
-  const pathname = usePathname();
   const searchParams = useSearchParams();
-  const courseParam = searchParams.get('course') || '';
   const topicParam = (searchParams.get('topic') || '').slice(0, MAX_TOPIC_LENGTH);
 
   // Topic and Bloom choices belong to one course; switching course drops them.
@@ -86,38 +60,29 @@ export default function QuizPage() {
   const [quizId, setQuizId] = useState<string | null>(null);
   // Topic and Bloom levels of the running quiz (may differ from the builder, e.g. adaptive picks).
   const [quizTopic, setQuizTopic] = useState('');
+  // Course the running quiz belongs to: the builder's course can change while a quiz is generated.
+  const [quizCourse, setQuizCourse] = useState('');
   const [quizBloomLevels, setQuizBloomLevels] = useState<number[]>([]);
   const [adaptiveReason, setAdaptiveReason] = useState<string | null>(null);
   const [adaptiveLoading, setAdaptiveLoading] = useState(false);
   const [answerPending, setAnswerPending] = useState(false);
   const [retakePending, setRetakePending] = useState(false);
   const [confirmExit, setConfirmExit] = useState(false);
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const [toDelete, setToDelete] = useState<SavedQuizSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  // Bumped whenever a quiz starts or is left, so a late answer or save reply can't touch the next one.
+  const runRef = useRef(0);
   // Refs guard against double clicks firing twice before React re-renders.
   const busyRef = useRef(false);
   const savingRef = useRef(false);
   const generateAbortRef = useRef<AbortController | null>(null);
   const questionHeadingRef = useRef<HTMLHeadingElement>(null);
+  const resultsHeadingRef = useRef<HTMLHeadingElement>(null);
 
-  const { data: courses = [], isLoading: coursesLoading } = useQuery({
-    queryKey: ['courses'],
-    queryFn: ({ signal }) => coursesApi.list(signal),
-    staleTime: 30_000,
-  });
-
-  const courseCode = useMemo(
-    () => resolveCourse(courseParam && courses.some(c => c.course_code === courseParam) ? courseParam : readLastCourse(), courses),
-    [courses, courseParam],
-  );
+  const coursesQuery = useCourses();
+  const courses = coursesQuery.data ?? [];
+  const [courseCode, selectCourse] = useCourseChoice(courses);
   const course = courses.find(c => c.course_code === courseCode);
-
-  const selectCourse = (code: string) => {
-    try { window.localStorage.setItem(LAST_COURSE_KEY, code); } catch { /* storage may be blocked */ }
-    const params = new URLSearchParams(searchParams.toString());
-    params.set('course', code);
-    params.delete('topic');
-    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
-  };
 
   const { data: analyticsData } = useQuery({
     queryKey: ['analytics', courseCode],
@@ -126,38 +91,38 @@ export default function QuizPage() {
     staleTime: 30_000,
   });
 
-  const { data: topicsRaw } = useQuery({
-    queryKey: ['topics', courseCode],
-    queryFn: () => coursesApi.getStructuredTopics(courseCode),
-    enabled: !!courseCode,
-    staleTime: 30_000,
-  });
+  const { data: topicsRaw } = useQuery({ ...topicsQuery(courseCode), enabled: !!courseCode });
   const topics: StructuredTopic[] = useMemo(() => (Array.isArray(topicsRaw) ? topicsRaw : []), [topicsRaw]);
   const topicOpts = useMemo(() => topicOptions(topics), [topics]);
 
   // '' means "Any topic": the whole course.
   const selectedTopic = topicChoice && topicChoice.course === courseCode
     ? topicChoice.topic
-    : (courseParam === courseCode ? topicParam : '');
+    : (searchParams.get('course') === courseCode ? topicParam : '');
 
-  const weakBloomLevels = analyticsData?.bloom_mastery && Object.keys(analyticsData.bloom_mastery).length > 0
+  const belowTarget = analyticsData?.bloom_mastery && Object.keys(analyticsData.bloom_mastery).length > 0
     ? BLOOM_LEVELS
-        .filter(bl => (analyticsData.bloom_mastery![bl.level] ?? 0) < 0.7)
-        .map(bl => bl.level)
+        .filter(bl => (analyticsData.bloom_mastery![bl.value] ?? 0) < 0.7)
+        .map(bl => bl.value)
     : [];
+  // When every level is weak there is nothing to focus on.
+  const weakBloomLevels = belowTarget.length < BLOOM_LEVELS.length ? belowTarget : [];
   const bloomTouched = !!bloomChoice && bloomChoice.course === courseCode;
   // Until the student picks levels themselves, suggest their weaker levels (topics carry no Bloom level, #105).
   const bloomLevels = bloomTouched ? bloomChoice!.levels : weakBloomLevels;
   const bloomHint = bloomTouched
-    ? (bloomLevels.length ? null : 'Any level: questions can be at any Bloom level.')
+    ? (bloomLevels.length ? null : 'Questions can be at any level.')
     : weakBloomLevels.length
-      ? 'Pre-selected: the levels you are weaker at.'
-      : 'Any level. Pick levels to focus on.';
+      ? 'Picked for you: the levels you’re weaker at.'
+      : 'Questions can be at any level. Pick some to focus on them.';
 
   // The backend needs a topic; "Any topic" quizzes on the whole course.
   const requestTopic = (selectedTopic.trim() || course?.course_name || courseCode).slice(0, MAX_TOPIC_LENGTH);
 
-  const { data: savedQuizzes = [] } = useQuery({
+  const { data: review } = useQuery({ ...reviewQueueQuery(courseCode), enabled: !!courseCode });
+  const suggestion = review?.recommended;
+
+  const { data: savedQuizzes = [], isPending: historyPending, isError: historyFailed, refetch: refetchHistory, isFetching: historyFetching } = useQuery({
     queryKey: ['quiz-saved', courseCode],
     queryFn: () => quizApi.listSaved(courseCode),
     enabled: !!courseCode,
@@ -167,12 +132,11 @@ export default function QuizPage() {
   const inProgress = questions.length > 0 && !showResults;
 
   useEffect(() => {
-    if (inProgress) {
-      timerRef.current = setInterval(() => setTimer((t) => t + 1), 1000);
-    }
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-    };
+    if (!inProgress) return;
+    // Measured from the start: browsers slow intervals down in background tabs.
+    const startedAt = Date.now();
+    const tick = setInterval(() => setTimer(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => clearInterval(tick);
   }, [inProgress]);
 
   // Warn before a refresh or tab close throws away a running quiz.
@@ -191,7 +155,14 @@ export default function QuizPage() {
     if (inProgress) questionHeadingRef.current?.focus();
   }, [currentIndex, inProgress]);
 
-  const startQuiz = (data: { quiz_id: string; topic: string; questions: QuizQuestion[] }, levels: number[], reason: string | null) => {
+  // The button that opened the results is gone; take focus to the score.
+  useEffect(() => {
+    if (showResults) resultsHeadingRef.current?.focus();
+  }, [showResults]);
+
+  const startQuiz = (data: { quiz_id: string; topic: string; questions: QuizQuestion[] }, forCourse: string, levels: number[], reason: string | null) => {
+    runRef.current++;
+    setQuizCourse(forCourse);
     setQuizId(data.quiz_id);
     setQuestions(unanswered(data.questions));
     setQuizTopic(data.topic);
@@ -207,12 +178,12 @@ export default function QuizPage() {
     setTimer(0);
   };
 
-  const startGenerated = (data: GeneratedQuiz, levels: number[]) => {
+  const startGenerated = (data: GeneratedQuiz, forCourse: string, levels: number[]) => {
     if (!data.questions?.length) {
       setError('No questions were generated. Try a different topic.');
       return;
     }
-    startQuiz(data, data.bloom_levels?.length ? data.bloom_levels : levels, data.adaptive ? (data.reason || null) : null);
+    startQuiz(data, forCourse, data.bloom_levels?.length ? data.bloom_levels : levels, data.adaptive ? (data.reason || null) : null);
   };
 
   const handleGenerate = async () => {
@@ -227,7 +198,7 @@ export default function QuizPage() {
         { course_code: courseCode, topic: requestTopic, count, bloom_levels: bloomLevels.length ? bloomLevels : undefined },
         controller.signal,
       );
-      startGenerated(data, bloomLevels);
+      startGenerated(data, courseCode, bloomLevels);
     } catch (e) {
       if (!controller.signal.aborted) setError(getErrorMessage(e, 'Failed to generate the quiz. Please try again.'));
     } finally {
@@ -246,7 +217,7 @@ export default function QuizPage() {
     const controller = new AbortController();
     generateAbortRef.current = controller;
     try {
-      startGenerated(await quizApi.adaptive(courseCode, Math.min(count, 10), controller.signal), []);
+      startGenerated(await quizApi.adaptive(courseCode, Math.min(count, 10), controller.signal), courseCode, []);
     } catch (e) {
       if (!controller.signal.aborted) setError(getErrorMessage(e, 'Failed to generate a practice quiz. Please try again.'));
     } finally {
@@ -262,10 +233,12 @@ export default function QuizPage() {
   const handleSelectOption = async (index: number) => {
     if (answered || answerPending || !quizId) return;
     const questionIndex = currentIndex;
+    const run = runRef.current;
     setSelectedOption(index);
     setAnswerPending(true);
     try {
       const res = await quizApi.answer(quizId, questionIndex, index);
+      if (run !== runRef.current) return;
       setQuestions(prev => prev.map((item, i) => i === questionIndex ? {
         ...item,
         user_answer_index: res.user_answer_index,
@@ -276,35 +249,39 @@ export default function QuizPage() {
       setSelectedOption(res.user_answer_index);
       setAnswered(true);
     } catch (e) {
+      if (run !== runRef.current) return;
       setSelectedOption(null);
       showToast(getErrorMessage(e, 'Could not check your answer. Please try again.'), 'error');
     } finally {
-      setAnswerPending(false);
+      if (run === runRef.current) setAnswerPending(false);
     }
   };
 
   const saveResults = async (finished: QuizQuestion[]) => {
     if (!quizId || saved || savingRef.current) return;
     savingRef.current = true;
+    const run = runRef.current;
     setSaving(true);
     setSaveFailed(false);
     try {
       const res = await quizApi.save({
-        course_code: courseCode, topic: quizTopic, questions: finished, bloom_levels: quizBloomLevels,
+        course_code: quizCourse, topic: quizTopic, questions: finished, bloom_levels: quizBloomLevels,
         quiz_id: quizId, adaptive: !!adaptiveReason,
       });
-      // later retakes of these questions are graded against the saved copy
-      if (res.id) setQuizId(res.id);
-      // show the server's grading, not anything computed locally
-      if (res.questions?.length === finished.length) setQuestions(res.questions);
-      setSaved(true);
-      queryClient.invalidateQueries({ queryKey: ['quiz-saved', courseCode] });
-      queryClient.invalidateQueries({ queryKey: ['review-queue', courseCode] });
+      // The student may have left the results already: then only the lists and the toast matter.
+      if (run === runRef.current) {
+        // later retakes of these questions are graded against the saved copy
+        if (res.id) setQuizId(res.id);
+        // show the server's grading, not anything computed locally
+        if (res.questions?.length === finished.length) setQuestions(res.questions);
+        setSaved(true);
+      }
+      queryClient.invalidateQueries({ queryKey: ['quiz-saved', quizCourse] });
       void refreshRewards(queryClient);
       const earned = rewardsText(res.rewards);
-      showToast(earned ? `Results saved. ${earned}` : 'Results saved. Your progress has been updated.', 'success');
+      showToast(earned ? `Results saved. ${earned}.` : 'Results saved. Your progress has been updated.', 'success');
     } catch (e) {
-      setSaveFailed(true);
+      if (run === runRef.current) setSaveFailed(true);
       showToast(getErrorMessage(e, 'Failed to save your results.'), 'error');
     } finally {
       savingRef.current = false;
@@ -320,18 +297,18 @@ export default function QuizPage() {
       setAnswered(false);
     } else if (!showResults) {
       setShowResults(true);
-      if (timerRef.current) clearInterval(timerRef.current);
       void saveResults(questions);
     }
   };
 
-  // Same questions again, graded against the saved copy (quizId is the saved quiz after a save).
+  // Same questions again as a new server-side attempt (quizId is the saved quiz after a save).
   const handlePracticeAgain = () => {
     if (!quizId || !saved) return;
-    startQuiz({ quiz_id: quizId, topic: quizTopic, questions }, quizBloomLevels, null);
+    void beginRetake(quizId, quizCourse, quizTopic, quizBloomLevels);
   };
 
   const handleExitToBuilder = useCallback(() => {
+    runRef.current++;
     setConfirmExit(false);
     setQuestions([]);
     setQuizId(null);
@@ -344,20 +321,22 @@ export default function QuizPage() {
     setTimer(0);
   }, []);
 
-  // History rows carry no questions (they hold the answer key); load them from the server.
-  const handleRetake = async (sq: SavedQuizSummary) => {
-    if (busyRef.current || sq.question_count === 0) return;
+  // A retake is a fresh attempt the server creates from the saved quiz (answers lock on first
+  // submission); the questions come back without the answer key.
+  const beginRetake = async (savedId: string, forCourse: string, fallbackTopic: string, fallbackLevels: number[]) => {
+    if (busyRef.current) return;
     busyRef.current = true;
     setRetakePending(true);
     try {
-      const data = await quizApi.getSaved(sq.id);
+      const data = await quizApi.startRetake(savedId);
       if (!data.questions?.length) {
         showToast('This quiz has no questions to retake.', 'error');
         return;
       }
       startQuiz(
-        { quiz_id: data.quiz_id || sq.id, topic: data.topic || sq.topic, questions: data.questions },
-        data.bloom_levels?.length ? data.bloom_levels : (sq.bloom_levels || []),
+        { quiz_id: data.quiz_id, topic: data.topic || fallbackTopic, questions: data.questions },
+        forCourse,
+        data.bloom_levels?.length ? data.bloom_levels : fallbackLevels,
         null,
       );
     } catch (e) {
@@ -366,6 +345,11 @@ export default function QuizPage() {
       busyRef.current = false;
       setRetakePending(false);
     }
+  };
+
+  const handleRetake = (sq: SavedQuizSummary) => {
+    if (sq.question_count === 0) return;
+    void beginRetake(sq.id, sq.course_code || courseCode, sq.topic, sq.bloom_levels || []);
   };
 
   const toggleBloom = (level: number) => {
@@ -377,377 +361,264 @@ export default function QuizPage() {
     setTopicChoice({ course: courseCode, topic: value });
   };
 
-  const formatTime = (s: number) => {
-    const m = Math.floor(s / 60);
-    const sec = s % 60;
-    return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  const confirmDelete = async () => {
+    if (!toDelete || deleting) return;
+    setDeleting(true);
+    try {
+      await quizApi.deleteSaved(toDelete.id);
+      queryClient.setQueryData<SavedQuizSummary[]>(['quiz-saved', courseCode], list => list?.filter(x => x.id !== toDelete.id));
+      setToDelete(null);
+      showToast('Quiz deleted', 'success');
+    } catch (e) {
+      showToast(getErrorMessage(e, 'Couldn’t delete this quiz.'), 'error');
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const correctCount = questions.filter((q) => q.is_correct).length;
   const scorePct = questions.length ? Math.round((correctCount / questions.length) * 100) : 0;
 
   const q = questions[currentIndex];
-  const bloomLabel = q ? BLOOM_LEVELS.find(b => b.level === q.bloom_level)?.label : undefined;
-  const optionLetter = (i: number) => String.fromCharCode(65 + i);
+  const running = questions.length > 0 && !showResults && !!q;
+  const isLast = currentIndex === questions.length - 1;
+  const colour = markerFor(quizCourse || courseCode, courses.map(c => c.course_code));
+
+  // A-F or 1-6 answers the question. Enter works through the focused Next button.
+  const pickRef = useRef<(index: number) => void>(() => {});
+  useEffect(() => { pickRef.current = i => { if (q && i < q.options.length) void handleSelectOption(i); }; });
+  useEffect(() => {
+    if (!inProgress) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.repeat || (e.target as HTMLElement).closest('[role="dialog"], input, textarea')) return;
+      const i = /^[a-f]$/i.test(e.key) ? e.key.toLowerCase().charCodeAt(0) - 97 : /^[1-6]$/.test(e.key) ? Number(e.key) - 1 : -1;
+      if (i >= 0) pickRef.current(i);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [inProgress]);
 
   return (
-    <AppShell navRole="student" activeNavKey="quiz" topBarVariant="search">
-      <div className={styles.container}>
-        {questions.length === 0 && !showResults && (
-          <>
-            <section className={styles.headerSection}>
-              <h1>AI Assessment Lab</h1>
-              <p>Select a course to generate a specialized quiz tailored to your learning progress.</p>
-            </section>
+    <AppShell role="student" nav="quiz">
+      {questions.length === 0 && (
+        <>
+          <PageHead title="Quiz">Multiple-choice questions written from your course notes, with an explanation after each one.</PageHead>
 
-            <section className={styles.configGrid}>
-              <div className={styles.glassCard}>
-                <h3>
-                  <Library size={20} style={{ color: 'var(--color-primary)' }} />
-                  Select Knowledge Source
-                </h3>
-                {!coursesLoading && courses.length === 0 ? (
-                  <p className={styles.emptyText}>
-                    You aren&apos;t enrolled in any courses yet. <Link href="/student/dashboard">Go to your dashboard</Link>.
-                  </p>
-                ) : (
-                  <div className={styles.courseGrid} role="radiogroup" aria-label="Course">
-                    {courses.map((c) => (
-                      <label key={c.course_code} className={`${styles.courseOption} ${courseCode === c.course_code ? styles.courseOptionActive : ''}`}>
-                        <input type="radio" name="course" checked={courseCode === c.course_code} onChange={() => selectCourse(c.course_code)} />
-                        <div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 'var(--space-2)' }}>
-                            <span className={styles.courseCode}>{c.course_code}</span>
-                            <CheckCircle size={20} className={styles.checkIcon} style={{ opacity: courseCode === c.course_code ? 1 : 0 }} aria-hidden="true" />
-                          </div>
-                          <p style={{ fontWeight: 600, fontSize: 14 }}>{c.course_name}</p>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
-                )}
-                <div style={{ marginTop: 'var(--space-6)' }}>
-                  <Combobox
-                    id="quiz-topic"
-                    label="Topic focus"
-                    labelClassName={styles.fieldLabel}
-                    value={selectedTopic}
-                    onChange={handleTopicChange}
-                    options={topicOpts}
-                    anyOptionLabel="Any topic (whole course)"
-                    allowCustom
-                    maxLength={MAX_TOPIC_LENGTH}
-                    placeholder="Any topic, or type your own"
-                    emptyMessage="No topics for this course yet. Type your own topic."
-                    disabled={!courseCode}
-                  />
-                </div>
-              </div>
+          {coursesQuery.isError ? (
+            <Notice onRetry={() => coursesQuery.refetch()} retrying={coursesQuery.isFetching}>
+              {getErrorMessage(coursesQuery.error, 'Couldn’t load your courses.')}
+            </Notice>
+          ) : coursesQuery.isSuccess && courses.length === 0 ? (
+            <Empty title="You aren’t enrolled in any courses yet">Ask your administrator to enrol you, then you can take quizzes here.</Empty>
+          ) : (
+            <>
+              <CoursePicker courses={courses} value={courseCode} onChange={selectCourse} />
 
-              <div className={styles.glassCard} style={{ display: 'flex', flexDirection: 'column' }}>
-                <h3>
-                  <SlidersHorizontal size={20} style={{ color: 'var(--color-secondary)' }} />
-                  Quiz Parameters
-                </h3>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)', flex: 1 }}>
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 'var(--space-2)' }}>
-                      <label htmlFor="quiz-count" style={{ fontSize: 12, fontWeight: 600 }}>Question Count</label>
-                      <span style={{ font: 'var(--text-mono-md)', color: 'var(--color-primary)' }} aria-hidden="true">{count}</span>
-                    </div>
-                    <input
-                      id="quiz-count"
-                      type="range" min={MIN_QUESTIONS} max={MAX_QUESTIONS} value={count}
-                      onChange={(e) => setCount(Math.min(MAX_QUESTIONS, Math.max(MIN_QUESTIONS, Number(e.target.value))))}
-                      style={{ width: '100%', accentColor: 'var(--color-primary)', height: 4, background: 'var(--color-surface-container-high)', borderRadius: 'var(--radius-md)', appearance: 'none', cursor: 'pointer' }}
+              <div className={styles.columns}>
+                <div className={styles.builder}>
+                  {suggestion?.topic && (
+                    <section className={styles.suggestion} aria-labelledby="suggestion-title">
+                      <div>
+                        <p className={styles.small}>Suggested for you</p>
+                        <h2 id="suggestion-title" className={styles.suggestionTopic}>
+                          <Mark value={suggestion.mastery} colour={colour}>{suggestion.topic}</Mark>
+                        </h2>
+                        <p>{ADAPTIVE_REASONS[suggestion.reason]}</p>
+                      </div>
+                      <Button variant="primary" busy={adaptiveLoading} disabled={loading || adaptiveLoading} onClick={handleAdaptive}>
+                        {adaptiveLoading ? 'Writing questions…' : 'Start this quiz'}
+                      </Button>
+                    </section>
+                  )}
+
+                  <section className={styles.form} aria-labelledby="own-title">
+                    <h2 id="own-title" className={styles.sectionTitle}>Make your own</h2>
+                    <Combobox
+                      id="quiz-topic"
+                      label="Topic"
+                      value={selectedTopic}
+                      onChange={handleTopicChange}
+                      options={topicOpts}
+                      anyOptionLabel="Any topic (whole course)"
+                      allowCustom
+                      maxLength={MAX_TOPIC_LENGTH}
+                      placeholder="Any topic, or type your own"
+                      emptyMessage="No topics for this course yet. Type your own."
+                      disabled={!courseCode}
                     />
-                  </div>
-                  <div role="group" aria-labelledby="quiz-bloom-label">
-                    <p id="quiz-bloom-label" style={{ fontSize: 12, fontWeight: 600, marginBottom: 'var(--space-3)' }}>Bloom&apos;s Taxonomy Levels</p>
-                    <div className={styles.bloomFilters}>
-                      {BLOOM_LEVELS.map((bl) => {
-                        const on = bloomLevels.includes(bl.level);
+                    <ToggleChips label="Difficulty (Bloom’s levels)" options={BLOOM_LEVELS} selected={bloomLevels} onToggle={toggleBloom} hint={bloomHint} />
+                    <Stepper label="Questions" value={count} min={MIN_QUESTIONS} max={MAX_QUESTIONS} onChange={setCount} fewer="Fewer questions" more="More questions" />
+                    <div className={styles.actions}>
+                      <Button
+                        variant={suggestion?.topic ? 'secondary' : 'primary'}
+                        busy={loading}
+                        disabled={loading || adaptiveLoading || !courseCode}
+                        onClick={handleGenerate}
+                      >
+                        {loading ? 'Writing questions…' : 'Start quiz'}
+                      </Button>
+                      {(loading || adaptiveLoading) && <Button variant="quiet" onClick={cancelGenerate}>Cancel</Button>}
+                      {(loading || adaptiveLoading) && <span className={styles.small} role="status">This can take up to a minute.</span>}
+                    </div>
+                    {error && <Notice>{error}</Notice>}
+                  </section>
+                </div>
+
+                <section aria-labelledby="history-title">
+                  <h2 id="history-title" className={styles.sectionTitle}>Past quizzes</h2>
+                  {savedQuizzes.length > 0 ? (
+                    <ul className={styles.history}>
+                      {savedQuizzes.map(sq => {
+                        const pct = sq.total ? Math.round((sq.score / sq.total) * 100) : 0;
                         return (
-                          <button
-                            type="button"
-                            key={bl.level}
-                            aria-pressed={on}
-                            className={`${styles.bloomPill} ${on ? styles.bloomPillActive : ''}`}
-                            onClick={() => toggleBloom(bl.level)}
-                          >
-                            {on && <Check size={12} aria-hidden="true" />}
-                            {bl.label}
-                          </button>
+                          <li key={sq.id}>
+                            <div className={styles.historyText}>
+                              <p className={styles.historyTopic}><Mark value={pct / 100} colour={colour}>{sq.topic}</Mark></p>
+                              <p className={styles.small}>{sq.score} of {sq.total} correct, {friendlyDate(sq.created_at).replace(/^[TY]/, c => c.toLowerCase())}</p>
+                            </div>
+                            <Button size="sm" onClick={() => handleRetake(sq)} disabled={retakePending || sq.question_count === 0} aria-label={`Retake ${sq.topic}`}>Retake</Button>
+                            <button type="button" className={styles.iconBtn} onClick={() => setToDelete(sq)} aria-label={`Delete quiz ${sq.topic}`} title="Delete">
+                              <Trash2 size={17} aria-hidden="true" />
+                            </button>
+                          </li>
                         );
                       })}
-                    </div>
-                    {bloomHint && <p className={styles.fieldHint}>{bloomHint}</p>}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleGenerate}
-                  disabled={loading || adaptiveLoading || !courseCode}
-                  className={styles.generateBtn}
-                >
-                  {loading ? 'Generating… this can take up to a minute' : 'Generate Session'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleAdaptive}
-                  disabled={loading || adaptiveLoading || !courseCode}
-                  title="Picks the topic and difficulty you need most: due reviews first, then the next topic you're ready for"
-                  className={styles.outlineBtn}
-                  style={{ width: '100%', marginTop: 'var(--space-3)', color: 'var(--color-primary)', borderColor: 'var(--color-primary)' }}
-                >
-                  {adaptiveLoading ? 'Choosing your next practice… this can take up to a minute' : 'Practice what I need next'}
-                </button>
-                {(loading || adaptiveLoading) && (
-                  <button type="button" className={styles.linkBtn} onClick={cancelGenerate}>Cancel</button>
-                )}
-                <p className={styles.errorText} role="alert">{error}</p>
-              </div>
-            </section>
-
-            {savedQuizzes.length > 0 && (
-              <section>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 'var(--space-6)' }}>
-                  <div>
-                    <h3 style={{ font: 'var(--text-headline-sm)' }}>Performance History</h3>
-                    <p style={{ color: 'var(--color-on-surface-variant)', fontSize: 12, marginTop: 4 }}>Review your previously generated sessions and analyze weak points.</p>
-                  </div>
-                </div>
-                <div className={styles.historyGrid}>
-                  {savedQuizzes.map((sq) => {
-                    const sqPct = sq.total ? Math.round((sq.score / sq.total) * 100) : 0;
-                    const canRetake = sq.question_count !== 0;
-                    return (
-                      <div key={sq.id} className={styles.historyCard}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 'var(--space-4)' }}>
-                          <div style={{ width: 40, height: 40, borderRadius: 'var(--radius-md)', background: 'var(--color-surface-container-high)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                            <BarChart3 size={20} style={{ color: 'var(--color-primary)' }} aria-hidden="true" />
-                          </div>
-                          <span className={sqPct >= 70 ? styles.badgeScore : styles.badgeError}>
-                            SCORE: {sqPct}%
-                          </span>
-                        </div>
-                        <h4 className={styles.historyTopic} title={sq.topic}>{sq.topic}</h4>
-                        <p style={{ fontSize: 11, color: 'var(--color-on-surface-variant)', marginTop: 4 }}>
-                          {sq.course_code} • {sq.score}/{sq.total} correct{sq.created_at ? ` • ${new Date(sq.created_at).toLocaleDateString()}` : ''}
-                        </p>
-                        <button
-                          type="button"
-                          className={styles.retakeBtn}
-                          onClick={() => handleRetake(sq)}
-                          disabled={!canRetake || retakePending}
-                        >
-                          Retake Quiz
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-          </>
-        )}
-
-        {inProgress && (
-          <section className={styles.quizInterface}>
-            {adaptiveReason && (
-              <p style={{ fontSize: 13, color: 'var(--color-on-surface-variant)', marginBottom: 'var(--space-4)' }}>
-                Picked for you: <strong>{quizTopic}</strong>, {ADAPTIVE_REASONS[adaptiveReason] || 'based on your progress'}.
-              </p>
-            )}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 'var(--space-4)', marginBottom: 'var(--space-6)' }}>
-              <div>
-                <h3 ref={questionHeadingRef} tabIndex={-1} style={{ font: 'var(--text-headline-sm)', outline: 'none' }}>
-                  Question {currentIndex + 1} of {questions.length}
-                </h3>
-                <div className={styles.progressBar} role="progressbar" aria-label="Quiz progress" aria-valuemin={0} aria-valuemax={questions.length} aria-valuenow={currentIndex + (answered ? 1 : 0)}>
-                  <div style={{ width: `${((currentIndex + (answered ? 1 : 0)) / questions.length) * 100}%` }} />
-                </div>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
-                <div className={styles.timer}>
-                  <Timer size={14} style={{ color: 'var(--color-secondary)' }} aria-hidden="true" />
-                  <span aria-label="Elapsed time">{formatTime(timer)}</span>
-                </div>
-                <button type="button" className={styles.exitBtn} onClick={() => setConfirmExit(true)}>
-                  <LogOut size={16} aria-hidden="true" />
-                  Exit
-                </button>
-              </div>
-            </div>
-
-            {q && (
-              <div className={styles.questionCard}>
-                {bloomLabel && (
-                  <div className={styles.questionTags}>
-                    <span style={{ background: 'color-mix(in srgb, var(--color-primary) 10%, transparent)', color: 'var(--color-primary)' }}>
-                      Bloom: {bloomLabel}
-                    </span>
-                  </div>
-                )}
-                <h4 id="quiz-question" style={{ font: 'var(--text-headline-md)', marginBottom: 'var(--space-8)', lineHeight: 1.6, overflowWrap: 'anywhere' }}>{q.question}</h4>
-                <div role="group" aria-labelledby="quiz-question" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-4)' }}>
-                  {q.options.map((opt, idx) => {
-                    const isSelected = selectedOption === idx;
-                    const isCorrectOpt = answered && idx === q.correct_index;
-                    const isWrongPick = answered && isSelected && !isCorrectOpt;
-                    const locked = answered || answerPending;
-                    const stateClass = isCorrectOpt
-                      ? styles.optionCorrect
-                      : isWrongPick
-                        ? styles.optionIncorrect
-                        : isSelected
-                          ? styles.optionSelected
-                          : '';
-                    return (
-                      <button
-                        type="button"
-                        key={idx}
-                        aria-disabled={locked}
-                        aria-pressed={isSelected}
-                        className={`${styles.optionBtn} ${locked ? styles.optionLocked : ''} ${stateClass}`}
-                        onClick={() => { if (!locked) void handleSelectOption(idx); }}
-                      >
-                        <span className={styles.optionText}>
-                          <span className={styles.optionLetter} aria-hidden="true">{optionLetter(idx)}</span>
-                          <span>{opt}</span>
-                        </span>
-                        <span className={styles.optionStatus}>
-                          {isCorrectOpt && (
-                            <span className={styles.optionStatusLabel}>{isSelected ? 'Your answer · Correct' : 'Correct answer'}</span>
-                          )}
-                          {isWrongPick && <span className={styles.optionStatusLabel}>Your answer</span>}
-                          {isSelected && answerPending && <span className={styles.optionStatusLabel}>Checking…</span>}
-                          <span className={`${styles.optionMark} ${isCorrectOpt ? styles.optionMarkCorrect : isWrongPick ? styles.optionMarkIncorrect : isSelected ? styles.optionMarkSelected : ''}`}>
-                            {isCorrectOpt && <Check size={12} aria-hidden="true" />}
-                            {isWrongPick && <X size={12} aria-hidden="true" />}
-                            {isSelected && !answered && <span className={styles.optionDot} />}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div aria-live="polite">
-                  {answered && (
-                    <div className={styles.feedbackArea}>
-                      <div style={{ display: 'flex', gap: 'var(--space-3)', alignItems: 'flex-start' }}>
-                        <div className={q.is_correct ? styles.feedbackIconCorrect : styles.feedbackIconIncorrect}>
-                          {q.is_correct ? <Lightbulb size={20} aria-hidden="true" /> : <X size={20} aria-hidden="true" />}
-                        </div>
-                        <div style={{ flex: 1 }}>
-                          <p style={{ fontWeight: 600, fontSize: 14, color: q.is_correct ? 'var(--color-secondary)' : 'var(--color-error)' }}>
-                            {q.is_correct ? 'Correct' : 'Not quite'}
-                          </p>
-                          {!q.is_correct && q.correct_index != null && q.options[q.correct_index] != null && (
-                            <p className={styles.feedbackText}>Correct answer: {q.options[q.correct_index]}</p>
-                          )}
-                          {q.explanation && <p className={styles.feedbackText}>{q.explanation}</p>}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--space-4)' }}>
-                        <button type="button" className={styles.nextBtn} onClick={handleNext} autoFocus>
-                          {currentIndex < questions.length - 1 ? 'Next Question' : 'See Results'}
-                          <ArrowRight size={18} aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
+                    </ul>
+                  ) : historyFailed ? (
+                    <Notice onRetry={() => refetchHistory()} retrying={historyFetching}>Couldn’t load your past quizzes.</Notice>
+                  ) : historyPending ? (
+                    <Loading label="Loading past quizzes" lines={3} />
+                  ) : (
+                    <Empty>Finished quizzes are kept here with your score, ready to retake.</Empty>
                   )}
-                </div>
+                </section>
               </div>
-            )}
-          </section>
-        )}
+            </>
+          )}
+        </>
+      )}
 
-        {showResults && (
-          <section className={styles.resultsScreen}>
-            <div style={{ textAlign: 'center' }}>
-              <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 'var(--space-6)' }}>
-                <div className={styles.scoreCircle}>
-                  {scorePct}%
-                  <div style={{ position: 'absolute', top: -8, right: -8, background: 'var(--color-secondary)', color: 'var(--color-on-secondary)', padding: 6, borderRadius: 'var(--radius-full)' }}>
-                    <Trophy size={16} aria-hidden="true" />
-                  </div>
-                </div>
-              </div>
-              <h2 style={{ font: 'var(--text-headline-lg)' }}>{scorePct >= 80 ? 'Excellent Mastery!' : scorePct >= 60 ? 'Good Effort!' : 'Keep Practicing!'}</h2>
-              <p style={{ color: 'var(--color-on-surface-variant)', marginTop: 'var(--space-2)' }}>
-                You answered {correctCount} of {questions.length} questions correctly.
-              </p>
+      {running && (
+        <div className={styles.run}>
+          <header>
+            <div className={styles.runTop}>
+              <p className={styles.runTopic}>{quizTopic}</p>
+              <Button size="sm" variant="quiet" onClick={() => setConfirmExit(true)}>Exit quiz</Button>
             </div>
+            <ol className={styles.ticks} aria-hidden="true">
+              {questions.map((item, i) => (
+                <li key={i} className={item.correct_index == null ? (i === currentIndex ? styles.tickNow : undefined) : item.is_correct ? styles.tickRight : styles.tickWrong}>
+                  {item.correct_index != null && (item.is_correct ? <Check size={13} strokeWidth={3.5} /> : <X size={13} strokeWidth={3.5} />)}
+                </li>
+              ))}
+            </ol>
+            <p className={styles.runMeta}>
+              <span>Question {currentIndex + 1} of {questions.length}</span>
+              {bloomName(q.bloom_level) && <Tag title="Bloom’s level">{bloomName(q.bloom_level)}</Tag>}
+              <span className={styles.clock}>{duration(timer)}</span>
+            </p>
+            {currentIndex === 0 && adaptiveReason && ADAPTIVE_REASONS[adaptiveReason] && <p className={styles.small}>{ADAPTIVE_REASONS[adaptiveReason]}</p>}
+          </header>
 
-            <div className={styles.resultStats} style={{ marginTop: 'var(--space-8)' }}>
-              <div className={styles.glassCard} style={{ textAlign: 'center', borderBottom: '2px solid var(--color-primary)' }}>
-                <p style={{ fontSize: 12, color: 'var(--color-on-surface-variant)', textTransform: 'uppercase', fontWeight: 600 }}>Total Time</p>
-                <p style={{ fontSize: 24, fontWeight: 700, marginTop: 'var(--space-2)' }}>{formatTime(timer)}</p>
-              </div>
-              <div className={styles.glassCard} style={{ textAlign: 'center', borderBottom: '2px solid var(--color-secondary)' }}>
-                <p style={{ fontSize: 12, color: 'var(--color-on-surface-variant)', textTransform: 'uppercase', fontWeight: 600 }}>Correct</p>
-                <p style={{ fontSize: 24, fontWeight: 700, marginTop: 'var(--space-2)' }}>{correctCount}/{questions.length}</p>
-              </div>
-              <div className={styles.glassCard} style={{ textAlign: 'center', borderBottom: '2px solid var(--color-tertiary)' }}>
-                <p style={{ fontSize: 12, color: 'var(--color-on-surface-variant)', textTransform: 'uppercase', fontWeight: 600 }}>Avg. Time per Question</p>
-                <p style={{ fontSize: 24, fontWeight: 700, marginTop: 'var(--space-2)' }}>{questions.length ? Math.round(timer / questions.length) : 0}s</p>
-              </div>
-            </div>
+          <h1 ref={questionHeadingRef} tabIndex={-1} className={styles.question}><StudyText text={q.question} /></h1>
 
-            <div className={styles.glassCard} style={{ marginTop: 'var(--space-8)', padding: 0, overflow: 'hidden' }}>
-              <div style={{ padding: 'var(--space-4) var(--space-6)', background: 'var(--color-surface-container-low)', borderBottom: '1px solid var(--color-outline-variant)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <h4 style={{ fontWeight: 600 }}>Review Questions</h4>
-              </div>
-              <ol className={styles.reviewList}>
-                {questions.map((item, idx) => {
-                  const picked = item.user_answer_index != null && item.user_answer_index >= 0 ? item.options[item.user_answer_index] : undefined;
-                  const right = item.correct_index != null ? item.options[item.correct_index] : undefined;
-                  return (
-                    <li key={idx} className={styles.reviewItem}>
-                      <div className={`${styles.reviewDot} ${item.is_correct ? styles.reviewDotCorrect : styles.reviewDotIncorrect}`}>
-                        {item.is_correct ? <Check size={14} aria-hidden="true" /> : <X size={14} aria-hidden="true" />}
-                      </div>
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <p style={{ fontSize: 14, fontWeight: 500, overflowWrap: 'anywhere' }}>
-                          <span className={styles.srOnly}>{item.is_correct ? 'Correct. ' : 'Incorrect. '}</span>
-                          {idx + 1}. {item.question}
-                        </p>
-                        <dl className={styles.reviewAnswers}>
-                          <dt>Your answer</dt>
-                          <dd className={item.is_correct ? styles.reviewRight : styles.reviewWrong}>{picked ?? 'Not answered'}</dd>
-                          {!item.is_correct && right !== undefined && (
-                            <>
-                              <dt>Correct answer</dt>
-                              <dd className={styles.reviewRight}>{right}</dd>
-                            </>
-                          )}
-                        </dl>
-                        {item.explanation && <p className={styles.reviewExplanation}>{item.explanation}</p>}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ol>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: 'var(--space-4)', padding: 'var(--space-8) 0' }}>
-              <button type="button" className={styles.ghostBtn} onClick={handleExitToBuilder}>
-                Exit to Builder
-              </button>
-              <button type="button" className={styles.outlineBtn} onClick={handlePracticeAgain} disabled={!saved}>
-                Retake This Quiz
-              </button>
-              {(saving || saveFailed) && (
-                <button type="button" className={styles.primaryBtn} onClick={() => void saveResults(questions)} disabled={saving}>
-                  {saving ? 'Saving…' : 'Retry Save'}
+          <div className={styles.options} role="group" aria-label="Answers">
+            {q.options.map((opt, idx) => {
+              const isSelected = selectedOption === idx;
+              const right = answered && idx === q.correct_index;
+              const wrong = answered && isSelected && !right;
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  className={`${styles.option} ${right ? styles.right : wrong ? styles.wrong : isSelected ? styles.picked : ''}`}
+                  aria-pressed={isSelected}
+                  // aria-disabled keeps the answered options readable and focus where it was.
+                  aria-disabled={answered || answerPending}
+                  onClick={() => { if (!answered && !answerPending) void handleSelectOption(idx); }}
+                >
+                  <span className={styles.letter} aria-hidden="true">
+                    {right ? <Check size={18} strokeWidth={3} /> : wrong ? <X size={18} strokeWidth={3} /> : String.fromCharCode(65 + idx)}
+                  </span>
+                  <span className={styles.optionText}>{right ? <Mark value={1} colour="green"><StudyText text={opt} /></Mark> : <StudyText text={opt} />}</span>
+                  {(right || wrong || (isSelected && answerPending)) && (
+                    <span className={styles.verdict}>
+                      {right ? (isSelected ? 'Your answer, correct' : 'Correct answer') : wrong ? 'Your answer' : 'Checking…'}
+                    </span>
+                  )}
                 </button>
-              )}
-            </div>
-          </section>
-        )}
-      </div>
+              );
+            })}
+          </div>
+
+          <div aria-live="polite">
+            {answered ? (
+              <div className={styles.feedback}>
+                <div>
+                  <p className={q.is_correct ? styles.yes : styles.no}>{q.is_correct ? 'Correct' : 'Not quite'}</p>
+                  {q.explanation && <div className={styles.explanation}><StudyText text={q.explanation} /></div>}
+                </div>
+                <Button variant="primary" onClick={handleNext} autoFocus>{isLast ? 'See results' : 'Next question'}</Button>
+              </div>
+            ) : (
+              <p className={styles.keys}>Press A to {String.fromCharCode(64 + q.options.length)} to answer.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showResults && (
+        <div className={styles.run}>
+          <header>
+            <h1 ref={resultsHeadingRef} tabIndex={-1} className={styles.score}>
+              <Mark value={scorePct / 100} colour={colour}>{correctCount} of {questions.length} correct</Mark>
+            </h1>
+            <p className={styles.scoreText}>
+              {quizTopic}, in {duration(timer)}.{' '}
+              {scorePct >= 80 ? 'You know this well.' : scorePct >= 60 ? 'Nearly there. Look over the ones you missed.' : 'Read the explanations, ask the tutor, then try again.'}
+            </p>
+          </header>
+
+          <div className={styles.actions}>
+            <Button variant="primary" onClick={handlePracticeAgain} busy={retakePending} disabled={!saved || retakePending}>Retake this quiz</Button>
+            <Button onClick={handleExitToBuilder}>New quiz</Button>
+            {saving && <span className={styles.small} role="status">Saving your results…</span>}
+          </div>
+          {saveFailed && !saving && (
+            <Notice onRetry={() => void saveResults(questions)}>Your results weren’t saved, so they don’t count towards your progress yet.</Notice>
+          )}
+
+          <ol className={styles.review} aria-label="Your answers">
+            {questions.map((item, idx) => {
+              const picked = item.user_answer_index != null && item.user_answer_index >= 0 ? item.options[item.user_answer_index] : undefined;
+              const right = item.correct_index != null ? item.options[item.correct_index] : undefined;
+              return (
+                <li key={idx}>
+                  <span className={item.is_correct ? styles.yes : styles.no}>
+                    {item.is_correct ? <Check size={20} strokeWidth={3} aria-hidden="true" /> : <X size={20} strokeWidth={3} aria-hidden="true" />}
+                    <span className="sr-only">{item.is_correct ? 'Correct' : 'Incorrect'}</span>
+                  </span>
+                  <div className={styles.reviewBody}>
+                    <p className={styles.reviewQuestion}><StudyText text={item.question} /></p>
+                    {!item.is_correct && (
+                      <p className={styles.struck}><span className="sr-only">Your answer: </span>{picked !== undefined ? <s><StudyText text={picked} /></s> : 'Not answered'}</p>
+                    )}
+                    {right !== undefined && (
+                      <p><span className="sr-only">Correct answer: </span><Mark value={1} colour="green"><StudyText text={right} /></Mark></p>
+                    )}
+                    {item.explanation && <div className={styles.explanation}><StudyText text={item.explanation} /></div>}
+                    {!item.is_correct && (
+                      <ButtonLink size="sm" variant="quiet" className={styles.askLink} href={askHref(quizCourse, `Help me understand this quiz question I got wrong: ${item.question}`)}>
+                        Ask the tutor about this
+                      </ButtonLink>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      )}
 
       <Modal
         isOpen={confirmExit}
@@ -755,12 +626,26 @@ export default function QuizPage() {
         title="Exit quiz?"
         footer={
           <>
-            <button type="button" className={styles.outlineBtn} onClick={() => setConfirmExit(false)}>Keep going</button>
-            <button type="button" className={styles.dangerBtn} onClick={handleExitToBuilder}>Exit quiz</button>
+            <Button onClick={() => setConfirmExit(false)}>Keep going</Button>
+            <Button variant="danger" onClick={handleExitToBuilder}>Exit quiz</Button>
           </>
         }
       >
-        <p>Your answers so far are recorded, but this quiz won&apos;t be scored or added to your history.</p>
+        <p>Your answers so far are recorded, but this quiz won’t be scored or added to your past quizzes.</p>
+      </Modal>
+      <Modal
+        isOpen={!!toDelete}
+        onClose={() => setToDelete(null)}
+        title="Delete quiz?"
+        busy={deleting}
+        footer={
+          <>
+            <Button onClick={() => setToDelete(null)} disabled={deleting}>Cancel</Button>
+            <Button variant="danger" onClick={confirmDelete} busy={deleting} disabled={deleting}>Delete</Button>
+          </>
+        }
+      >
+        <p>“{toDelete?.topic}” leaves your past quizzes for good. What you learned from it still counts.</p>
       </Modal>
     </AppShell>
   );

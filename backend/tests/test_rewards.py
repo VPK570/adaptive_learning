@@ -240,7 +240,8 @@ async def test_quiz_save_awards_xp_and_badges_once(surreal_db):
     rewards = saved.json()["rewards"]
     assert rewards["xp_awarded"] == 30 and rewards["xp_total"] == 30  # 3 x (5 x bloom 2)
     assert {"first_quiz", "perfect_quiz"} <= {b["code"] for b in rewards["new_badges"]}
-    assert replay.status_code in (404, 409)
+    assert replay.status_code == 200 and replay.json()["rewards"] is None
+    assert len(await reward_events(surreal_db)) == 3
     assert await xp_total() == 30
 
 
@@ -264,8 +265,11 @@ async def test_retake_and_new_quiz_with_same_questions_earn_nothing_new(surreal_
     first = await new_draft(qs)
     async with api_client() as ac:
         saved = (await ac.post("/quiz/save", json=save_body(first, [0, 1]))).json()
-        retake = await ac.post("/quiz/save", json=save_body(saved["id"], [0, 1]))
-        retake_again = await ac.post("/quiz/save", json=save_body(saved["id"], [0, 1]))
+        async def retake_once():
+            draft = (await ac.post(f"/quiz/saved/{saved['id']}/retake")).json()["quiz_id"]
+            return await ac.post("/quiz/save", json=save_body(draft, [0, 1]))
+        retake = await retake_once()
+        retake_again = await retake_once()
         regenerated = await ac.post("/quiz/save", json=save_body(await new_draft(qs), [0, 1]))
     assert saved["rewards"]["xp_awarded"] == 10
     for resp in (retake, retake_again, regenerated):
@@ -525,3 +529,29 @@ async def test_award_gives_up_under_contention_without_breaking_the_request(surr
     assert saved.status_code == 200 and saved.json()["score"] == 3 and saved.json()["rewards"] is None
     msg = next(r.getMessage() for r in caplog.records if "gave up" in r.getMessage())
     assert f"course={COURSE}" in msg and "source=quiz_question:busy" in msg and "attempts" in msg
+
+
+@pytest.mark.asyncio
+async def test_rolled_back_award_is_not_reported_as_paid(surreal_db):
+    """The rollup update fails after reward_event was created: both must go, and the caller must know."""
+    from app import rewards
+
+    await rewards.award(STUDENT_USER, COURSE, "quiz_correct", 5, "quiz_question", "first")
+    row = await rewards.get_rollup(STUDENT, COURSE)
+    plan = {**rewards.plan_award(row, "quiz_correct", 5, False, rewards.today_utc()), "streak": "not a number"}
+    with pytest.raises(RuntimeError):
+        await rewards._commit(STUDENT, COURSE, "quiz_correct", "quiz_question", "second", row, plan,
+                              rewards.today_utc())
+    with patch("app.rewards.plan_award", return_value=plan):
+        assert await rewards.award(STUDENT_USER, COURSE, "quiz_correct", 5, "quiz_question", "second") is None
+    assert [e["source_id"] for e in await reward_events(surreal_db)] == ["first"]
+    assert await xp_total() == 5
+
+
+@pytest.mark.parametrize("raw", [None, {}, {"result": None}, {"result": []}, {"error": "x"},
+                                 {"result": [{"status": "OK"}, {"status": "ERR", "result": "x"}]}])
+def test_only_a_fully_successful_reply_counts_as_committed(raw):
+    from app.rewards import _statement_errors
+
+    assert _statement_errors(raw)
+    assert _statement_errors({"result": [{"status": "OK", "result": None}]}) == []

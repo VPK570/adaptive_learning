@@ -5,18 +5,21 @@ token before you log in.
 """
 
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, EmailStr
+from slowapi.util import get_remote_address
 
 from app.auth import (
     _create_user,
     ahash_password,
-    averify_password,
+    authenticate,
     create_access_token,
     get_user_by_email,
+    validate_new_password,
 )
 from app.config import settings
+from app.login_throttle import login_throttle
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -44,11 +47,10 @@ async def register(body: RegisterRequest):
 
     role = "student"
 
-    if len(body.password) < 8:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password must be at least 8 characters",
-        )
+    try:
+        validate_new_password(body.password)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
     existing = await get_user_by_email(body.email)
     if existing:
@@ -67,10 +69,25 @@ async def register(body: RegisterRequest):
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(form: OAuth2PasswordRequestForm = Depends()):
+async def login(request: Request, form: OAuth2PasswordRequestForm = Depends()):
     # OAuth2PasswordRequestForm uses "username" — we treat it as email.
-    user = await get_user_by_email(form.username)
-    if not user or not await averify_password(form.password, user.get("hashed_password", "")):
+    ip = get_remote_address(request)
+    wait = login_throttle.retry_after(form.username, ip)
+    if wait:
+        minutes = max(1, round(wait / 60))
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed sign-in attempts. Try again in about {minutes} minute"
+                   f"{'' if minutes == 1 else 's'}.",
+            headers={"Retry-After": str(wait)},
+        )
+    login_throttle.reserve(form.username, ip)
+    try:
+        user = await authenticate(form.username, form.password)
+    finally:
+        login_throttle.release(form.username, ip)
+    if not user:
+        login_throttle.record_failure(form.username, ip)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
@@ -82,5 +99,6 @@ async def login(form: OAuth2PasswordRequestForm = Depends()):
             detail="Account is disabled. Contact an administrator.",
         )
 
+    login_throttle.record_success(form.username, ip)
     token = create_access_token({"sub": user["email"], "role": user.get("role", "student")})
     return TokenResponse(access_token=token, role=user.get("role", "student"), name=user.get("name"))

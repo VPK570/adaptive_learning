@@ -2,15 +2,6 @@ import { api } from './client';
 import { useAuthStore } from '@/lib/store/authStore';
 import type { ChatMessage, ChatSession, QueryRequest, ChatFeedbackRequest, RewardSummary } from './types';
 
-function parseUserMessage(msg: ChatMessage): { text: string; images: string[] } {
-  if (msg.role !== 'user' || !msg.content) return { text: msg.text || msg.content || '', images: [] };
-  try {
-    const parsed = JSON.parse(msg.content);
-    if (parsed && typeof parsed.text === 'string') return parsed;
-  } catch {}
-  return { text: msg.content, images: [] };
-}
-
 /** Chat socket failure. `code` is set for the server's per-user limits, for a failed answer
  * (`generation_failed`, e.g. the model provider is down; nothing was saved, so Retry re-asks) and
  * for a socket that another tab/window of the same user replaced (close code 4000). */
@@ -27,6 +18,13 @@ export class ChatSocketError extends Error {
 
 /** Server closes an older socket with this code when the same user opens a newer one. */
 const WS_CLOSE_REPLACED = 4000;
+/** ...and with this one when the session is no longer valid (expired, revoked, account disabled). */
+const WS_CLOSE_UNAUTHORIZED = 1008;
+/** Give up on a handshake that never completes (e.g. a proxy that swallows the upgrade). */
+const HANDSHAKE_TIMEOUT_MS = 15_000;
+/** A dropped network doesn't close a socket, so ping; no reply by the next ping means it is gone. */
+const PING_INTERVAL_MS = 20_000;
+const CONNECTION_LOST = 'The connection to the tutor was lost. Try again.';
 
 export const chatApi = {
   listSessions: (courseCode: string) =>
@@ -89,6 +87,16 @@ export const chatApi = {
     // subprotocol: browsers cannot set headers on a WebSocket, and a query string would be logged.
     let ws = new WebSocket(url, ['bearer', token]);
     let closed = false;
+    let authed = false;
+    let awaitingPong = false;
+    let pingTimer: ReturnType<typeof setInterval> | undefined;
+
+    // A rejected handshake looks like any network failure to the browser. If it happened before
+    // auth_ok, ask the REST API: a 401 there means the session expired (or was revoked by a
+    // password change), and the client interceptor sends the user to sign in again.
+    const checkSessionIfRejected = (closeCode?: number) => {
+      if (!authed || closeCode === WS_CLOSE_UNAUTHORIZED) api.get('/users/me').catch(() => {});
+    };
 
     const send = (msg: object) => {
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -98,13 +106,34 @@ export const chatApi = {
 
     const cleanup = () => {
       closed = true;
+      clearTimeout(handshakeTimer);
+      clearInterval(pingTimer);
       if (ws) { ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null; ws.close(); ws = null; }
     };
 
+    const fail = (message: string) => {
+      if (closed) return;
+      cleanup();
+      callbacks.onError(new ChatSocketError(message));
+    };
+
+    const handshakeTimer = setTimeout(
+      () => fail('The tutor is taking too long to respond. Try again.'), HANDSHAKE_TIMEOUT_MS);
+
+    const ping = () => {
+      if (awaitingPong) { fail(CONNECTION_LOST); return; }
+      awaitingPong = true;
+      send({ type: 'ping' });
+    };
+
     ws.onmessage = (event) => {
+      awaitingPong = false;
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === 'auth_ok') {
+          authed = true;
+          clearTimeout(handshakeTimer);
+          pingTimer = setInterval(ping, PING_INTERVAL_MS);
           send({ type: 'query', data: params });
         } else if (msg.type === 'thinking') { callbacks.onThinking(msg.content); }
         else if (msg.type === 'content') { callbacks.onContent(msg.content); }
@@ -124,17 +153,22 @@ export const chatApi = {
     };
 
     ws.onerror = () => {
-      if (!closed) { cleanup(); callbacks.onError(new Error('Couldn\'t connect to the tutor. Check your connection and try again.')); }
+      if (!closed) {
+        cleanup();
+        checkSessionIfRejected();
+        callbacks.onError(new Error('Couldn\'t connect to the tutor. Check your connection and try again.'));
+      }
     };
 
     ws.onclose = (event) => {
       if (closed) return;
       cleanup();
+      checkSessionIfRejected(event.code);
       // Never reconnect on our own here: the other tab would be replaced in turn, forever.
       if (event.code === WS_CLOSE_REPLACED) {
         callbacks.onError(new ChatSocketError('Chat was opened in another tab or window. Send a message to continue here.', 'replaced'));
       } else {
-        callbacks.onError(new ChatSocketError('The connection to the tutor was lost. Try again.'));
+        callbacks.onError(new ChatSocketError(CONNECTION_LOST));
       }
     };
 

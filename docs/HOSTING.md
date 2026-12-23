@@ -12,9 +12,11 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
 ## Deployment
 - GPU host always runs both compose files:
   `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d`
+  To have plain `docker compose`, `make migrate` and `make restore` include the GPU file too, put
+  `COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml` in the root `.env`.
 - Never run `make deploy` (that deploys the EC2 demo; the CI `images` job publishes from `main` only, after tests pass).
 - Images: `ghcr.io/vpk570/adaptive_learning-backend|frontend:${TAG:-latest}`; pin with `TAG=sha-<short>`. CI moves `latest` only after both images for a commit are pushed, so `latest` always names a matching backend/frontend pair.
-- Services: caddy (host 80/443), frontend :3000, backend :8001, worker (Celery, `--concurrency=4`),
+- Services: caddy (host 80/443), frontend :3000 and backend :8001 (compose network only), worker (Celery, `--concurrency=4`),
   beat, redis, surrealdb (SurrealKV), chat (vLLM), embed (llama.cpp), storage-init.
 - storage-init (in the base compose file, so every deployment gets it) runs as root once per `up` and
   chowns `backend/storage` and `backend/uploads` to `appuser`; backend and worker wait for it.
@@ -40,7 +42,25 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
   this same file with local upstreams instead of generating its own.
 - Next.js rewrites via `API_PROXY_TARGET=http://backend:8001`.
 - API docs: Caddy answers 404 for `/docs`, `/redoc` and `/openapi.json`, whatever `ENV` is, and the
-  backend disables them when `ENV=production`. Open them on the host at `http://localhost:8001/docs`.
+  backend disables them when `ENV=production`. The base compose file doesn't publish port 8001; for
+  local development add `-f docker-compose.dev.yml`, which publishes the services on loopback, and open
+  `http://localhost:8001/docs`.
+- Client IP: rate limits before login and the login throttle need the real client address.
+  - Caddy ignores `X-Forwarded-For` unless the peer is in `TRUSTED_PROXIES` (`backend/.env`, space-separated
+    CIDRs, default loopback). Set it only if another proxy or tunnel sits in front of Caddy, to that
+    proxy's address as Caddy sees it. For `cloudflared` on the Docker host that is the compose network's
+    gateway. Never list a range that clients can connect from: they could then choose their own IP.
+  - The backend trusts the header from `FORWARDED_ALLOW_IPS` (default loopback and private ranges, set in
+    the image). Keep it covering the compose network, or every visitor shares one IP and one throttle.
+  - `new_frontend/server.js` drops incoming `X-Forwarded-*` headers unless `TRUST_PROXY=true`, which
+    compose sets because Caddy is in front of it.
+- Request size: 15 MB for file uploads and 2 MB for anything else, counted while the body streams in, so a
+  request without `Content-Length` is cut off too (413). Caddy refuses anything over 20 MB first.
+- Content-Security-Policy: pages get theirs from `new_frontend/next.config.mjs`, API responses from the
+  `Caddyfile`. A new external script, font, image host or API origin has to be added there.
+- When SurrealDB is unreachable the API answers 503 with `Retry-After` and users stay signed in (a 401
+  would sign them out). A failed model provider call gives 502. If Redis is down, rate limits are counted
+  in memory until it is back.
 - CORS: Caddy serves app and API from one origin, so no CORS is needed. `CORS_ORIGINS` should list
   explicit origins. **Upgrade note:** with `ENV=production`, a `*` entry is now dropped at startup
   (logged at ERROR, `CORS_ORIGINS contains '*'`) and only the explicit origins are allowed; with `*`
@@ -89,7 +109,8 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
   `schema_meta:embedding`.
 - The one-shot `migrate` service (`python -m app.migrate`) runs on every `up` before backend, worker and
   beat start (`service_completed_successfully`). It holds the `schema_lock:migrate` record while it works,
-  so parallel runs queue instead of racing.
+  so parallel runs queue instead of racing. The holder renews the lock every minute, so a long
+  reindex is not mistaken for a crashed run.
 - backend/worker/beat never change the schema (compose forces `AUTO_MIGRATE=false`). On first DB connect
   they check the version and the embedding dimension and exit with a clear error if the DB is behind,
   newer than the image, has an edited migration, or was indexed at a different dimension.
@@ -135,6 +156,8 @@ curl -s http://localhost:8080/stats?course_code=BAHUM111 -H "Authorization: Bear
 
 ## Secrets
 - `backend/.env` (host-only, gitignored): JWT_SECRET, provider keys, Redis/Surreal creds. Never commit.
+- Compose itself reads `SURREAL_USER`, `SURREAL_PASS` and `REDIS_PASSWORD` from the root `.env` to configure
+  the database and Redis containers. The Surreal values must match `backend/.env`.
 - This document intentionally contains no passwords or keys.
 
 ## Backups and restore
@@ -174,7 +197,7 @@ The stack must be running (at least `surrealdb`). One run does the following:
 4. Packs everything into `backups/alp-backup-<UTC ts>.tar.zst` with a `.sha256` sidecar. It then re-extracts the archive and checks it before counting the backup as done.
 5. Applies retention, rsyncs to the off-host target if one is set, then writes `backups/last_success` (Unix epoch).
 
-If any step fails, the script exits non-zero and leaves `last_success` unchanged. There is no alerting yet. A future metrics exporter can report backup age from `last_success`.
+If any step fails, the script exits non-zero and leaves `last_success` unchanged. A retention problem, such as a corrupt old archive, doesn't stop the off-host copy of the new backup, and that week's other archives are then kept. There is no alerting yet. A future metrics exporter can report backup age from `last_success`.
 
 DB credentials come from the environment or from `.env` (`SURREAL_USER`/`SURREAL_PASS`, default `root/root`) and `backend/.env` (`SURREAL_NS`/`SURREAL_DB`). They are passed to `docker compose exec` as environment variables, never on the command line, and never logged.
 
@@ -184,6 +207,7 @@ DB credentials come from the environment or from `.env` (`SURREAL_USER`/`SURREAL
 | `BACKUP_KEEP_DAILY` | `7` | Newest daily archives kept as-is |
 | `BACKUP_KEEP_WEEKS` | `8` | Weekly archives kept |
 | `BACKUP_RSYNC_TARGET` | unset (skip) | `user@host:/path` for the off-host copy. SSH keys and host config come from the operator's `~/.ssh`. Runs with `BatchMode=yes` |
+| `BACKUP_RSYNC_MAX_DELETE` | `10` | Most files one run may delete off-host. Protects the remote copies if the local directory is emptied or lost |
 
 **Retention.** The newest 7 dailies (`.tar.zst`) are kept unchanged. Older
 archives are grouped by ISO week. The newest one in each week becomes that
@@ -211,7 +235,7 @@ The drill restores into a throwaway compose project (`alp-drill-<ts>`). That pro
 1. The archive sidecar and every component checksum, before anything is touched.
 2. `surreal import` into an empty database, then row counts per table against the manifest. A mismatch fails the drill unless the backup was flagged `counts_consistent: false`.
 3. Every restored file against `files.sha256`.
-4. Backend health: `/healthz`, the backend container can read the sample PDF, and `GET /chat-images/...` returns the sample image byte-for-byte.
+4. Backend health: `/healthz`, the backend container can read the sample PDF, and the sample chat image is served byte-for-byte through a signed URL (images from before signed URLs are compared on disk).
 
 The drill stack is torn down afterwards (`--keep` on `scripts/restore.sh` leaves it up for inspection). The drill uses the production `backend/.env`. Set `EMBEDDING_DIM` there, otherwise backend startup makes one embedding call to probe the dimension.
 
@@ -283,6 +307,10 @@ archives.
 | `worker` | `python -m app.healthcheck worker`: a Celery ping to `celery@$HOSTNAME` through the broker | Worker stalled, not consuming, or broker down |
 | `beat` | `python -m app.healthcheck beat --max-age 120`: age of `BEAT_HEARTBEAT_FILE`, touched on every scheduler tick (at least every 30 s) | Beat hung or dead |
 
+`redis` (an authenticated `PING`), `surrealdb`, `frontend`, `caddy`, `prometheus`, `grafana` and, on the GPU host, `embed` (healthy only once the model has loaded) have checks as well.
+
+On `docker compose stop`, backend and surrealdb get 30 s and the worker 2 min to finish what they are doing before they are killed.
+
 Beat also schedules a `heartbeat_task` every 30 s. The worker that runs it records the time in Redis, so `celery_worker_last_heartbeat_timestamp_seconds` proves the whole beat → Redis → worker path. Docker only marks a container unhealthy; it does not restart it. Check with `docker compose ps`.
 
 ### Metrics and dashboards
@@ -325,7 +353,7 @@ Every request gets an ID: the caller's `X-Request-ID` if it is 1 to 64 character
 docker compose logs backend worker | grep '"request_id": "3f9c0a1b2d4e"'
 ```
 
-Access lines for `/healthz`, `/readyz` and `/metrics` are only logged when they fail.
+Access lines for `/healthz`, `/readyz` and `/metrics` are only logged when they fail. Uvicorn's own access log is off: it repeated these lines and included query strings, which hold chat-image signatures.
 
 ### SurrealDB connection pool
 

@@ -2,12 +2,16 @@ import asyncio
 import logging
 import os
 import random
+import shutil
 import time
+import uuid
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 import httpx
 from celery import Celery, signals
 from celery.beat import PersistentScheduler
-from celery.exceptions import Retry
+from celery.exceptions import Ignore, Retry
 from celery.schedules import crontab
 
 from app.config import settings
@@ -21,6 +25,16 @@ celery_app = Celery("adaptive_learner")
 HEARTBEAT_INTERVAL_S = 30
 _HEARTBEAT_TASK = "app.tasks.heartbeat_task"
 
+# Redis hands an unacknowledged task to another worker after this long. An ingestion must
+# end well before that, or a second copy of it starts while the first still runs.
+VISIBILITY_TIMEOUT_S = 3600
+INGEST_TIME_LIMIT_S = 50 * 60
+
+# Upload files whose task is over (or unknown) are removed after the first age; those whose
+# task never reached a final state, after the second.
+UPLOAD_REAP_AGE_S = 48 * 3600
+UPLOAD_ABANDONED_AGE_S = 7 * 86400
+
 _worker_loop = asyncio.new_event_loop()
 asyncio.set_event_loop(_worker_loop)
 celery_app.config_from_object({
@@ -33,6 +47,7 @@ celery_app.config_from_object({
     "task_track_started": True,
     "task_acks_late": True,
     "worker_prefetch_multiplier": 1,
+    "broker_transport_options": {"visibility_timeout": VISIBILITY_TIMEOUT_S},
     "beat_schedule": {
         "nightly-spaced-repetition": {
             "task": "app.tasks.nightly_scheduler_task",
@@ -159,8 +174,6 @@ class HeartbeatScheduler(PersistentScheduler):
 
 def _remove_upload(filepath: str) -> None:
     """Delete a file, but only one that lives in STORAGE_DIR."""
-    from pathlib import Path
-
     if not filepath:
         return
     path = Path(filepath).resolve()
@@ -175,6 +188,82 @@ async def _remove_if_unreferenced(file_path: str) -> None:
     rows = await db.query("SELECT id FROM document WHERE file_path = $fp LIMIT 1", {"fp": file_path}) or []
     if not rows:
         _remove_upload(file_path)
+
+
+def _store_permanent(source: str, target: Path) -> None:
+    """Copy into place atomically: a copy cut short (disk full, killed worker) must not leave
+    a truncated file under the final name, where the next attempt would trust it."""
+    partial = target.with_name(f"{target.name}.{uuid.uuid4().hex}.part")
+    try:
+        shutil.copyfile(source, partial)
+        os.replace(partial, target)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+class IngestAbortedError(RuntimeError):
+    """The ingestion cannot finish and must not be retried."""
+
+
+def _task_record(task_id: str) -> dict | None:
+    from app.task_registry import get_task
+
+    try:
+        return _worker_loop.run_until_complete(get_task(task_id))
+    except Exception:
+        logger.exception("Could not read the record of task %s", task_id)
+        return None
+
+
+def _discard_cancelled(filepath: str, owned_permanent: str) -> None:
+    """Remove a cancelled task's upload and the permanent copy an earlier attempt made."""
+    _remove_upload(filepath)
+    if owned_permanent:
+        try:
+            _worker_loop.run_until_complete(_remove_if_unreferenced(owned_permanent))
+        except Exception:
+            logger.exception("Could not clean up %s after revoke", owned_permanent)
+
+
+def _finished_earlier(task, filepath: str, owned_permanent: str = "") -> dict | None:
+    """Outcome of a task that is delivered again although it is already over.
+
+    Returns the stored result if an earlier delivery succeeded (its worker died before
+    acknowledging). Raises Ignore if it was cancelled: revokes live only in the memory of the
+    workers running at that time, so after a restart the task would run regardless.
+    """
+    record = _task_record(task.request.id) or {}
+    if record.get("status") == "SUCCESS":
+        _remove_upload(filepath)
+        return record.get("result") or {}
+    if record.get("status") == "REVOKED":
+        _discard_cancelled(filepath, owned_permanent)
+        task.update_state(state="REVOKED")
+        raise Ignore()
+    return None
+
+
+async def _ingest_into_course(course_code: str, work: Callable[[], Awaitable[dict]]) -> dict:
+    """Run ``work`` under the time limit, for a course that exists before and after it."""
+    from app.courses import course_exists, delete_course
+
+    if not await course_exists(course_code):
+        raise IngestAbortedError(f"Course {course_code} no longer exists")
+    try:
+        async with asyncio.timeout(INGEST_TIME_LIMIT_S) as limit:
+            result = await work()
+    except TimeoutError:
+        if limit.expired():
+            raise IngestAbortedError(
+                f"Processing took longer than {INGEST_TIME_LIMIT_S // 60} minutes; split the PDF and try again"
+            ) from None
+        raise
+    if not await course_exists(course_code):
+        # Deleted while this ran: what was just stored belongs to no course, and would
+        # reappear in a new course that reuses the code.
+        await delete_course(course_code)
+        raise IngestAbortedError(f"Course {course_code} was deleted during the upload")
+    return result
 
 
 def _persist_outcome(
@@ -320,13 +409,7 @@ def cleanup_revoked_upload(request=None, **kwargs):
     if request is None or request.task not in (ingest_pdf_task.name, ingest_curriculum_task.name):
         return
     task_kwargs = request.kwargs or {}
-    _remove_upload(task_kwargs.get("filepath", ""))
-    owned = task_kwargs.get("owned_permanent", "")
-    if owned:
-        try:
-            _worker_loop.run_until_complete(_remove_if_unreferenced(owned))
-        except Exception:
-            logger.exception("Could not clean up %s after revoke", owned)
+    _discard_cancelled(task_kwargs.get("filepath", ""), task_kwargs.get("owned_permanent", ""))
 
 
 # Ingestion tasks retry up to INGEST_MAX_RETRIES times, with backoff, but only
@@ -342,46 +425,52 @@ def ingest_pdf_task(
     self, course_code: str, document_title: str, filepath: str, topic: str = "",
     metadata: dict | None = None, owned_permanent: str = "", owner_email: str = "",
 ) -> dict:
-    import shutil
-    from pathlib import Path
-
     from app.llm_calls import llm_context
     from app.rag import RAGPipeline, calculate_file_hash
 
-    pdfs_dir = Path(settings.PDFS_DIR) / course_code
-    pdfs_dir.mkdir(parents=True, exist_ok=True)
+    finished = _finished_earlier(self, filepath, owned_permanent)
+    if finished is not None:
+        return finished
 
-    content_hash = calculate_file_hash(filepath)
-    doc_id = content_hash[:16]
-    permanent_path = pdfs_dir / f"{doc_id}.pdf"
-    file_url = f"/pdfs/{course_code}/{doc_id}.pdf"
-    file_size = os.path.getsize(filepath)
-
-    # Copy rather than move: the upload stays put until the task reaches a final outcome.
-    # owned_permanent: an earlier attempt of this task created the permanent copy.
-    created_permanent = not permanent_path.exists() or owned_permanent == str(permanent_path)
-    if not permanent_path.exists():
-        shutil.copyfile(filepath, str(permanent_path))
-
-    _progress = _progress_reporter(self)
     keep_files = False
-
+    created_permanent = False
+    permanent_path = None
     try:
+        if not os.path.isfile(filepath):
+            raise IngestAbortedError("The uploaded file is no longer available; upload it again")
+        pdfs_dir = Path(settings.PDFS_DIR) / course_code
+        pdfs_dir.mkdir(parents=True, exist_ok=True)
+
+        doc_id = calculate_file_hash(filepath)[:16]
+        permanent_path = pdfs_dir / f"{doc_id}.pdf"
+        file_size = os.path.getsize(filepath)
+
+        # Copy rather than move: the upload stays put until the task reaches a final outcome.
+        # owned_permanent: an earlier attempt of this task created the permanent copy.
+        created_permanent = not permanent_path.exists() or owned_permanent == str(permanent_path)
+        if not permanent_path.exists():
+            _store_permanent(filepath, permanent_path)
+
+        _progress = _progress_reporter(self)
         _progress("extracting", 0, 1, message="Extracting pages…", percent=0)
         rag = RAGPipeline()
         # LLM calls (topic classification) are logged against the course and the uploader.
         with llm_context(owner_email, course_code):
-            result = _worker_loop.run_until_complete(rag.ingest_pdf(
+            result = _worker_loop.run_until_complete(_ingest_into_course(course_code, lambda: rag.ingest_pdf(
                 course_code=course_code,
                 document_title=document_title,
                 filepath=str(permanent_path),
                 topic=topic,
                 metadata=metadata,
                 file_size=file_size,
-                file_url=file_url,
+                file_url=f"/pdfs/{course_code}/{doc_id}.pdf",
                 progress_cb=_progress,
-            ))
+            )))
         result["doc_id"] = doc_id
+        # Recorded before the upload is removed: if the worker dies in between, the redelivered
+        # task finds this outcome instead of a missing file.
+        _persist_outcome(self.request.id, "SUCCESS", result=result)
+        return result
     except Exception as exc:
         try:
             outcome = _schedule_retry(self, exc, owned_permanent=str(permanent_path) if created_permanent else "")
@@ -397,13 +486,11 @@ def ingest_pdf_task(
                 _worker_loop.run_until_complete(_remove_if_unreferenced(str(permanent_path)))
             except Exception:
                 logger.exception("Could not clean up %s after failed ingestion", permanent_path)
-        _persist_outcome(self.request.id, "FAILURE", error=str(exc))
+        _persist_outcome(self.request.id, "FAILURE", error=str(exc) or type(exc).__name__)
         raise
     finally:
         if not keep_files:
             _remove_upload(filepath)
-    _persist_outcome(self.request.id, "SUCCESS", result=result)
-    return result
 
 
 @celery_app.task(bind=True, max_retries=INGEST_MAX_RETRIES)
@@ -413,19 +500,28 @@ def ingest_curriculum_task(
 ) -> dict:
     from app.curriculum import CurriculumManager
     from app.llm_calls import llm_context
-    cm = CurriculumManager()
+
+    finished = _finished_earlier(self, filepath)
+    if finished is not None:
+        return finished
+
     keep_files = False
     try:
+        if not os.path.isfile(filepath):
+            raise IngestAbortedError("The uploaded file is no longer available; upload it again")
+        cm = CurriculumManager()
         # LLM calls (syllabus extraction) are logged against the course and the uploader.
         with llm_context(owner_email, course_code):
-            result = _worker_loop.run_until_complete(cm.ingest_curriculum(
+            result = _worker_loop.run_until_complete(_ingest_into_course(course_code, lambda: cm.ingest_curriculum(
                 course_code=course_code,
                 document_title=document_title,
                 filepath=filepath,
                 topic=topic,
                 progress_cb=_progress_reporter(self),
                 replace=replace,
-            ))
+            )))
+        _persist_outcome(self.request.id, "SUCCESS", result=result)
+        return result
     except Exception as exc:
         try:
             outcome = _schedule_retry(self, exc)
@@ -436,13 +532,11 @@ def ingest_curriculum_task(
             keep_files = True
             _persist_outcome(self.request.id, "FAILURE", error=_unscheduled_error(exc), files_kept=True)
             raise
-        _persist_outcome(self.request.id, "FAILURE", error=str(exc))
+        _persist_outcome(self.request.id, "FAILURE", error=str(exc) or type(exc).__name__)
         raise
     finally:
         if not keep_files:
             _remove_upload(filepath)
-    _persist_outcome(self.request.id, "SUCCESS", result=result)
-    return result
 
 
 @celery_app.task(name="app.tasks.nightly_scheduler_task")
@@ -452,12 +546,40 @@ def nightly_scheduler_task() -> dict:
     return {"status": "ok"}
 
 
+async def reap_orphaned_uploads() -> list[str]:
+    """Delete old upload files that no task will process. Returns the deleted names."""
+    from app.task_registry import TERMINAL_STATES, get_task
+
+    now = time.time()
+    storage = Path(settings.STORAGE_DIR)
+    reaped = []
+    for path in [*storage.glob("ingest_*.pdf"), *storage.glob("curriculum_*.pdf"),
+                 *Path(settings.PDFS_DIR).glob("*/*.part")]:
+        try:
+            age = now - path.stat().st_mtime
+        except OSError:
+            continue  # removed by its task meanwhile
+        if age < UPLOAD_REAP_AGE_S:
+            continue
+        if path.suffix == ".pdf" and age < UPLOAD_ABANDONED_AGE_S:
+            # Uploads are named after their task. It may still be queued if the workers were down.
+            record = await get_task(path.stem.partition("_")[2])
+            if record and record.get("status") not in TERMINAL_STATES:
+                continue
+        path.unlink(missing_ok=True)
+        reaped.append(path.name)
+    if reaped:
+        logger.warning("Removed %d orphaned upload file(s): %s", len(reaped), ", ".join(reaped))
+    return reaped
+
+
 @celery_app.task(name="app.tasks.reap_staging_task")
 def reap_staging_task() -> dict:
-    """Remove ``~staging~`` chunks left by an ingest whose worker was killed."""
+    """Remove ``~staging~`` chunks and upload files left by an ingest whose worker was killed."""
     from app.rag import reap_stale_staging
     reaped = _worker_loop.run_until_complete(reap_stale_staging())
-    return {"reaped": reaped}
+    uploads = _worker_loop.run_until_complete(reap_orphaned_uploads())
+    return {"reaped": reaped, "uploads": uploads}
 
 
 @signals.worker_ready.connect

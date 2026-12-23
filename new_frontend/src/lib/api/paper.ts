@@ -25,9 +25,9 @@ type RawPaper = {
 };
 
 const SECTION_LABELS: Record<string, string> = {
-  mcq: 'Multiple Choice Questions',
-  short_answer: 'Short Answer Questions',
-  long_answer: 'Long Answer Questions',
+  mcq: 'Multiple choice questions',
+  short_answer: 'Short answer questions',
+  long_answer: 'Long answer questions',
 };
 
 /** Paper generation runs one LLM call per section; the default 60s client timeout is too short. */

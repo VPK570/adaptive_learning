@@ -1,12 +1,13 @@
 import React from 'react';
 
+import { Button } from './ui';
 import styles from './DataTable.module.css';
 
 export default function DataTable({
   columns,
   data,
   onViewAll = undefined,
-  viewAllLabel = 'View All',
+  viewAllLabel = 'View all',
   isLoading = false,
   error = undefined,
   onRetry = undefined,
@@ -15,7 +16,7 @@ export default function DataTable({
   rowKey = undefined,
   skeletonRows = 4,
 }: {
-  columns: { key: string; label: string; render?: (val: any, row: any) => React.ReactNode }[];
+  columns: { key: string; label: string; /** Row buttons: on a phone they sit in the row's top corner. */ actions?: boolean; render?: (val: any, row: any) => React.ReactNode }[];
   data: any[];
   onViewAll?: () => void;
   viewAllLabel?: string;
@@ -34,7 +35,7 @@ export default function DataTable({
   let body: React.ReactNode;
   if (isLoading) {
     body = Array.from({ length: skeletonRows }).map((_, i) => (
-      <tr key={`sk-${i}`} className={styles.tr} aria-hidden="true">
+      <tr key={`sk-${i}`} aria-hidden="true">
         {columns.map(col => (
           <td key={col.key} className={styles.td}>
             <span className={styles.skeleton} />
@@ -48,7 +49,7 @@ export default function DataTable({
         <td colSpan={columns.length} className={styles.stateCell}>
           <span role="alert">{error}</span>
           {onRetry && (
-            <button type="button" className={styles.retryBtn} onClick={onRetry}>Retry</button>
+            <Button size="sm" onClick={onRetry}>Try again</Button>
           )}
         </td>
       </tr>
@@ -61,9 +62,9 @@ export default function DataTable({
     );
   } else {
     body = data.map((row, i) => (
-      <tr key={keyFor(row, i)} className={styles.tr}>
+      <tr key={keyFor(row, i)}>
         {columns.map(col => (
-          <td key={col.key} className={styles.td}>
+          <td key={col.key} className={`${styles.td} ${col.actions ? styles.actions : ''}`} data-label={col.label || undefined}>
             {col.render ? col.render(row[col.key], row) : row[col.key]}
           </td>
         ))}
@@ -87,9 +88,7 @@ export default function DataTable({
       </div>
       {onViewAll && (
         <div className={styles.footer}>
-          <button type="button" className={styles.viewAllBtn} onClick={onViewAll}>
-            {viewAllLabel}
-          </button>
+          <Button size="sm" variant="quiet" onClick={onViewAll}>{viewAllLabel}</Button>
         </div>
       )}
     </div>

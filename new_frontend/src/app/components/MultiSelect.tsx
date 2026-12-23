@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
-import styles from './MultiSelect.module.css';
+import styles from './Picker.module.css';
 
 export type MultiSelectOption = {
   value: string;
@@ -136,6 +136,7 @@ export default function MultiSelect({
     const next = [...value];
     for (const v of filteredValues) if (!selected.has(v)) next.push(v);
     onChange(next);
+    searchRef.current?.focus();  // the button may disable itself, which would drop focus
   };
 
   const clear = () => {
@@ -145,6 +146,20 @@ export default function MultiSelect({
     } else {
       onChange([]);
     }
+    searchRef.current?.focus();
+  };
+
+  // Tab moves through the popup (search, Select all, Clear); leaving it closes the popup.
+  const onRootBlur = (e: React.FocusEvent) => {
+    const next = e.relatedTarget as Node | null;
+    if (open && next && !rootRef.current?.contains(next)) close(false);
+  };
+
+  const onPopupKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    close(true);
   };
 
   const onSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -167,14 +182,6 @@ export default function MultiSelect({
         e.preventDefault();
         if (clampedActive >= 0) toggle(filtered[clampedActive].value);
         break;
-      case 'Escape':
-        e.preventDefault();
-        e.stopPropagation();
-        close(true);
-        break;
-      case 'Tab':
-        close(false);
-        break;
       default:
         break;
     }
@@ -196,7 +203,7 @@ export default function MultiSelect({
   const showEmpty = !loading && options.length === 0 && emptyState;
 
   return (
-    <div className={styles.root} ref={rootRef}>
+    <div className={styles.root} ref={rootRef} onBlur={onRootBlur}>
       <span id={labelId} className={styles.label}>{label}</span>
 
       {showEmpty ? (
@@ -223,7 +230,7 @@ export default function MultiSelect({
           </button>
 
           {open && (
-            <div className={`${styles.popup} ${dropUp ? styles.dropUp : ''}`}>
+            <div className={`${styles.popup} ${dropUp ? styles.dropUp : ''}`} onKeyDown={onPopupKeyDown}>
               <div className={styles.searchRow}>
                 <Search size={16} className={styles.searchIcon} aria-hidden="true" />
                 <input

@@ -1,7 +1,15 @@
+import json
+import re
 from typing import List
 
 from app.knowledge_state import BLOOM_LABELS
+from app.provider_router import ProviderTransientError
 from app.provider_router import router as client
+
+
+class PaperMismatchError(ValueError):
+    """The model's paper is malformed or does not follow the blueprint. A ValueError subclass so it
+    can be told apart from provider failures, which are plain ValueErrors."""
 
 
 def build_paper_prompt(
@@ -17,7 +25,8 @@ def build_paper_prompt(
     difficulty_distribution: dict | None = None,
 ) -> tuple[str, dict]:
     context_text = "\n\n".join(
-        f"Source: {c['source_title']} (Page {c['page']})\nContent: {c['text']}" for c in chunks
+        f"Source: {c.get('source_title') or 'Course material'} (Page {c.get('page') or '?'})\nContent: {c['text']}"
+        for c in chunks if c.get("text")
     )
 
     bloom_instruction = ""
@@ -113,36 +122,95 @@ def build_paper_prompt(
     return prompt, schema
 
 
+_OPTION_LABEL = re.compile(r"^\(?([A-Da-d])[).:]\s*(?=\S)")
+_BARE_LABEL = re.compile(r"^(?:option\s+)?\(?([A-Da-d])\)?[.:]?$", re.IGNORECASE)
+
+
+def _unlabelled(text: str) -> str:
+    return " ".join(_OPTION_LABEL.sub("", text.strip()).lower().split())
+
+
+def match_option(answer: str, options: list[str]) -> str | None:
+    """The option an MCQ answer refers to: its text, with or without an "A)" label, or just its
+    letter. None when it is not one of the options."""
+    answer = answer.strip()
+    if answer in options:
+        return answer
+    letter = _BARE_LABEL.match(answer)
+    if letter:
+        index = ord(letter.group(1).upper()) - ord("A")
+        return options[index] if index < len(options) else None
+    matches = [o for o in options if _unlabelled(o) == _unlabelled(answer)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _as_marks(value):
+    """Models write marks as "2" or 2.0 now and then; anything else is left for validation."""
+    try:
+        number = float(value)
+        return int(number) if number == int(number) else value
+    except (TypeError, ValueError, OverflowError):
+        return value
+
+
+def _text(value) -> str:
+    return str(value).strip() if isinstance(value, (str, int, float)) else ""
+
+
 def validate_paper(paper: dict, sections: List[dict]) -> None:
-    """Raise ValueError unless the generated paper matches the blueprint exactly."""
+    """Raise PaperMismatchError unless the generated paper matches the blueprint exactly.
+
+    Harmless variations (marks as "2", an MCQ answer given as a letter) are normalised in place."""
     if not isinstance(paper, dict):
-        raise ValueError("Paper response is not an object")
+        raise PaperMismatchError("Paper response is not an object")
     generated_sections = paper.get("sections")
     if not isinstance(generated_sections, list) or len(generated_sections) != len(sections):
-        raise ValueError(f"Expected {len(sections)} sections, got {len(generated_sections or [])}")
+        got = len(generated_sections) if isinstance(generated_sections, list) else 0
+        raise PaperMismatchError(f"Expected {len(sections)} sections, got {got}")
 
     expected_total = 0
+    seen: set[str] = set()
     for spec, generated in zip(sections, generated_sections):
         expected_total += spec["count"] * spec["marks_per_question"]
-        questions = generated.get("questions") or []
+        if not isinstance(generated, dict):
+            raise PaperMismatchError(f"{spec['name']}: section is not an object")
+        questions = generated.get("questions")
+        questions = questions if isinstance(questions, list) else []
         if generated.get("question_type") != spec["question_type"]:
-            raise ValueError(f"{spec['name']}: expected type {spec['question_type']}")
+            raise PaperMismatchError(f"{spec['name']}: expected type {spec['question_type']}")
         if len(questions) != spec["count"]:
-            raise ValueError(f"{spec['name']}: expected {spec['count']} questions, got {len(questions)}")
+            raise PaperMismatchError(f"{spec['name']}: expected {spec['count']} questions, got {len(questions)}")
         for index, question in enumerate(questions, 1):
-            if not str(question.get("question", "")).strip():
-                raise ValueError(f"{spec['name']} Q{index}: missing question text")
-            if question.get("marks") != spec["marks_per_question"]:
-                raise ValueError(f"{spec['name']} Q{index}: expected {spec['marks_per_question']} marks")
-            if not str(question.get("answer", "")).strip():
-                raise ValueError(f"{spec['name']} Q{index}: missing answer key")
+            where = f"{spec['name']} Q{index}"
+            if not isinstance(question, dict):
+                raise PaperMismatchError(f"{where}: question is not an object")
+            text = _text(question.get("question"))
+            if not text:
+                raise PaperMismatchError(f"{where}: missing question text")
+            key = " ".join(text.lower().split())
+            if key in seen:
+                raise PaperMismatchError(f"{where}: repeats an earlier question")
+            seen.add(key)
+            question["marks"] = _as_marks(question.get("marks"))
+            if question["marks"] != spec["marks_per_question"]:
+                raise PaperMismatchError(f"{where}: expected {spec['marks_per_question']} marks")
+            answer = _text(question.get("answer"))
+            if not answer:
+                raise PaperMismatchError(f"{where}: missing answer key")
             if spec["question_type"] == "mcq":
                 options = question.get("options")
-                if not isinstance(options, list) or len(options) != 4:
-                    raise ValueError(f"{spec['name']} Q{index}: MCQ needs 4 options")
+                options = [_text(o) for o in options] if isinstance(options, list) else []
+                if len(options) != 4 or not all(options):
+                    raise PaperMismatchError(f"{where}: MCQ needs 4 options")
+                if len({_unlabelled(o) for o in options}) != 4:
+                    raise PaperMismatchError(f"{where}: MCQ options must be different")
+                matched = match_option(answer, options)
+                if matched is None:
+                    raise PaperMismatchError(f"{where}: the answer is not one of the options")
+                question["options"], question["answer"] = options, matched
 
     if paper.get("total_marks") != expected_total:
-        raise ValueError(f"Expected total {expected_total} marks, got {paper.get('total_marks')}")
+        raise PaperMismatchError(f"Expected total {expected_total} marks, got {paper.get('total_marks')}")
 
 
 async def generate_paper(
@@ -176,7 +244,14 @@ async def generate_paper(
 
     last_error: ValueError | None = None
     for _ in range(2):
-        paper = await client.chat_with_schema(messages, schema, purpose="paper")
+        try:
+            paper = await client.chat_with_schema(messages, schema, purpose="paper")
+        except ProviderTransientError:
+            raise  # already retried by the provider layer
+        except ValueError as e:
+            # Empty, truncated or non-JSON reply: ask again rather than give up on the first one.
+            last_error = e
+            continue
         if isinstance(paper, dict):
             paper["course_code"] = course_code
             paper["total_marks"] = total_marks
@@ -184,8 +259,8 @@ async def generate_paper(
         try:
             validate_paper(paper, sections)
             return paper
-        except ValueError as e:
+        except PaperMismatchError as e:
             last_error = e
-            messages.append({"role": "assistant", "content": str(paper)})
+            messages.append({"role": "assistant", "content": json.dumps(paper, ensure_ascii=False)})
             messages.append({"role": "user", "content": f"That paper violated the blueprint: {e}. Regenerate it exactly."})
-    raise last_error or ValueError("Paper generation failed")
+    raise last_error or PaperMismatchError("no paper was generated")

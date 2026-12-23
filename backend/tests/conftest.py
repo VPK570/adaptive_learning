@@ -31,7 +31,7 @@ _CLEANUP_TABLES = ("enrollment", "course", "text_chunk", "image_chunk", "chat_me
                    "quiz", "query_log", "knowledge_state", "topic_prerequisite",
                    "question_log", "document", "curriculum_chunk", "course_topic", "user", "chat_image",
                    "course_module", "course_outcome", "curriculum_draft", "curriculum_extract_cache",
-                   "learning_event", "llm_call", "reward_event", "student_reward", "user_badge", "quiz_draft",
+                   "learning_event", "llm_call", "reward_event", "student_reward", "user_badge", "quiz_draft", "learner_profile",
                    "project", "project_member", "notification")
 
 
@@ -49,6 +49,15 @@ def stub_embeddings(monkeypatch):
         "embed_text_batch",
         AsyncMock(side_effect=lambda texts: [[0.1] * dim for _ in texts]),
     )
+
+
+@pytest.fixture(autouse=True)
+def reset_login_throttle():
+    """Failed logins in one test must not lock accounts in the next."""
+    from app.login_throttle import login_throttle
+    login_throttle.reset()
+    yield
+    login_throttle.reset()
 
 
 @pytest_asyncio.fixture(scope="function")

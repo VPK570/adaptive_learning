@@ -1,5 +1,5 @@
 import json
-import re
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,8 +8,10 @@ from pydantic import BaseModel
 from app import chat_images
 from app.auth import get_current_user_from_request
 from app.chat_history import (
+    RECORD_ID_RE,
     add_message,
     clear_course_history,
+    get_answer_sources,
     get_course_history,
     list_course_sessions,
     set_message_feedback,
@@ -18,6 +20,8 @@ from app.courses import ensure_course_access
 from app.db import get_db
 from app.events import log_event
 from app.validation import MAX_QUESTION_LENGTH, sanitize_id, sanitize_text, validate_course_code
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -56,6 +60,7 @@ async def delete_session(
     user_email = user.get("email", "")
     await ensure_course_access(user, course_code)
     await clear_course_history(course_code, session_id, user_id=user_email or None)
+    await chat_images.delete_session_images(user_email, course_code, session_id)
     return {"status": "success"}
 
 
@@ -70,6 +75,15 @@ async def get_history(
     user_email = user.get("email", "")
     await ensure_course_access(user, course_code)
     history = await get_course_history(course_code, session_id, user_id=user_email or None)
+    if user_email and history:
+        try:
+            sources = await get_answer_sources(course_code, session_id, user_email, history)
+        except Exception as e:  # the conversation matters more than its source links
+            logger.warning("chat history sources failed: %s", e)
+            sources = {}
+        for m in history:
+            if m["role"] == "assistant":
+                m["sources"] = sources.get(m["id"], [])
     return await _attach_image_urls(history, user_email, course_code)
 
 
@@ -127,10 +141,8 @@ async def clear_history(
     user_email = user.get("email", "")
     await ensure_course_access(user, course_code)
     await clear_course_history(course_code, session_id, user_id=user_email or None)
+    await chat_images.delete_session_images(user_email, course_code, session_id)
     return {"status": "success"}
-
-
-_RECORD_ID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
 
 
 async def delete_exchange(message_id: str, user_email: str) -> bool:
@@ -140,9 +152,7 @@ async def delete_exchange(message_id: str, user_email: str) -> bool:
     the history (and the LLM context built from it) doesn't hold duplicate Q&A.
     """
     raw_id = message_id.split(":", 1)[1] if ":" in message_id else message_id
-    # Record ids are generated alphanumerics; anything else can't exist and would only
-    # make type::record() raise (a 500) instead of a clean 404.
-    if not _RECORD_ID_RE.fullmatch(raw_id):
+    if not RECORD_ID_RE.fullmatch(raw_id):
         return False
     db = await get_db()
     rows = await db.query(

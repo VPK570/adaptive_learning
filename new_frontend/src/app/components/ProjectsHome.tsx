@@ -4,8 +4,8 @@ import React, { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import AppShell from './AppShell';
+import { Empty, PageHead } from './ui';
 import { collabApi } from '@/lib/api/collab';
-import styles from './ProjectsHome.module.css';
 
 /**
  * Landing page for collaboration projects, shared by /student/projects and
@@ -29,22 +29,14 @@ export default function ProjectsHome({ navRole }: { navRole: 'student' | 'facult
 
   if (isLoading || disabled) return null;
 
-  const subtitle = navRole === 'faculty'
-    ? 'Post course projects, mentor teams and review their progress.'
-    : 'Team up with classmates on course projects.';
-
   return (
-    <AppShell navRole={navRole} activeNavKey="projects" topBarVariant="search">
-      <div className={styles.container}>
-        <header className={styles.header}>
-          <h1 className={styles.pageTitle}>Projects</h1>
-          <p className={styles.pageSubtitle}>{subtitle}</p>
-        </header>
-        <section className={styles.empty}>
-          <p className={styles.emptyTitle}>No projects yet</p>
-          <p className={styles.emptyText}>Project creation and team matching are on the way.</p>
-        </section>
-      </div>
+    <AppShell role={navRole} nav="projects">
+      <PageHead title="Projects">
+        {navRole === 'faculty'
+          ? 'Post course projects, mentor teams and review their progress.'
+          : 'Team up with classmates on course projects.'}
+      </PageHead>
+      <Empty title="No projects yet">Creating projects and matching teams isn’t available yet.</Empty>
     </AppShell>
   );
 }

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Download, FileCode, KeyRound } from 'lucide-react';
-import BloomPill from './BloomPill';
+import { StudyText } from './Markdown';
+import { Button, Empty, PageHead } from './ui';
 import type { GeneratedPaper } from '@/lib/api/types';
 import styles from './PaperPreview.module.css';
 
@@ -17,87 +17,64 @@ export default function PaperPreview({ courseTitle, paper, onExport, exporting =
   const hasQuestions = sections.some(section => section.questions.length > 0);
 
   return (
-    <div className={styles.paperContainer}>
-      <div className={styles.actionBar}>
-        <span className={styles.docTitle}>{courseTitle} - Question Paper</span>
-        <div className={styles.actions}>
-          <button type="button" className={styles.secondaryBtn} onClick={() => setShowAnswers(prev => !prev)} disabled={!hasQuestions} aria-pressed={showAnswers}>
-            <KeyRound size={16} />
-            <span>{showAnswers ? 'Hide' : 'Show'} Answer Key</span>
-          </button>
-          <button type="button" className={styles.secondaryBtn} onClick={() => onExport('latex')} disabled={!hasQuestions || !!exporting}>
-            <FileCode size={16} />
-            <span>{exporting === 'latex' ? 'Exporting...' : 'LaTeX'}</span>
-          </button>
-          <button type="button" className={styles.primaryBtn} onClick={() => onExport('pdf')} disabled={!hasQuestions || !!exporting}>
-            <Download size={16} />
-            <span>{exporting === 'pdf' ? 'Exporting...' : 'Export PDF'}</span>
-          </button>
-        </div>
-      </div>
+    <>
+      <PageHead
+        title="Question paper"
+        actions={
+          <>
+            <Button onClick={() => setShowAnswers(prev => !prev)} disabled={!hasQuestions} aria-pressed={showAnswers}>
+              {showAnswers ? 'Hide answers' : 'Show answers'}
+            </Button>
+            <Button onClick={() => onExport('latex')} busy={exporting === 'latex'} disabled={!hasQuestions || !!exporting}>Download LaTeX</Button>
+            <Button variant="primary" onClick={() => onExport('pdf')} busy={exporting === 'pdf'} disabled={!hasQuestions || !!exporting}>Download PDF</Button>
+          </>
+        }
+      >
+        Read it through before you use it. The questions are written by AI from your materials.
+      </PageHead>
 
       {!hasQuestions ? (
-        <div className={styles.documentWrapper}>
-          <div className={styles.document}>
-            <p style={{ textAlign: 'center', color: 'var(--color-on-surface-variant)', padding: 'var(--space-10)' }}>No questions generated yet.</p>
-          </div>
-        </div>
+        <Empty title="No questions came back">Go back, loosen the topics or levels, and try again.</Empty>
       ) : (
-        <div className={styles.documentWrapper}>
-          <div className={styles.document}>
-            <h1 className={styles.paperTitle}>{courseTitle}</h1>
-            <h2 className={styles.paperSubtitle}>Generated Question Paper</h2>
-            <p className={styles.paperMeta}>
-              Maximum Marks: {paper.totalMarks}
-              {paper.durationMins > 0 ? ` · Duration: ${paper.durationMins} minutes` : ''}
+        <article className={styles.document}>
+          <header className={styles.paperHead}>
+            <h2>{courseTitle}</h2>
+            <p>
+              <span>{paper.durationMins > 0 ? `Time: ${paper.durationMins} minutes` : ''}</span>
+              <span>Maximum marks: {paper.totalMarks}</span>
             </p>
+          </header>
 
-            {sections.map((section, sectionIndex) => (
-              <div key={sectionIndex} className={styles.sectionBlock}>
-                <h3 className={styles.sectionHeading}>{section.label}</h3>
-                {section.instructions && <p className={styles.sectionInstructions}>{section.instructions}</p>}
-                <div className={styles.questionList}>
-                  {section.questions.map((q, i) => (
-                    <div key={i} className={styles.questionBlock}>
-                      <div className={styles.questionHeader}>
-                        <span className={styles.qNumber}>Q{i + 1}.</span>
-                        <div className={styles.qMeta}>
-                          {q.bloom?.[0] && <BloomPill tier={q.bloom[0]} />}
-                          <span className={styles.qMarks}>{q.marks} marks</span>
-                        </div>
-                      </div>
-                      <p className={styles.qText}>{q.text}</p>
+          {sections.map((section, sectionIndex) => (
+            <section key={sectionIndex} className={styles.section}>
+              <h3>{section.label}</h3>
+              {section.instructions && <p className={styles.instructions}>{section.instructions}</p>}
+              <ol className={styles.questions}>
+                {section.questions.map((q, i) => (
+                  <li key={i}>
+                    <span className={styles.number}>{i + 1}.</span>
+                    <div>
+                      <div><StudyText text={q.text} /></div>
                       {q.options?.length > 0 && (
                         <ol className={styles.options} type="A">
-                          {q.options.map((option, optionIndex) => (
-                            <li key={optionIndex}>{option}</li>
-                          ))}
+                          {q.options.map((option, optionIndex) => <li key={optionIndex}><StudyText text={option} /></li>)}
                         </ol>
                       )}
+                      {showAnswers && (
+                        <p className={styles.answer}><strong>Answer:</strong> <StudyText text={q.answer || 'none was given.'} /></p>
+                      )}
                     </div>
-                  ))}
-                </div>
-              </div>
-            ))}
-
-            {showAnswers && (
-              <div className={styles.answerKey}>
-                <h3 className={styles.sectionHeading}>Answer Key</h3>
-                {sections.map((section, sectionIndex) => (
-                  <div key={sectionIndex} className={styles.answerSection}>
-                    <h4 className={styles.answerSectionTitle}>{section.label}</h4>
-                    {section.questions.map((q, i) => (
-                      <p key={i} className={styles.answerItem}>
-                        <strong>Q{i + 1}.</strong> {q.answer || 'No answer provided.'}
-                      </p>
-                    ))}
-                  </div>
+                    <span className={styles.marks}>
+                      {q.marks} {q.marks === 1 ? 'mark' : 'marks'}
+                      {q.bloom?.[0] && <span title="Bloom’s level">{q.bloom[0]}</span>}
+                    </span>
+                  </li>
                 ))}
-              </div>
-            )}
-          </div>
-        </div>
+              </ol>
+            </section>
+          ))}
+        </article>
       )}
-    </div>
+    </>
   );
 }

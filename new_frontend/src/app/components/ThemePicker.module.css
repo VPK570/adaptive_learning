@@ -1,0 +1,51 @@
+.picker {
+  display: inline-flex;
+  justify-self: start;
+  padding: 3px;
+  border-radius: var(--r-control);
+}
+
+.picker button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 40px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font: var(--t-label);
+}
+
+.board {
+  background-color: var(--board-raised);
+  color: var(--chalk-dim);
+}
+
+.board button:hover,
+.board button[aria-pressed='true'] {
+  color: var(--chalk);
+}
+
+.board button[aria-pressed='true'] {
+  background-color: var(--board);
+}
+
+.board button:focus-visible {
+  outline-color: #ffe45c;
+}
+
+.paper {
+  background-color: var(--paper-press);
+  color: var(--ink-2);
+}
+
+.paper button {
+  min-height: 38px;
+  padding: 0 14px;
+}
+
+.paper button[aria-pressed='true'] {
+  background-color: var(--paper);
+  color: var(--ink);
+}
