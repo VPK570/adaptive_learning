@@ -14,6 +14,7 @@ import re
 import secrets
 import uuid
 from typing import Any, Optional
+from weakref import WeakValueDictionary
 
 from fastapi import Depends, HTTPException, Request, status
 
@@ -31,6 +32,10 @@ _JOIN_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
 _JOIN_CODE_LEN = 6
 _GITHUB_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 _WRITE_ATTEMPTS = 8
+
+# Joins to one project run one at a time (the API is a single process). The UNIQUE seat index
+# is not enough: SurrealDB 3.1.5 in memory mode sometimes accepts two simultaneous rows with the same key.
+_join_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
 # --------------------------------------------------------------------------- write errors
@@ -242,6 +247,11 @@ async def add_member(project_id: str, email: str, role: str = "member") -> dict[
     """
     if role not in MEMBER_ROLES:
         raise ValueError(f"role must be one of {sorted(MEMBER_ROLES)}")
+    async with _join_locks.setdefault(project_id, asyncio.Lock()):
+        return await _add_member(project_id, email, role)
+
+
+async def _add_member(project_id: str, email: str, role: str) -> dict[str, Any]:
     project = await get_project(project_id)
     if not project:
         raise LookupError("Project not found")
@@ -263,8 +273,7 @@ async def add_member(project_id: str, email: str, role: str = "member") -> dict[
         raise RuntimeError("Could not add mentor: too many concurrent writes")
 
     # Each non-mentor member holds a numbered seat "1".."max_members", and
-    # (project_id, seat) is UNIQUE. Two concurrent joins can't take the same
-    # seat, so the cap holds without relying on transaction isolation.
+    # (project_id, seat) is UNIQUE, which backs up the lock in add_member.
     db = await SurrealDBManager.get_db()
     seats = [str(n) for n in range(1, project["max_members"] + 1)]
     for attempt in range(len(seats) + _WRITE_ATTEMPTS):
