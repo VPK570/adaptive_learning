@@ -192,11 +192,21 @@ def _consume_connect_result(task: asyncio.Task) -> None:
         logger.warning("Background SurrealDB connect failed: %s", task.exception())
 
 
+async def _close_quietly(conn: Any) -> None:
+    try:
+        await asyncio.wait_for(conn.close(), timeout=_CLOSE_TIMEOUT)
+    except Exception:
+        pass
+
+
 class SurrealDBManager:
     _instance: Optional[SurrealPool] = None
     _lock = asyncio.Lock()
     _connect_task: Optional[asyncio.Task] = None
     _schema_checked = False
+    # Health checks own one connection outside the pool: a busy pool is not a broken database (#159).
+    _probe: Optional[Any] = None
+    _probe_loop: Optional[asyncio.AbstractEventLoop] = None
 
     @classmethod
     def connect_in_background(cls) -> asyncio.Task:
@@ -296,18 +306,35 @@ class SurrealDBManager:
         return await cls._open(_POOL_CONNECT_TIMEOUT)
 
     @classmethod
+    async def _ping_database(cls) -> None:
+        """One query on the probe connection, which is replaced after any failure."""
+        loop = asyncio.get_running_loop()
+        conn = cls._probe if cls._probe_loop is loop and _is_alive(cls._probe) else None
+        if conn is None:
+            conn = await cls._open_connection()
+        cls._probe = None  # taken: a concurrent check opens its own
+        try:
+            await conn.query("RETURN 1")
+        except BaseException:
+            loop.create_task(_close_quietly(conn))  # not awaited: the caller has a deadline
+            raise
+        if cls._probe is None:
+            cls._probe, cls._probe_loop = conn, loop
+        else:
+            await _close_quietly(conn)
+
+    @classmethod
     async def health_check(cls, timeout: Optional[float] = None) -> bool:
         """Ping SurrealDB. With a timeout, never connect inline: if there is no pool yet, start
         (or join) a background connect and report unhealthy, so the deadline cannot cancel the
-        shared connect path and leak a half-open socket. Pool checkouts clean up on cancel."""
+        shared connect path and leak a half-open socket. Never waits for a pooled connection."""
         async def _ping() -> None:
-            db = cls._instance
-            if db is None:
+            if cls._instance is None:
                 if timeout is not None:
                     cls.connect_in_background()
                     raise ConnectionError("not connected; reconnect started in background")
-                db = await cls.get_db()
-            await db.query("RETURN 1")
+                await cls.get_db()
+            await cls._ping_database()
 
         try:
             if timeout is None:
@@ -322,6 +349,9 @@ class SurrealDBManager:
     @classmethod
     async def reset(cls) -> None:
         async with cls._lock:
+            probe, cls._probe = cls._probe, None
+            if probe is not None and cls._probe_loop is asyncio.get_running_loop():
+                await _close_quietly(probe)
             if cls._instance is not None:
                 try:
                     await cls._instance.close()

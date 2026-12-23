@@ -16,7 +16,7 @@ import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
 
-PARSER_VERSION = "syllabus-rules-v2"
+PARSER_VERSION = "syllabus-rules-v3"
 
 # ── Text normalisation ──────────────────────────────────────────────────────
 
@@ -72,6 +72,7 @@ class ParsedSyllabus:
     reference_books: list[str] = field(default_factory=list)
     experiments: list[dict] = field(default_factory=list)   # [{no, text, hours}]
     total_lab_hours: int | None = None
+    warnings: list[str] = field(default_factory=list)       # what faculty should check in the draft
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -80,16 +81,28 @@ class ParsedSyllabus:
 # ── Line classification ─────────────────────────────────────────────────────
 
 # "Module:3", "MODULE - 3", "Unit No. 3", "UNIT-III". Roman numerals must be capitals and stand
-# alone, so "Unit X-ray" is not unit ten.
+# alone, so "Unit X-ray" is not unit ten. One heading may cover several units: "Unit I / II".
+_ROMAN_RE = r"(?:X?(?:IX|IV|VI{0,3}|I{1,3})|X)"
+_NUMBER_WORDS = ["ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN"]
+_WORD_RE = "|".join(f"{w}|{w.title()}" for w in _NUMBER_WORDS)
 _MODULE_RE = re.compile(
-    r"^(\s*)(?i:Module|Unit)(?i:\s+No\.?)?\s*[:\-.]?\s*"
-    r"(\d{1,2}|X?(?:IX|IV|VI{0,3}|I{1,3})|X)\b(?!-[a-z])[:.\-]?(.*)$"
+    r"^(?P<indent>\s*)(?i:Module|Unit)(?i:\s+No\.?)?\s*[:\-.]?\s*"
+    rf"(?P<no>\d{{1,2}}|{_ROMAN_RE}|{_WORD_RE})\b(?!-[a-z])"
+    rf"(?P<more>(?:(?:\s*(?:[/&]|and\b)\s*|-)(?:\d{{1,2}}|{_ROMAN_RE})\b(?![-/\w]))*)"
+    r"[:.\-]?(?P<rest>.*)$"
 )
 _ROMAN = {"I": 1, "V": 5, "X": 10}
 _HOURS_TAIL_RE = re.compile(r"^(.*?)\s*[(\[]?\s*(\d{1,3})\s*(?:hours?|hrs?)\.?\s*[)\]]?\s*$", re.IGNORECASE)
 _HOURS_ANY_RE = re.compile(r"(\d{1,3})\s*(?:hours?|hrs?)\b\.?", re.IGNORECASE)
 _NUMBERED_RE = re.compile(r"^\s*(\d{1,2})[.)]\s+(.*)$")
-_CO_RE = re.compile(r"^\s*CO\s?-?\s?(\d{1,2})\s*([.:)\-]?)\s+(.*)$")  # "CO1: ...", "CO 1 - ..."
+# "CO1: ...", "CO 1 - ...", and labels that carry the course number: "C101.1 ...", "CO101.1 ..."
+_CO_RE = re.compile(r"^\s*(?:CO\s?-?\s?|CO?\d{2,3}\.)(\d{1,2})\s*([.:)\-]?)\s+(.*)$")
+# Outcomes set as a table: the header row, and a last column with the Bloom's level.
+_CO_HEADER_RE = re.compile(r"^(?:CO|S\.?\s*No\.?|Sl\.?\s*No\.?)\b(?!\s*-?\s*\d).*\b(?:statements?|descriptions?|outcomes?|levels?)\b", re.I)
+_LEVEL = r"(?:(?:BTL?|[KL])\s?-?\s?[1-6](?:\s*[,/&-]\s*(?:BTL?|[KL])?\s?-?[1-6])*|Remember|Understand|Apply|Analy[sz]e|Evaluate|Create)"
+_LEVEL_COLUMN_RE = re.compile(rf"\s{{2,}}{_LEVEL}\s*$", re.I)
+_LEVEL_TAIL_RE = re.compile(rf"\s+{_LEVEL}\s*$", re.I)
+_BULLET_RE = re.compile(r"^(?:[•●▪■◦○‣⁃*·]|\uf0b7)\s*(?=\S)")
 _COURSE_ROW_RE = re.compile(
     r"^\s*([A-Z]{2,}[0-9]{2,}[A-Z0-9]*)\s+(.+?)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*$"
 )
@@ -97,8 +110,8 @@ _COURSE_ROW_RE = re.compile(
 # Section headings, matched against the stripped line. Order matters only for
 # readability; each pattern is anchored.
 _SECTIONS: list[tuple[str, re.Pattern]] = [
-    ("objectives", re.compile(r"^Course\s+Objectives?\s*:?$", re.I)),
-    ("outcomes", re.compile(r"^Course\s+Outcomes?\s*(?:\(COs?\))?\s*:?$", re.I)),
+    ("objectives", re.compile(r"^Course\s+Objectives?\s*(?::.*)?$", re.I)),
+    ("outcomes", re.compile(r"^Course\s+Outcomes?\s*(?:\(COs?\))?\s*(?::.*)?$", re.I)),
     ("total_lecture", re.compile(r"^Total\s+Lecture\s+Hours?\s*:?.*$", re.I)),
     ("text_books", re.compile(r"^Text\s*Books?(?:\s*\(s\))?\s*:?$", re.I)),
     ("reference_books", re.compile(r"^(?:Reference\s+Books?(?:\s*\(s\))?|References)\s*:?$", re.I)),
@@ -129,6 +142,8 @@ def _first_int(s: str) -> int | None:
 def _module_no(token: str) -> int:
     if token.isdigit():
         return int(token)
+    if token.upper() in _NUMBER_WORDS:
+        return _NUMBER_WORDS.index(token.upper()) + 1
     values = [_ROMAN[c] for c in token]
     return sum(-v if v < nxt else v for v, nxt in zip(values, [*values[1:], 0]))
 
@@ -136,11 +151,21 @@ def _module_no(token: str) -> int:
 def _numbered_items(lines: list[str], co: bool = False) -> list[tuple[int, str]]:
     """``1. foo`` items; un-numbered lines continue the previous item. With ``co``,
     ``CO1: foo`` starts an item too, if it is the next number and punctuated like the
-    first one (a wrapped line may begin with "CO2 emissions")."""
+    first one (a wrapped line may begin with "CO2 emissions"). Table rows lose their
+    borders, header and Bloom's level column."""
     items: list[list] = []
     separator = None
+    level_re = _LEVEL_COLUMN_RE
     for line in lines:
         s = line.strip()
+        if co and s:
+            s = re.sub(r"\s*\|\s*", "   ", s).strip()
+            if _CO_HEADER_RE.match(s):
+                # The header says there is a level column, so one space before it is enough.
+                if re.search(r"\b(?:level|bloom'?s?|BTL?)\b", s, re.I):
+                    level_re = _LEVEL_TAIL_RE
+                continue
+            s = level_re.sub("", "  " + s).strip()
         if not s:
             continue
         m = _NUMBERED_RE.match(s)
@@ -197,7 +222,7 @@ def _parse_modules(lines: list[str]) -> list[Module]:
     title_cols = []
     for i in headers:
         m = _MODULE_RE.match(lines[i])
-        rest = m.group(3)
+        rest = m["rest"]
         if rest.strip():
             title_cols.append(len(lines[i]) - len(rest) + _indent(rest))
     title_col = min(title_cols) if title_cols else None
@@ -215,8 +240,8 @@ def _parse_modules(lines: list[str]) -> list[Module]:
 
     for i in headers:
         m = _MODULE_RE.match(lines[i])
-        no = _module_no(m.group(2))
-        rest = m.group(3).strip().lstrip(":-. ")  # "Module 1 - Title"
+        no = _module_no(m["no"])
+        rest = m["rest"].strip().lstrip(":-. ")  # "Module 1 - Title"
         hours: int | None = None
         hm = _HOURS_TAIL_RE.match(rest)
         if hm:
@@ -255,14 +280,45 @@ def _parse_modules(lines: list[str]) -> list[Module]:
     return modules
 
 
+# A line ending in one of these plus "-" is a compound ("small-/signal"), not a split word.
+_COMPOUND_RE = re.compile(
+    r"(?:^|[\s(-])(?:small|large|low|high|non|self|multi|single|double|two|three|four|real|open|closed|short|long|"
+    r"first|second|third|fixed|time|object|data|event|cross|half|full|wide|narrow|end|peer|point|step|well|zero)-$",
+    re.I,
+)
+
+
+def _list_items(lines: list[str]) -> list[str]:
+    """Bulleted or numbered body lines as clauses of their own, so each becomes a topic.
+
+    A dash or a number counts as a marker only when it is repeated: one alone may be a
+    wrapped "Active filters / - design"."""
+    stripped = [ln.strip() for ln in lines]
+    dashes = sum(bool(re.match(r"-\s+\S", s)) for s in stripped) >= 2
+    numbers = sum(bool(_NUMBERED_RE.match(s)) for s in stripped) >= 2
+    out: list[str] = []
+    for s in stripped:
+        item = _BULLET_RE.sub("", s)
+        if item == s and dashes:
+            item = re.sub(r"^-\s+", "", s)
+        if item == s and numbers and (m := _NUMBERED_RE.match(s)):
+            item = m.group(2)
+        if item != s:
+            prev = next((i for i in range(len(out) - 1, -1, -1) if out[i]), None)
+            if prev is not None and out[prev][-1] not in ".;:":
+                out[prev] = out[prev].rstrip(",") + ";"
+        out.append(item)
+    return out
+
+
 def _join_lines(lines: list[str]) -> str:
     """Join wrapped body lines; re-attach words hyphenated across a line break."""
     out = ""
-    for s in (ln.strip() for ln in lines):
+    for s in _list_items(lines):
         if not s:
             continue
         if out.endswith("-") and not out.endswith(" -") and s[:1].islower():
-            out = out[:-1] + s
+            out = (out if _COMPOUND_RE.search(out) else out[:-1]) + s
         else:
             out = f"{out} {s}" if out else s
     return collapse_ws(out)
@@ -316,12 +372,16 @@ def parse_syllabus(text: str) -> ParsedSyllabus | None:
                 out.total_lecture_hours = _first_int(s)
             elif sec == "total_lab":
                 out.total_lab_hours = _first_int(s)
+            elif sec in ("objectives", "outcomes") and s.partition(":")[2].strip():
+                buckets.setdefault(sec, []).append(s.partition(":")[2])  # "Course Outcomes: CO1 ..."
             continue
-        if _MODULE_RE.match(ln) and current not in ("modules",):
-            # Module rows start the module block (any wrapped-title line just above
-            # belongs to it, so move it over from the previous bucket).
+        mm = _MODULE_RE.match(ln)
+        if mm and current not in ("modules",):
+            # Module rows start the module block. If the row has no title of its own, a
+            # wrapped-title line just above belongs to it, so move it over from the previous bucket.
             prev = buckets.get(current, [])
-            if prev and prev[-1].strip() and _indent(prev[-1]) >= 8 and not _NUMBERED_RE.match(prev[-1]):
+            own_title = _HOURS_TAIL_RE.sub(r"\1", mm["rest"].strip()).strip(" :-.")
+            if not own_title and prev and prev[-1].strip() and _indent(prev[-1]) >= 8 and not _NUMBERED_RE.match(prev[-1]):
                 buckets.setdefault("modules", []).append(prev.pop())
             current = "modules"
         buckets.setdefault(current, []).append(ln)
@@ -334,6 +394,17 @@ def parse_syllabus(text: str) -> ParsedSyllabus | None:
     out.text_books = [t for _, t in _numbered_items(buckets.get("text_books", []))]
     out.reference_books = [t for _, t in _numbered_items(buckets.get("reference_books", []))]
     out.experiments = _parse_experiments(buckets.get("experiments", []))
+
+    for ln in buckets["modules"]:
+        m = _MODULE_RE.match(ln)
+        if m and m["more"]:
+            out.warnings.append(f"Module {_module_no(m['no'])} covers several units in the syllabus "
+                                f"({m['no']}{collapse_ws(m['more'])}): split it if they should be separate.")
+    for m in out.modules:
+        if m.assessable and not m.body:
+            out.warnings.append(f"Module {m.module_no} has no topics in the syllabus text: add them by hand.")
+    if not out.outcomes and re.search(r"\b(?:course\s+)?outcomes?\b", text, re.I):
+        out.warnings.append("The syllabus mentions course outcomes, but none could be read: add them by hand.")
     return out
 
 

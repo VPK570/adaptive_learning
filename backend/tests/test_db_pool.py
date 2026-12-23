@@ -229,3 +229,29 @@ async def test_real_db_pool_runs_queries_concurrently(surreal_db, monkeypatch):
     assert pool.open_connections <= pool.size
     assert elapsed < n * 0.2                  # a single connection would take n * 200ms
     assert await SurrealDBManager.health_check(timeout=2) is True
+
+
+@pytest.mark.asyncio
+async def test_saturated_pool_is_still_ready(surreal_db):
+    """A slow answer with a full pool must not take the only API instance out of rotation (#159)."""
+    from app.readiness import check_surrealdb
+
+    pool = surreal_db
+    held = [await pool._checkout() for _ in range(pool.size)]
+    try:
+        assert pool._sem.locked()
+        assert await SurrealDBManager.health_check(timeout=2) is True
+        assert await check_surrealdb() is True
+    finally:
+        for conn in held:
+            await pool._checkin(conn, broken=False)
+
+
+@pytest.mark.asyncio
+async def test_health_check_replaces_a_dead_probe_connection(surreal_db):
+    assert await SurrealDBManager.health_check(timeout=2) is True
+    probe = SurrealDBManager._probe
+    await probe.close()
+    results = [await SurrealDBManager.health_check(timeout=2) for _ in range(2)]
+    assert results[-1] is True
+    assert SurrealDBManager._probe is not probe

@@ -123,6 +123,19 @@ class TestRegistry:
         assert rec["result"] == {"chunks": 2}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("outcome", ["SUCCESS", "FAILURE"])
+    async def test_late_worker_outcome_does_not_overwrite_cancel(self, surreal_db, outcome):
+        tid = f"late-{outcome}"
+        await task_registry.record_task(tid, owner_email="a@x", course_code="C1", kind="material")
+        assert await task_registry.revoke_if_pending(tid) == "REVOKED"
+        await task_registry.mark_retrying(tid, "again")
+        await task_registry.finish_task(tid, outcome, result={"ok": True}, error="boom")
+        record = await task_registry.get_task(tid)
+        assert record["status"] == "REVOKED"
+        assert record["error"] == "Cancelled"
+        assert record.get("result") is None
+
+    @pytest.mark.asyncio
     async def test_revoke_marks_pending_task(self, surreal_db):
         await surreal_db.query("DELETE ingest_task")
         await task_registry.record_task("race-2", owner_email="a@b.c", course_code="CS101", kind="pdf")

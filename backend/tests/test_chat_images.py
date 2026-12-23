@@ -107,6 +107,28 @@ async def test_upload_and_signed_download(surreal_db, env):
 
 
 @pytest.mark.asyncio
+async def test_owner_can_refresh_an_expired_url(surreal_db, env):
+    await _setup_courses()
+    with _user_lookup():
+        async with _client() as ac:
+            image_id = (await _upload(ac, "owner@test.com")).json()["image_id"]
+            path = f"/chat/images/{image_id}/url"
+
+            resp = await ac.get(path, headers=_auth("owner@test.com"))
+            assert resp.status_code == 200, resp.text
+            assert (await ac.get(resp.json()["url"])).content == PNG
+
+            assert (await ac.get(path)).status_code == 401
+            # enrolled in the same course, but not the owner
+            assert (await ac.get(path, headers=_auth("peer@test.com"))).status_code == 404
+            missing = await ac.get("/chat/images/sess1/nope.png/url", headers=_auth("owner@test.com"))
+            assert missing.status_code == 404
+            # unenrolled since
+            await set_enrollments("owner@test.com", [])
+            assert (await ac.get(path, headers=_auth("owner@test.com"))).status_code == 403
+
+
+@pytest.mark.asyncio
 async def test_upload_rejects_other_user_session_and_other_course(surreal_db, env):
     await _setup_courses()
     with _user_lookup():

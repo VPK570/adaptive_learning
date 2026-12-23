@@ -7,7 +7,7 @@ import pytest
 from app import curriculum_extract as ce
 from app import topics as topics_mod
 from app.curriculum import CurriculumManager
-from app.syllabus_parser import parse_syllabus
+from app.syllabus_parser import parse_syllabus, split_module_topics
 
 ROMAN = """Course Outcomes
 CO1: Explain diode behaviour near
@@ -38,6 +38,79 @@ def test_roman_units_co_labels_and_bracketed_hours():
 
 def test_dash_between_number_and_title():
     assert parse_syllabus("Module 1 - Signals 5 hours\nFourier series.").modules[0].title == "Signals"
+
+
+MODULE = "Module:1 Diodes 3 hours\nZener diode.\n"
+TWO_COS = [{"co_no": 1, "text": "Explain diode behaviour"}, {"co_no": 2, "text": "Design single stage amplifiers"}]
+
+
+@pytest.mark.parametrize("outcomes", [
+    # pdftotext -layout: the level sits on the first line of a wrapped cell
+    "Course Outcomes\nCO No.   Statement                    Bloom's Level\n"
+    "CO1      Explain diode behaviour      L2\nCO2      Design single stage          L6\n         amplifiers\n",
+    "Course Outcomes:\nCO | Description | Level\n| CO1 | Explain diode behaviour | K2 |\n"
+    "| CO2 | Design single stage amplifiers | K2, K6 |\n",
+    # pypdf: columns collapse to one space
+    "Course Outcomes (COs)\nCO Statement Bloom's Level\nCO1 Explain diode behaviour Understand\n"
+    "CO2 Design single stage amplifiers L6\n",
+    "Course Outcomes: At the end of the course the student will be able to\n"
+    "C101.1 Explain diode behaviour\nC101.2 Design single stage amplifiers\n",
+    "Course Outcomes: CO1: Explain diode behaviour\nCO2: Design single stage amplifiers\n",
+], ids=["layout-table", "piped-table", "plain-table", "course-numbered", "same-line"])
+def test_outcome_layouts(outcomes):
+    p = parse_syllabus(outcomes + MODULE)
+    assert p.outcomes == TWO_COS
+    assert p.warnings == []
+
+
+def test_outcome_text_that_ends_like_a_level_is_kept():
+    p = parse_syllabus("Course Outcomes\nCO1: Explain cache levels L1 and L2\n" + MODULE)
+    assert p.outcomes == [{"co_no": 1, "text": "Explain cache levels L1 and L2"}]
+
+
+def test_unreadable_outcomes_are_reported():
+    p = parse_syllabus("Course Outcomes\nStudents explain diodes.\n" + MODULE)
+    assert p.outcomes == []
+    assert any("none could be read" in w for w in p.warnings)
+
+
+def _topics(body):
+    module = parse_syllabus("Module:1 Diodes 3 hours\n" + body).modules[0]
+    return [t.topic_name for t in split_module_topics(module.body)[0]]
+
+
+def test_topics_split_across_lines():
+    assert _topics("PN junction, Zener\ndiode, small-\nsignal models, ampli-\nfiers and\noscillators\n") == [
+        "PN junction", "Zener diode", "Small-signal models", "Amplifiers and oscillators"]
+
+
+@pytest.mark.parametrize("body", [
+    "- Zener diode\n- Photo diode\n  basics\n- Varactor\n",
+    "\u2022 Zener diode\n\u2022 Photo diode\nbasics\n\u2022 Varactor\n",
+    "1. Zener diode\n2. Photo diode\nbasics\n3. Varactor\n",
+], ids=["dashes", "bullets", "numbers"])
+def test_listed_topics(body):
+    assert _topics(body) == ["Zener diode", "Photo diode basics", "Varactor"]
+
+
+def test_unit_numbers_as_words_and_combined():
+    p = parse_syllabus("UNIT ONE Diodes\nZener diode.\nUnit II / III: Transistors 9 hours\nBJT biasing.\n"
+                       "UNIT IV - I/O Systems\nPolling.\n")
+    assert [(m.module_no, m.title, m.hours) for m in p.modules] == [
+        (1, "Diodes", None), (2, "Transistors", 9), (4, "I/O Systems", None)]
+    assert p.warnings == ["Module 2 covers several units in the syllabus (II/ III): split it if they should be separate."]
+
+
+@pytest.mark.asyncio
+async def test_syllabus_without_module_headings_needs_review():
+    text = "Syllabus\n1. Semiconductor Diodes (9 hours)\nPN junction, Zener diode.\n"
+    reply = ('{"modules": [{"module_no": 1, "title": "Semiconductor Diodes", "topics": '
+             '[{"topic_name": "Zener diode", "source_quote": "Zener diode"}]}], "outcomes": []}')
+    with patch("app.provider_router.router.chat", new=AsyncMock(return_value=reply)), \
+         patch.object(ce, "map_outcomes", new=AsyncMock(return_value=False)):
+        draft = await ce.build_draft(text, use_cache=False)
+    assert draft["method"] == "llm_fallback"
+    assert any("Review carefully" in w for w in draft["warnings"])
 
 
 @pytest.mark.asyncio

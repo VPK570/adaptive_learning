@@ -35,14 +35,18 @@ async def get_task(task_id: str) -> dict[str, Any] | None:
 async def finish_task(
     task_id: str, status: str, *, result: Any = None, error: str | None = None, files_kept: bool = False,
 ) -> None:
-    """``files_kept``: the task failed without cleaning up its upload (its retry could not be queued)."""
+    """Record the outcome, unless the task already has one: a worker that finishes just after a
+    cancel must not turn REVOKED into SUCCESS or FAILURE (#157).
+
+    ``files_kept``: the task failed without cleaning up its upload (its retry could not be queued).
+    """
     db = await get_db()
     await db.query(
         "UPDATE ingest_task MERGE {"
         " status: $status, result: $result, error: $error, files_kept: $kept, finished_at: $now }"
-        " WHERE task_id = $tid",
+        " WHERE task_id = $tid AND status NOT IN $terminal",
         {"tid": task_id, "status": status, "result": result, "error": error, "kept": files_kept,
-         "now": time.time()},
+         "now": time.time(), "terminal": sorted(TERMINAL_STATES)},
     )
 
 
@@ -50,8 +54,9 @@ async def mark_retrying(task_id: str, message: str) -> None:
     """Record that a transient failure is being retried (not a terminal state)."""
     db = await get_db()
     await db.query(
-        "UPDATE ingest_task MERGE { status: 'RETRYING', retry_message: $msg, retried_at: $now } WHERE task_id = $tid",
-        {"tid": task_id, "msg": message, "now": time.time()},
+        "UPDATE ingest_task MERGE { status: 'RETRYING', retry_message: $msg, retried_at: $now }"
+        " WHERE task_id = $tid AND status NOT IN $terminal",
+        {"tid": task_id, "msg": message, "now": time.time(), "terminal": sorted(TERMINAL_STATES)},
     )
 
 

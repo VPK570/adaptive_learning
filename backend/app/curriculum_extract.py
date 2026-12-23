@@ -313,6 +313,7 @@ async def build_draft(text: str, *, use_cache: bool = True) -> dict[str, Any]:
     parsed = parse_syllabus(text)
     if parsed is not None:
         method = "rules"
+        warnings.extend(parsed.warnings)
         modules, unsure = _rules_modules(parsed)
         for mod, piece in unsure:
             replacement = await _llm_resplit(mod["title"], piece)

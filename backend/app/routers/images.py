@@ -67,6 +67,23 @@ async def upload_image(
     return {"image_id": image_id, "url": chat_images.signed_url(record)}
 
 
+@router.get("/chat/images/{session_id}/{file_name}/url")
+async def refresh_image_url(
+    session_id: str,
+    file_name: str,
+    user: dict = Depends(get_current_user_from_request),
+):
+    """A fresh signed URL for one of the caller's images: the old one expires while a chat stays open.
+
+    Not under /chat-images/, whose GETs skip the bearer-token check.
+    """
+    record = await chat_images.get_record(f"{session_id}/{file_name}")
+    if not record or not user.get("email") or record["user_id"] != user["email"]:
+        raise HTTPException(status_code=404, detail="Image not found")
+    await ensure_course_access(user, record["course_code"])
+    return {"url": chat_images.signed_url(record)}
+
+
 @router.get("/chat-images/{session_id}/{file_name}")
 async def get_image(
     session_id: str,
