@@ -12,8 +12,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import bcrypt
+import jwt
 from fastapi import HTTPException, Request, status
-from jose import JWTError, jwt
 
 from app.config import settings
 from app.db import SurrealDBManager
@@ -59,7 +59,7 @@ def decode_token(token: str) -> dict[str, Any]:
     try:
         payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
         return payload
-    except JWTError as e:
+    except jwt.PyJWTError as e:
         logger.info("Token rejected: %s", e)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

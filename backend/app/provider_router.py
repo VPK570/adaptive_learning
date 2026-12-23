@@ -50,6 +50,10 @@ def _no_key_error(keyring: "KeyRing", context: str) -> ValueError:
 
 # How long a key the provider refuses (revoked, invalid, out of credit) is left out of rotation.
 REJECTED_KEY_COOLDOWN = 600.0
+# vLLM priority per call purpose, lower first. A student is waiting for the first two before anything
+# appears, then for the answer and its checks. Everything else (quizzes, papers, ingestion) comes after.
+CALL_PRIORITY = {"planner": 0, "gatekeeper": 0, "tutor": 1, "verifier": 1}
+BACKGROUND_PRIORITY = 2
 # Inputs per embeddings request; providers cap both the count and the total tokens.
 EMBED_BATCH_SIZE = 128
 
@@ -395,6 +399,10 @@ class ProviderRouter:
             )
         return self._or_base, self._or_headers, self._or_keys, self._embedding_model, False
 
+    def _prioritise(self, request_body: dict, keyring: KeyRing, purpose: str | None) -> None:
+        if settings.LLM_PRIORITY_ENABLED and keyring is self._self_hosted_keys:
+            request_body["priority"] = CALL_PRIORITY.get(purpose or "", BACKGROUND_PRIORITY)
+
     def _provider_label(self, keyring) -> str:
         if keyring is self._self_hosted_keys:
             return "self_hosted"
@@ -447,7 +455,7 @@ class ProviderRouter:
         cancelled = False
         try:
             text = await self._chat_inner(messages, model, temperature, max_tokens, images, seed,
-                                          response_format, state)
+                                          response_format, state, purpose)
             return text
         except asyncio.CancelledError:  # caller's timeout, or the student stopped the answer
             error, cancelled = "cancelled", True
@@ -463,7 +471,7 @@ class ProviderRouter:
             )
 
     async def _chat_inner(self, messages, model, temperature, max_tokens, images, seed, response_format,
-                          state: dict) -> str:
+                          state: dict, purpose: str | None = None) -> str:
         base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model, has_images=bool(images))
         state.update(provider=self._provider_label(keyring), model=resolved)
         if images:
@@ -484,6 +492,7 @@ class ProviderRouter:
             request_body["seed"] = seed
         if response_format is not None:
             request_body["response_format"] = response_format
+        self._prioritise(request_body, keyring, purpose)
         allow_empty = keyring is self._self_hosted_keys
         try:
             async with self._llm_slots:
@@ -498,6 +507,7 @@ class ProviderRouter:
                 logger.warning("Self-hosted chat failed (%s) — falling back to Gemini", sh_err)
                 fb_model = self._gemini_vision_model if images else self._gemini_model
                 request_body["model"] = fb_model
+                request_body.pop("priority", None)
                 state.update(provider="gemini", model=fb_model)
                 data = await self._api_post(
                     self._gemini_base, "/chat/completions",
@@ -538,6 +548,7 @@ class ProviderRouter:
         }
         if max_tokens is not None:
             request_body["max_tokens"] = max_tokens
+        self._prioritise(request_body, keyring, purpose)
         allow_empty = keyring is self._self_hosted_keys
         started = time.monotonic()
         stats: dict[str, Any] = {"parts": [], "usage": None}
@@ -558,6 +569,7 @@ class ProviderRouter:
                 logger.warning("Self-hosted stream failed (%s) — falling back to Gemini", sh_err)
                 keyring, resolved = self._gemini_keys, self._gemini_vision_model if images else self._gemini_model
                 request_body["model"] = resolved
+                request_body.pop("priority", None)
                 async for item in self._stream_inner(self._gemini_base, self._gemini_headers, keyring,
                                                      request_body, False, stats):
                     yield item
@@ -645,7 +657,7 @@ class ProviderRouter:
         error: str | None = None
         cancelled = False
         try:
-            return await self._chat_with_schema_inner(messages, response_schema, model, max_tokens, state)
+            return await self._chat_with_schema_inner(messages, response_schema, model, max_tokens, state, purpose)
         except asyncio.CancelledError:
             error, cancelled = "cancelled", True
             raise
@@ -660,7 +672,7 @@ class ProviderRouter:
             )
 
     async def _chat_with_schema_inner(self, messages, response_schema, model, max_tokens,
-                                      state: dict) -> dict[str, Any]:
+                                      state: dict, purpose: str | None = None) -> dict[str, Any]:
         base_url, headers_fn, keyring, resolved = self._resolve_chat_provider(model)
         state.update(provider=self._provider_label(keyring), model=resolved)
         schema_json = json.dumps(response_schema, indent=2)
@@ -683,6 +695,7 @@ class ProviderRouter:
         }
         if max_tokens is not None:
             body["max_tokens"] = max_tokens
+        self._prioritise(body, keyring, purpose)
         state["messages"] = messages
         allow_empty = keyring is self._self_hosted_keys
         max_attempts = 2
@@ -706,6 +719,7 @@ class ProviderRouter:
                 if self._llm_provider == "self_hosted" and self._self_hosted_fallback and self._gemini_keys.keys:
                     logger.warning("Self-hosted chat_with_schema failed (%s) — falling back to Gemini", e)
                     body["model"] = self._gemini_model
+                    body.pop("priority", None)
                     state.update(provider="gemini", model=self._gemini_model)
                     data = await self._api_post(
                         self._gemini_base, "/chat/completions",

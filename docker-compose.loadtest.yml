@@ -1,0 +1,8 @@
+# Load test only (loadtest/host.sh adds and removes it): every simulated student signs in as the same
+# user, so the per-user chat limits are off. Never leave it on for real users.
+services:
+  backend:
+    environment:
+      WS_MAX_CONNECTIONS_PER_USER: "0"
+      WS_MAX_RUNNING_QUERIES_PER_USER: "0"
+      WS_QUERIES_PER_MINUTE: "0"

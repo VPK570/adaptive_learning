@@ -53,6 +53,13 @@ def stub_embeddings(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def subject_profiles_in_tmp(monkeypatch, tmp_path_factory):
+    """Profile vectors saved by one test (or by a dev server) must not reach the next."""
+    folder = tmp_path_factory.mktemp("subject_profiles")
+    monkeypatch.setattr("app.subject_gate._profile_file", lambda course_code: folder / f"{course_code}.json")
+
+
+@pytest.fixture(autouse=True)
 def reset_login_throttle():
     """Failed logins in one test must not lock accounts in the next."""
     from app.login_throttle import login_throttle
@@ -63,7 +70,7 @@ def reset_login_throttle():
 
 async def _clean(db, statement: str) -> None:
     """A failed cleanup leaks rows into this test, so only a missing table is ignored."""
-    for attempt in range(5):
+    for attempt in range(8):
         try:
             await db.query(statement)
             return
@@ -72,7 +79,7 @@ async def _clean(db, statement: str) -> None:
             if "does not exist" in message:
                 return
             # Work the last test left running in the database can still hold these rows.
-            if "conflict" not in message or attempt == 4:
+            if "conflict" not in message or attempt == 7:
                 raise
             await asyncio.sleep(0.05 * 2 ** attempt)
 

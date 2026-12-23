@@ -184,7 +184,8 @@ jobs:
         continue-on-error: true
         run: |
           pip install pip-audit
-          pip-audit -r backend/requirements.txt
+          # CVE-2026-137940 (Pillow, no fixed release yet) needs ImageMath, which nothing here uses.
+          pip-audit -r backend/requirements.txt --ignore-vuln CVE-2026-137940
 
       - name: npm packages (production only)
         if: always()
@@ -203,6 +204,7 @@ jobs:
           cp backend/.env.example backend/.env
           docker compose config -q
           docker compose -f docker-compose.yml -f docker-compose.gpu.yml config -q
+          docker compose -f docker-compose.yml -f docker-compose.gpu.yml -f docker-compose.gpu-embed.yml -f docker-compose.loadtest.yml config -q
           docker compose -f docker-compose.yml -f docker-compose.dev.yml config -q
       - name: Caddyfile
         run: |
@@ -215,6 +217,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Shellcheck
-        run: shellcheck -x scripts/*.sh
+        run: shellcheck -x scripts/*.sh loadtest/*.sh
       - name: Backup script tests (archive, checksums, retention)
         run: ./scripts/test_backup.sh

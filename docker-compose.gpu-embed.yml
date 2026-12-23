@@ -1,0 +1,13 @@
+# Optional, on top of docker-compose.gpu.yml: the embedding server computes on the GPU while its weights
+# stay in RAM (llama.cpp copies them over for batches of 32 tokens or more). Should make embeddings much
+# faster, but the GPU memory it needs comes out of the chat model's KV cache. Not measured yet: compare a
+# load test with and without it before keeping it.
+# Lower the chat model's share when using it (VLLM_GPU_UTIL=0.85 leaves about 2.4 GB):
+#   VLLM_GPU_UTIL=0.85 docker compose -f docker-compose.yml -f docker-compose.gpu.yml \
+#     -f docker-compose.gpu-embed.yml up -d chat embed
+services:
+  embed:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    gpus: all
+    environment:
+      LLAMA_ARG_MMPROJ_OFFLOAD: "false"   # keep the image encoder off the GPU too

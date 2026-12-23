@@ -34,7 +34,7 @@ def test_token_revoked_compares_iat_with_password_change():
 
 
 def test_tokens_carry_iat():
-    from jose import jwt
+    import jwt
 
     from app.config import settings
     payload = jwt.decode(create_access_token({"sub": "a@b.c"}), settings.JWT_SECRET,
@@ -112,7 +112,7 @@ async def test_change_password_revokes_old_tokens(surreal_db, make_user):
 
 
 def _token_issued_at(user, offset_s):
-    from jose import jwt
+    import jwt
 
     from app.config import settings
     now = datetime.now(timezone.utc) + timedelta(seconds=offset_s)

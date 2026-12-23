@@ -9,13 +9,15 @@
 #   ./loadtest/capture-host.sh [output-file]
 # Stop with Ctrl-C. Default: ~/loadtest-full-<YYYYmmdd-HHMMSS>.log
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 OUT="${1:-$HOME/loadtest-full-$(date +%Y%m%d-%H%M%S).log}"
-COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.gpu.yml)
+COMPOSE=(docker compose)
+for f in ${COMPOSE_FILES:-docker-compose.yml docker-compose.gpu.yml}; do COMPOSE+=(-f "$f"); done
 
 {
   echo "=== capture start $(date -Is) ==="
   "${COMPOSE[@]}" ps
+  nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
   echo
 } >>"$OUT" 2>&1
 

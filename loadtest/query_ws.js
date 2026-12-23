@@ -25,11 +25,16 @@ const tokens = new Counter('lt_tokens_total');
 const queries = new Counter('lt_queries_total');
 const errorRate = new Rate('lt_error_rate');
 const errors = new Counter('lt_errors_total');
+// Every question is about the course, so a refusal means a check failed or timed out under load.
+const refusedRate = new Rate('lt_refused_rate');
+// Answers the grounding check didn't confirm: ones it disagreed with, and ones it never got to.
+const unverifiedRate = new Rate('lt_unverified_rate');
 
 export const options = {
   vus: Number(__ENV.VUS || 5),
-  duration: __ENV.DURATION || '90s',
-  thresholds: {
+  // ITERATIONS: a fixed number of questions in total (the warm-up) instead of a duration.
+  ...(__ENV.ITERATIONS ? { iterations: Number(__ENV.ITERATIONS), duration: '10m' } : { duration: __ENV.DURATION || '90s' }),
+  thresholds: __ENV.WARMUP ? {} : {
     lt_ttft: ['p(95)<10000'],
     lt_tokps: ['p(50)>15'],
     lt_error_rate: ['rate<0.05'],
@@ -82,7 +87,7 @@ export function setup() {
   if (stats.status === 200) {
     console.log(`[setup] course=${COURSE} chunks=${stats.json('total_chunks')} images=${stats.json('image_chunks')}`);
   }
-  console.log(`[setup] target=${WS_URL} vus=${options.vus} duration=${options.duration}`);
+  console.log(`[setup] target=${WS_URL} vus=${options.vus}`);
   return { token };
 }
 
@@ -129,6 +134,9 @@ export default function (data) {
         }
         tok += 1;
         tokens.add(1);
+      } else if (msg.type === 'metadata') {
+        refusedRate.add(msg.out_of_scope ? 1 : 0);
+        unverifiedRate.add(msg.verified ? 0 : 1);
       } else if (msg.type === 'done') {
         doneAt = Date.now();
         socket.close();
