@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useCallback, useRef, useState } from 'react';
-import { AlertTriangle, ChevronDown, FileText, RefreshCw, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { AlertTriangle, ChevronDown, FileText, Pencil, RefreshCw, ThumbsDown, ThumbsUp } from 'lucide-react';
 import CopyButton from '@/app/components/CopyButton';
 import Markdown, { type CitationOpener } from '@/app/components/Markdown';
 import { Button } from '@/app/components/ui';
 import { chatApi } from '@/lib/api/chat';
+import { MAX_QUESTION_LENGTH } from '@/lib/study';
 import { useCountdown } from './useCountdown';
 import type { Msg } from './chatTypes';
 import styles from './CourseDetail.module.css';
@@ -37,7 +38,7 @@ function RetryButton({ label, until, onRetry }: { label: string; until: number |
 }
 
 function ChatMessage({
-  msg, feedbackLoading, isStreaming = false, limitedUntil = null, findDocument, onFeedback, onOpenSource, onRegenerate, onChip,
+  msg, feedbackLoading, isStreaming = false, limitedUntil = null, findDocument, onFeedback, onOpenSource, onRegenerate, onEdit, onChip,
 }: {
   msg: Msg;
   feedbackLoading: boolean;
@@ -50,8 +51,11 @@ function ChatMessage({
   onOpenSource: (path: string, page?: number) => void;
   /** Only given for the last answer. */
   onRegenerate?: () => void;
+  /** Only given for the last question: asks it again in other words, in place of the old one. */
+  onEdit?: (text: string) => void;
   onChip?: (text: string) => void;
 }) {
+  const [editing, setEditing] = useState<string | null>(null);
   const text = msg.text || '';
   const { sources } = msg;
   const done = msg.role === 'assistant' && !isStreaming;
@@ -61,6 +65,35 @@ function ChatMessage({
     const path = sources?.find(s => (s.file || s.source_title || '').toLowerCase() === wanted)?.file_url ?? findDocument(title);
     return path ? () => onOpenSource(path, page) : null;
   }, [sources, findDocument, onOpenSource]);
+
+  if (onEdit && editing !== null) {
+    const submit = () => {
+      if (!editing.trim()) return;
+      setEditing(null);
+      onEdit(editing.trim());
+    };
+    return (
+      <form className={styles.edit} onSubmit={e => { e.preventDefault(); submit(); }}>
+        <textarea
+          autoFocus
+          aria-label="Edit your question"
+          value={editing}
+          maxLength={MAX_QUESTION_LENGTH}
+          rows={Math.min(6, Math.max(2, Math.ceil(editing.length / 60)))}
+          onChange={e => setEditing(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Escape') { e.preventDefault(); setEditing(null); }
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); }
+          }}
+        />
+        <div>
+          <span className={styles.hint}>The new answer replaces the old one.</span>
+          <Button size="sm" onClick={() => setEditing(null)}>Cancel</Button>
+          <Button size="sm" variant="primary" type="submit" disabled={!editing.trim()}>Ask again</Button>
+        </div>
+      </form>
+    );
+  }
 
   return (
     <div className={msg.role === 'user' ? styles.question : styles.answer}>
@@ -85,6 +118,9 @@ function ChatMessage({
         ) : text ? (
           <Markdown text={text} isStreaming={isStreaming} openCitation={openCitation} />
         ) : null}
+        {onEdit && text && (
+          <button type="button" className={styles.editBtn} onClick={() => setEditing(text)}><Pencil size={14} aria-hidden="true" />Edit</button>
+        )}
         {sources && sources.length > 0 && (
           <div className={styles.sources}>
             <span>From</span>

@@ -466,6 +466,20 @@ export interface StudentStats {
   total_quizzes: number;
   current_streak: number;
   active_days: number;
+  /** The last 12 weeks' days (UTC) with any studying, oldest first. */
+  activity: { day: string; asked: number; answered: number }[];
+}
+
+/** Averages over the class; topics practised by fewer than `min_students` are only counted. */
+export interface ClassMastery {
+  course_code: string;
+  students: number;
+  /** Null when it is one or two students. */
+  practising: number | null;
+  min_students: number;
+  topics: { topic: string; module_no: number | null; students: number; mastery: number }[];
+  hidden_topics: number;
+  bloom_mastery: Record<number, number>;
 }
 
 export interface StudentCourseMap {
@@ -593,6 +607,8 @@ export interface RewardSummary {
 }
 
 export interface BadgeInfo extends NewBadge {
+  /** Only on badges earned step by step, and not earned yet. */
+  progress: { current: number; target: number } | null;
   earned: boolean;
   earned_at: string | null;
 }

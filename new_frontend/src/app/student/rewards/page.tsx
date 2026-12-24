@@ -7,7 +7,7 @@ import AppShell from '@/app/components/AppShell';
 import BadgeIcon from '@/app/components/BadgeIcon';
 import { ButtonLink, CoursePicker, Empty, Loading, Notice, PageHead, Segmented, Stroke } from '@/app/components/ui';
 import { rewardsApi } from '@/lib/api/rewards';
-import type { LeaderboardEntry } from '@/lib/api/types';
+import type { BadgeInfo, LeaderboardEntry } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { useCourseChoice, useCourses } from '@/lib/queries';
 import styles from './Rewards.module.css';
@@ -20,6 +20,9 @@ const KIND_LABELS: Record<string, string> = {
 };
 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+
+/** Badges closest to being earned come first. */
+const nearness = (b: BadgeInfo) => (b.progress ? b.progress.current / b.progress.target : 0);
 
 function LeaderRow({ entry }: { entry: LeaderboardEntry }) {
   return (
@@ -95,7 +98,7 @@ export default function RewardsPage() {
               <div className={styles.streak}>
                 <Flame size={34} aria-hidden="true" className={m.active_today ? styles.lit : styles.unlit} />
                 <div>
-                  <p className={styles.streakName}>{m.streak_days > 0 ? `${m.streak_days}-day streak` : 'No streak yet'}</p>
+                  <p className={styles.streakName}>{m.streak_days > 0 ? `${m.streak_days}-day streak in this course` : 'No streak in this course yet'}</p>
                   <p className={styles.muted}>
                     {m.active_today ? 'You studied today.' : m.streak_days > 0 ? 'Study today to keep it going.' : 'Study today to start one.'}
                     {m.best_streak > 0 && ` Your best is ${m.best_streak} ${m.best_streak === 1 ? 'day' : 'days'}.`}
@@ -118,7 +121,7 @@ export default function RewardsPage() {
                 <Empty>No badges are set up for this course yet.</Empty>
               ) : (
                 <ul className={styles.badges}>
-                  {[...badges.data].sort((a, b) => Number(b.earned) - Number(a.earned)).map(b => (
+                  {[...badges.data].sort((a, b) => Number(b.earned) - Number(a.earned) || nearness(b) - nearness(a)).map(b => (
                     <li key={b.code} className={b.earned ? styles.earned : undefined}>
                       <span className={styles.badgeIcon}><BadgeIcon icon={b.icon} size={24} /></span>
                       <div>
@@ -127,6 +130,12 @@ export default function RewardsPage() {
                           {b.description}
                           {b.earned ? ` Earned${b.earned_at ? ` ${day(b.earned_at)}` : ''}.` : ''}
                         </p>
+                        {b.progress && (
+                          <div className={styles.toGo}>
+                            <progress value={b.progress.current} max={b.progress.target} aria-label={`Progress to ${b.name}`} />
+                            <span className={styles.muted}>{b.progress.current} of {b.progress.target}{b.code === 'level_5' && ' XP'}</span>
+                          </div>
+                        )}
                       </div>
                     </li>
                   ))}

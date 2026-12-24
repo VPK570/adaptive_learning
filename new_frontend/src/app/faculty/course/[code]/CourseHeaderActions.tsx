@@ -7,6 +7,7 @@ import { Button } from '@/app/components/ui';
 import type { Course } from '@/lib/api/types';
 import EditCourseModal from '@/app/faculty/dashboard/EditCourseModal';
 import DeleteCourseDialog from '@/app/faculty/dashboard/DeleteCourseDialog';
+import styles from './UploadMaterials.module.css';
 
 /** Edit / delete buttons for the course page head. */
 export default function CourseHeaderActions({ course }: { course: Course }) {
@@ -18,7 +19,7 @@ export default function CourseHeaderActions({ course }: { course: Course }) {
   return (
     <>
       <Button onClick={() => setEditing(true)}>Edit course</Button>
-      <Button variant="quiet" onClick={() => setDeleting(true)}>Delete course</Button>
+      <Button variant="quiet" className={styles.delete} onClick={() => setDeleting(true)}>Delete course</Button>
 
       {editing && (
         <EditCourseModal

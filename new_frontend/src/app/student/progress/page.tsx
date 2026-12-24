@@ -3,16 +3,31 @@
 import React from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
+import ActivityGrid from '@/app/components/ActivityGrid';
 import AppShell from '@/app/components/AppShell';
-import { ButtonLink, CoursePicker, Empty, Loading, Mark, Notice, PageHead } from '@/app/components/ui';
+import { ButtonLink, CoursePicker, Empty, Loading, Mark, Notice, PageHead, Stroke } from '@/app/components/ui';
 import { analyticsApi } from '@/lib/api/analytics';
 import { coursesApi } from '@/lib/api/courses';
+import type { PlanItem } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
 import { courseMapQuery, planAction, practiceHref, reviewQueueQuery, studyPlanQuery, useCourseChoice, useCourses, useMyStats } from '@/lib/queries';
+import { BLOOM_LEVELS } from '@/lib/study';
 import styles from './Progress.module.css';
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+const FIRST_STEPS = 4;
+
+function PlanRow({ code, item }: { code: string; item: PlanItem }) {
+  const { href, label } = planAction(code, item);
+  return (
+    <li>
+      <span>{item.topic}<small className={styles.reason}>{item.reason}</small></span>
+      <ButtonLink size="sm" href={href} aria-label={`${label}: ${item.topic}`}>{label}</ButtonLink>
+    </li>
+  );
+}
 
 /** The syllabus as a page of notes: each topic highlighted as far as the student knows it. */
 export default function ProgressPage() {
@@ -44,7 +59,7 @@ export default function ProgressPage() {
   const moduleTitle = (no: number | null) =>
     curriculum.data?.modules.find(m => m.module_no === no)?.title ?? (no === null ? 'Other topics' : `Module ${no}`);
   const mastered = topics.filter(t => t.status === 'mastered').length;
-  const weak = [...new Set(analytics.data?.weak_topics ?? [])];
+  const levels = analytics.data?.bloom_mastery ?? {};
 
   return (
     <AppShell role="student" nav="progress">
@@ -85,11 +100,17 @@ export default function ProgressPage() {
                     {mastered > 0 && `${mastered} of ${topics.length} topics mastered. `}
                     The highlighter shows how much of each topic you know. Pick one to practise it.
                   </p>
-                  {moduleNos.map(no => (
+                  {moduleNos.map(no => {
+                    const own = topics.filter(t => t.module_no === no);
+                    const done = own.filter(t => t.status === 'mastered').length;
+                    return (
                     <div key={no ?? 'other'} className={styles.module}>
-                      <h3 className={styles.moduleTitle}>{moduleTitle(no)}</h3>
+                      <h3 className={styles.moduleTitle}>
+                        {moduleTitle(no)}
+                        <span>{own.every(t => t.status === 'not_started') ? 'Not started' : `${done} of ${own.length} mastered`}</span>
+                      </h3>
                       <ul className={styles.topics}>
-                        {topics.filter(t => t.module_no === no).map(t => (
+                        {own.map(t => (
                           <li key={t.topic_id}>
                             <Link href={practiceHref(code, t.topic_name)} className={styles.topic}>
                               <Mark value={t.mastery_score} colour={colour}>{t.topic_name}</Mark>
@@ -102,7 +123,8 @@ export default function ProgressPage() {
                         ))}
                       </ul>
                     </div>
-                  ))}
+                    );
+                  })}
                 </>
               )}
             </section>
@@ -112,48 +134,59 @@ export default function ProgressPage() {
                 <Notice onRetry={() => plan.refetch()} retrying={plan.isFetching}>
                   {getErrorMessage(plan.error, 'Couldn’t load what to do next.')}
                 </Notice>
-              ) : !!plan.data?.items.length && (
-                <section>
-                  <h2 className={styles.sectionTitle}>Do next</h2>
-                  <ul className={styles.rows}>
-                    {plan.data.items.map(item => {
-                      const { href, label } = planAction(code, item);
+              ) : plan.data ? (
+                <section aria-labelledby="next-title">
+                  <h2 id="next-title" className={styles.sectionTitle}>Do next</h2>
+                  {plan.data.items.length === 0 ? (
+                    <Empty action={<ButtonLink size="sm" href={`/student/quiz?course=${encodeURIComponent(code)}`}>Take a quiz</ButtonLink>}>
+                      You’re up to date. A quiz keeps it that way.
+                    </Empty>
+                  ) : (
+                    <>
+                      <ul className={styles.rows}>{plan.data.items.slice(0, FIRST_STEPS).map(item => <PlanRow key={item.topic} code={code} item={item} />)}</ul>
+                      {plan.data.items.length > FIRST_STEPS && (
+                        <details className={styles.more}>
+                          <summary>{plan.data.items.length - FIRST_STEPS} more</summary>
+                          <ul className={styles.rows}>{plan.data.items.slice(FIRST_STEPS).map(item => <PlanRow key={item.topic} code={code} item={item} />)}</ul>
+                        </details>
+                      )}
+                    </>
+                  )}
+                </section>
+              ) : <Loading label="Loading what to do next" lines={4} />}
+
+              <section aria-labelledby="levels-title">
+                <h2 id="levels-title" className={styles.sectionTitle}>By kind of question</h2>
+                {analytics.isError ? (
+                  <Notice onRetry={() => analytics.refetch()} retrying={analytics.isFetching}>
+                    {getErrorMessage(analytics.error, 'Couldn’t load this.')}
+                  </Notice>
+                ) : !analytics.data ? (
+                  <Loading label="Loading kinds of question" lines={3} />
+                ) : Object.keys(levels).length === 0 ? (
+                  <Empty>Take a quiz to see whether remembering, applying or analysing is your strong side.</Empty>
+                ) : (
+                  <ul className={styles.levels}>
+                    {BLOOM_LEVELS.map(b => {
+                      const known = levels[b.value];
                       return (
-                        <li key={item.topic}>
-                          <span>{item.topic}<small className={styles.reason}>{item.reason}</small></span>
-                          <ButtonLink size="sm" href={href} aria-label={`${label}: ${item.topic}`}>{label}</ButtonLink>
+                        <li key={b.value}>
+                          <Link href={`/student/quiz?course=${encodeURIComponent(code)}&level=${b.value}`} title={`Practise “${b.label}” questions`}>{b.label}</Link>
+                          <Stroke percent={(known ?? 0) * 100} label={`${b.label} questions`} colour={colour} />
+                          <span className={styles.pct}>{known == null ? 'New' : `${Math.round(known * 100)}%`}</span>
                         </li>
                       );
                     })}
                   </ul>
+                )}
+              </section>
+
+              {stats && (
+                <section aria-labelledby="activity-title">
+                  <h2 id="activity-title" className={styles.sectionTitle}>When you studied</h2>
+                  <p className={styles.reason}>All your courses together.</p>
+                  <ActivityGrid activity={stats.activity ?? []} />
                 </section>
-              )}
-              {analytics.isError ? (
-                <Notice onRetry={() => analytics.refetch()} retrying={analytics.isFetching}>
-                  {getErrorMessage(analytics.error, 'Couldn’t load your weak topics.')}
-                </Notice>
-              ) : analytics.isLoading ? (
-                <Loading label="Loading weak topics" lines={3} />
-              ) : (
-                <>
-                  <section>
-                    <h2 className={styles.sectionTitle}>Weak topics</h2>
-                    {weak.length === 0 ? (
-                      <Empty action={<ButtonLink size="sm" href={`/student/quiz?course=${encodeURIComponent(code)}`}>Take a quiz</ButtonLink>}>
-                        None found yet. Quizzes show where you slip.
-                      </Empty>
-                    ) : (
-                      <ul className={styles.rows}>
-                        {weak.map(t => (
-                          <li key={t}>
-                            <span>{t}</span>
-                            <ButtonLink size="sm" href={practiceHref(code, t)} aria-label={`Practise ${t}`}>Practise</ButtonLink>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </section>
-                </>
               )}
             </aside>
           </div>

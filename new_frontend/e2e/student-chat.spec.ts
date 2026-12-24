@@ -56,6 +56,29 @@ test.describe('Student Chat', () => {
     expect(sent[0].data?.session_id).toBeTruthy();
   });
 
+  test('the last question can be reworded and asked again', async ({ page }) => {
+    const deleted: string[] = [];
+    await page.route(apiPath('/chat/message/e2e-answer-1'), route => {
+      deleted.push(route.request().method());
+      return route.fulfill({ json: { status: 'success' } });
+    });
+    const sent = await mockTutor(page, (ws, query, turn) => send(ws,
+      { type: 'content', content: `About ${query.question}` }, { type: 'done', message_id: `e2e-answer-${turn}` }));
+    await openChat(page);
+    await ask(page, 'heeps');
+    const chat = conversation(page);
+    await expect(chat.getByText('About heeps')).toBeVisible();
+    await chat.getByRole('button', { name: 'Edit', exact: true }).click();
+    const box = chat.getByRole('textbox', { name: 'Edit your question' });
+    await expect(box).toHaveValue('heeps');
+    await box.fill('heaps');
+    await box.press('Enter');
+    await expect(chat.getByText('About heaps')).toBeVisible();
+    await expect(chat.getByText('About heeps')).toBeHidden(); // replaced, not added
+    expect(deleted).toEqual(['DELETE']);
+    expect(sent.map(m => m.data?.question)).toEqual(['heeps', 'heaps']);
+  });
+
   test('stop button ends the answer and keeps what arrived', async ({ page }) => {
     const sent = await mockTutor(page, ws => send(ws, { type: 'content', content: 'The first half of an answer' }));
     await openChat(page);

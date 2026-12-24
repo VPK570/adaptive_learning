@@ -88,7 +88,7 @@ async def build_study_plan(
 
     for d in due_topics(states, now, forget_scale):
         days = int(d["overdue_days"])
-        add("review", d["topic"], f"You’re starting to forget this. Review was due {_plural(days, 'day')} ago."
+        add("review", d["topic"], f"Review was due {_plural(days, 'day')} ago."
             if days else "Review is due today.", "quiz", d["bloom_levels"], overdue_days=d["overdue_days"])
 
     ready = [c["topic_id"] for c in await graph.get_zpd_candidates(

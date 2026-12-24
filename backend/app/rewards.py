@@ -357,16 +357,13 @@ async def _count(sql: str, params: dict) -> int:
     return int(rows[0].get("n") or 0) if rows else 0
 
 
-async def _badge_met(code: str, user_id: str, course_code: str, row: dict, ctx: dict) -> bool:
+async def _badge_progress(code: str, user_id: str, course_code: str, row: dict) -> tuple[int, int] | None:
+    """(how far, how far to go) for a badge, or None for one that is won in a single go."""
     p = {"uid": user_id, "cc": course_code}
-    if code == "streak_7":
-        return int(row.get("streak_days") or 0) >= 7
-    if code == "streak_30":
-        return int(row.get("streak_days") or 0) >= 30
+    if code in ("streak_7", "streak_30"):
+        return int(row.get("streak_days") or 0), 7 if code == "streak_7" else 30
     if code == "level_5":
-        return level_info(int(row.get("xp_total") or 0))["level"] >= 5
-    if code == "perfect_quiz":
-        return bool(ctx.get("perfect_quiz"))
+        return int(row.get("xp_total") or 0), LEVEL_THRESHOLDS[4]
     if code in ("first_quiz", "quiz_10"):
         # First attempts only: retakes don't count toward quiz badges. A retake has retake_of
         # set; older retakes (before retakes used drafts) carry a `quiz:` draft_id instead.
@@ -376,19 +373,14 @@ async def _badge_met(code: str, user_id: str, course_code: str, row: dict, ctx: 
             "AND string::starts_with(draft_id ?? '', 'quiz_draft:') "
             "AND array::len((questions ?? [])[WHERE user_answer_index >= 0]) > 0 GROUP ALL", p,
         )
-        return n >= (1 if code == "first_quiz" else 10)
+        return n, 1 if code == "first_quiz" else 10
     if code == "flashcards_50":
         # Card-days that earned XP, so re-reviewing one card can't fill the badge.
         n = await _count(
             "SELECT count() AS n FROM reward_event WHERE user_id = $uid AND course_code = $cc "
             "AND kind = 'flashcard_review' AND points > 0 GROUP ALL", p,
         )
-        return n >= 50
-    if code == "topic_mastered":
-        ks = KnowledgeStateManager()
-        topics = topic_mastery(await ks.get_student_course_states(user_id, course_code),
-                               forget_scale=await ks.get_forget_scale(user_id))
-        return any(t["mastery"] >= settings.MASTERY_THRESHOLD and t["attempts"] >= 3 for t in topics.values())
+        return n, 50
     if code in ("course_explorer", "curious_mind"):
         db = await get_db()
         rows = await db.query(
@@ -397,10 +389,33 @@ async def _badge_met(code: str, user_id: str, course_code: str, row: dict, ctx: 
             "AND payload.eligible = true", p,
         ) or []
         if code == "curious_mind":
-            return len({r.get("qk") for r in rows if r.get("qk")}) >= 25
-        topics = {str(r.get("topic")).lower() for r in rows if r.get("topic") not in (None, "", "general")}
-        return len(topics) >= 5
-    return False
+            return len({r.get("qk") for r in rows if r.get("qk")}), 25
+        return len({str(r.get("topic")).lower() for r in rows if r.get("topic") not in (None, "", "general")}), 5
+    return None
+
+
+async def _badge_met(code: str, user_id: str, course_code: str, row: dict, ctx: dict) -> bool:
+    if code == "perfect_quiz":
+        return bool(ctx.get("perfect_quiz"))
+    if code == "topic_mastered":
+        ks = KnowledgeStateManager()
+        topics = topic_mastery(await ks.get_student_course_states(user_id, course_code),
+                               forget_scale=await ks.get_forget_scale(user_id))
+        return any(t["mastery"] >= settings.MASTERY_THRESHOLD and t["attempts"] >= 3 for t in topics.values())
+    progress = await _badge_progress(code, user_id, course_code, row)
+    return progress is not None and progress[0] >= progress[1]
+
+
+async def badge_progress(user_id: str, course_code: str, earned: dict[str, Any]) -> dict[str, dict[str, int]]:
+    """Badge -> {current, target} for the ones not earned yet that are reached step by step."""
+    row = await get_rollup(user_id, course_code) or {}
+    row = {**row, "streak_days": current_streak(row)}  # a broken streak starts again from 0
+    out = {}
+    for code in BADGES:
+        progress = None if code in earned else await _badge_progress(code, user_id, course_code, row)
+        if progress and progress[1] > 1:
+            out[code] = {"current": min(progress), "target": progress[1]}
+    return out
 
 
 async def check_badges(user_id: str, course_code: str, row: dict, kind: str,

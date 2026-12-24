@@ -12,12 +12,15 @@ import Modal from '@/app/components/Modal';
 import CurriculumView from '@/app/components/CurriculumView';
 import { useToast } from '@/app/components/ToastContext';
 import { Button, ButtonLink, Empty, Loading, Mark, Notice, PageHead, Stroke, Tabs, Tag } from '@/app/components/ui';
+import { openAuthenticatedFile } from '@/lib/api/client';
 import { ingestionApi, MAX_UPLOAD_BYTES, type IngestTaskProgress } from '@/lib/api/ingestion';
 import { coursesApi } from '@/lib/api/courses';
 import type { DocumentFlagReason } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { curriculumQuery, setUrlParams, useCourses } from '@/lib/queries';
+import { friendlyDate } from '@/lib/study';
 import { curriculumTopicOptions } from '@/lib/topics';
+import { usePageTitle } from '@/lib/usePageTitle';
 import CourseHeaderActions from './CourseHeaderActions';
 import GuardrailLogPanel from './GuardrailLogPanel';
 import styles from './UploadMaterials.module.css';
@@ -86,6 +89,9 @@ function progressLabel(p: IngestTaskProgress): string {
   }
 }
 
+/** From this many documents on, the list gets a search box. */
+const SEARCH_FROM = 8;
+
 function formatMb(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
@@ -121,6 +127,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     setTab(tab);
     setUrlParams({ tab: tab === 'materials' ? null : tab });
   };
+  const [docSearch, setDocSearch] = useState('');
   const [selectedTopic, setSelectedTopic] = useState('');
   // Document whose stored topic analysis is shown (null = the most recent one).
   const [shownAnalysisName, setShownAnalysisName] = useState<string | null>(null);
@@ -477,6 +484,8 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
     }
   }, [pendingDelete, courseCode, queryClient, showToast]);
 
+  usePageTitle(course?.course_name);
+
   const batchItems = items.filter(f => f.batch === currentBatch);
   const batchActive = batchItems.some(isActive);
   const batchFinished = batchItems.filter(f => !isActive(f)).length;
@@ -506,14 +515,22 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
   const queue = items.filter(f => f.kind === kind);
 
   const renderDocRow = (
-    doc: { name: string; topic?: string; flagged?: boolean; flag_reasons?: DocumentFlagReason[] },
+    doc: { name: string; topic?: string; file_url?: string; file_size?: number; created_at?: string | null; flagged?: boolean; flag_reasons?: DocumentFlagReason[] },
     i: number,
     docKind: UploadKind,
   ) => (
     <li key={`${doc.name}-${i}`}>
       <div className={styles.docText}>
-        <span className={styles.docName}>{doc.name}</span>
-        {docKind === 'material' && doc.topic && <p className={styles.hint}>Topic: {doc.topic}</p>}
+        {doc.file_url ? (
+          <button type="button" className={`${styles.docName} ${styles.docOpen}`} onClick={() => openDoc(doc.file_url!)} title="Open the PDF">{doc.name}</button>
+        ) : <span className={styles.docName}>{doc.name}</span>}
+        <p className={styles.hint}>
+          {[
+            docKind === 'material' && doc.topic && `Topic: ${doc.topic}`,
+            doc.file_size && formatMb(doc.file_size),
+            doc.created_at && `Added ${friendlyDate(doc.created_at).replace(/^[TY]/, c => c.toLowerCase())}`,
+          ].filter(Boolean).join(', ')}
+        </p>
         {doc.flagged && (
           <p className={styles.flag}>
             Has text that reads like instructions to the AI
@@ -534,6 +551,16 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       </button>
     </li>
   );
+
+  const openDoc = (path: string) => {
+    openAuthenticatedFile(path).catch(err => showToast(getErrorMessage(err, 'Couldn’t open that document'), 'error'));
+  };
+
+  const documents = stats?.documents ?? [];
+  const wantedDoc = docSearch.trim().toLowerCase();
+  const shownDocs = wantedDoc && documents.length >= SEARCH_FROM
+    ? documents.filter(d => `${d.name} ${d.topic ?? ''}`.toLowerCase().includes(wantedDoc))
+    : documents;
 
   const uploader = (
     <div className={styles.uploader}>
@@ -668,7 +695,13 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
             ) : stats && !stats.documents?.length ? (
               <Empty>Nothing yet. Upload lecture notes, slides or book chapters as PDFs, and the tutor answers from them.</Empty>
             ) : (
-              <ul className={styles.docs}>{stats?.documents?.map((doc, i) => renderDocRow(doc, i, 'material'))}</ul>
+              <>
+                {documents.length >= SEARCH_FROM && (
+                  <input type="search" className={styles.docSearch} value={docSearch} onChange={e => setDocSearch(e.target.value)} placeholder="Search documents" aria-label="Search documents" />
+                )}
+                <ul className={styles.docs}>{shownDocs.map((doc, i) => renderDocRow(doc, i, 'material'))}</ul>
+                {wantedDoc && shownDocs.length === 0 && <Empty>No document matches “{docSearch.trim()}”.</Empty>}
+              </>
             )}
 
             {topicAnalysis && shownAnalysis && (

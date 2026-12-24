@@ -26,99 +26,6 @@
   white-space: nowrap;
 }
 
-/* ── Columns ── */
-.chart {
-  display: flex;
-  height: 240px;
-  padding-top: 28px;
-}
-
-.day {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.plot {
-  position: relative;
-  flex: 1;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  border-bottom: 1px solid var(--edge);
-}
-
-.column {
-  width: min(28px, 62%);
-  border-radius: 4px 4px 0 0;
-  background-color: var(--chart);
-}
-
-.dense .column {
-  width: calc(100% - 2px);
-  max-width: 14px;
-}
-
-.value {
-  position: absolute;
-  z-index: 1;
-  visibility: hidden;
-  font: var(--t-label);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.valueDay {
-  display: none;
-}
-
-.peak {
-  visibility: visible;
-}
-
-/* The whole day is the target, not just its column. */
-.chart:hover .peak {
-  visibility: hidden;
-}
-
-.day:hover .plot {
-  background-color: var(--paper-sunk);
-}
-
-.chart .day:hover .value {
-  visibility: visible;
-  padding: 3px 8px;
-  border-radius: 6px;
-  background-color: var(--ink);
-  color: var(--paper);
-}
-
-.day:hover .valueDay {
-  display: inline;
-}
-
-.day:first-child .value { left: 0; }
-.day:last-child .value { right: 0; }
-
-.dayName {
-  height: 24px;
-  padding-top: 6px;
-  color: var(--ink-2);
-  font: var(--t-small);
-  text-align: center;
-  white-space: nowrap;
-}
-
-.dense .dayName {
-  display: flex;
-  justify-content: center;
-}
-
-.dense .day:last-child .dayName {
-  justify-content: flex-end;
-}
-
 .asTable {
   margin-top: var(--s4);
 }
@@ -128,19 +35,6 @@
   color: var(--link);
   font: var(--t-label);
   cursor: pointer;
-}
-
-.asTable table {
-  margin-top: var(--s2);
-  border-collapse: collapse;
-  font: var(--t-small);
-  font-variant-numeric: tabular-nums;
-}
-
-.asTable :is(th, td) {
-  padding: 4px var(--s5) 4px 0;
-  border-bottom: 1px solid var(--rule);
-  text-align: left;
 }
 
 /* ── Lists ── */
@@ -202,14 +96,46 @@
   .columns {
     grid-template-columns: minmax(0, 1fr);
   }
-
-  .chart {
-    height: 190px;
-  }
 }
 
-@media (max-width: 520px) {
-  .chart:not(.dense) .dayName {
-    font-size: 0.75rem;
+.wide {
+  display: grid;
+  gap: var(--s3);
+}
+
+.classTopics {
+  columns: 2;
+  column-gap: clamp(32px, 6vw, 88px);
+}
+
+.classTopics li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s4);
+  padding: 9px 0;
+  border-bottom: 1px solid var(--rule);
+  break-inside: avoid;
+}
+
+.levels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3) var(--s6);
+}
+
+.levels dt {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.levels dd {
+  font: var(--t-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 860px) {
+  .classTopics {
+    columns: 1;
   }
 }

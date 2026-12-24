@@ -168,8 +168,8 @@ export function useAnswerStream({
     socketRef.current = handle;
   }, [code, sessionId, bloomLevel, sourceTitles, topics, setMessages, refreshSessions, bumpSession, busyRef, showToast, queryClient]);
 
-  /** Regenerate / Retry: drop the last question + answer (server copy too) and ask again. */
-  const regenerate = useCallback(async () => {
+  /** Regenerate / Retry: drop the last question + answer (server copy too) and ask again, with `edited` as the question if given. */
+  const regenerate = useCallback(async (edited?: string) => {
     if (busyRef.current || !sessionId) return;
     const lastAssistant = messages[messages.length - 1];
     if (!lastAssistant || lastAssistant.role !== 'assistant') return;
@@ -193,7 +193,7 @@ export function useAnswerStream({
       bumpSession(sessionId, -2);  // the saved question + answer are gone; ask() re-adds one
     }
     setMessages(prev => prev.slice(0, userIdx));
-    ask(question.text || '', question.imageIds || [], question.images || []);
+    ask(edited ?? question.text ?? '', question.imageIds || [], question.images || []);
   }, [messages, sessionId, ask, bumpSession, setMessages, busyRef, showToast]);
 
   const stop = useCallback(() => socketRef.current?.cancel(), []);

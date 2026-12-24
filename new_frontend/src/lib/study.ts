@@ -13,6 +13,9 @@ export const bloomName = (level?: number | null) => BLOOM_LEVELS.find(b => b.val
 /** Must match the backend limit (backend/app/validation.py MAX_TOPIC_LENGTH). */
 export const MAX_TOPIC_LENGTH = 100;
 
+/** Must match the backend limit (backend/app/validation.py MAX_QUESTION_LENGTH). */
+export const MAX_QUESTION_LENGTH = 1000;
+
 /** "1 min 05 s", or "42 s" under a minute. */
 export function duration(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -34,4 +37,4 @@ export function friendlyDate(iso?: string | null): string {
 
 /** Open the course's tutor with a question already typed. */
 export const askHref = (course: string, question: string) =>
-  `/student/courses/${encodeURIComponent(course)}?ask=${encodeURIComponent(question.slice(0, 1000))}`;
+  `/student/courses/${encodeURIComponent(course)}?ask=${encodeURIComponent(question.slice(0, MAX_QUESTION_LENGTH))}`;

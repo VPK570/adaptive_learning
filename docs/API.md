@@ -344,7 +344,7 @@ Actions that earn XP return a summary: `{xp_awarded, xp_total, level, streak_day
 
 **`GET /rewards/me?course_code=`** (students) — `xp_total`, `level`, `xp_into_level`, `xp_for_next_level`, `progress`, `streak_days`, `best_streak`, `active_today`, `xp_today`, `daily_cap`, earned `badges`, `badges_total`, `recent_events`.
 
-**`GET /rewards/badges?course_code=`** (students) — the 10-badge catalog with `earned` / `earned_at`.
+**`GET /rewards/badges?course_code=`** (students) — the 10-badge catalog with `earned` / `earned_at`, and `progress` (`{current, target}`) on unearned badges that are reached step by step.
 
 **`GET /rewards/leaderboard?course_code=&period=week|all`** (anyone with access to the course) — top 20 by XP (`week` = since Monday 00:00 UTC). Entries are `{rank, display_name, xp, is_me}` plus `me` (the caller's own entry, even outside the top 20) and `participants`. No opt-out. `display_name` is the account's name; when the account has no real name (the stored name is the email, its local part, or contains `@`), it is `Student NNNN`, from a hash of the account's random id. Emails and anything derived from them are never returned.
 
@@ -563,9 +563,15 @@ Get unanswered/hard questions, newest first, at most 500. Query param: `course_c
 
 Get curriculum coverage metrics. Query param: `course_code`. Requires `faculty` or `admin` role.
 
+**`GET /analytics/mastery`**
+
+How well the class knows each topic it has practised, weakest first. Query param: `course_code`. Requires `faculty` or `admin` role.
+
+Averages only: `topics` (`{topic, module_no, students, mastery}`) and `bloom_mastery` leave out anything practised by fewer than `min_students` (3) students. Those topics are counted in `hidden_topics`, and `practising` is `null` while only one or two students have practised.
+
 **`GET /analytics/report/{course_code}`**
 
-Download a JSON analytics report attachment (`analytics`, `document_coverage`, `topic_coverage`, `unanswered_questions`). Requires `faculty` or `admin` role.
+Download a JSON analytics report attachment (`analytics`, `document_coverage`, `topic_coverage`, `unanswered_questions`). With `format=csv`: every question asked in the course (time, text, in the course or not), without who asked it. Requires `faculty` or `admin` role.
 
 **`GET /analytics/gaps`**
 
@@ -601,9 +607,12 @@ Response:
   "courses": [...],
   "total_quizzes": 8,
   "current_streak": 3,
-  "active_days": 12
+  "active_days": 12,
+  "activity": [{"day": "2026-12-23", "asked": 2, "answered": 10}]
 }
 ```
+
+`activity`: the last 84 UTC days with any studying, oldest first (`asked` = questions to the tutor, `answered` = quiz and flashcard answers).
 
 ---
 
@@ -648,7 +657,7 @@ Requires auth. Returns `{"enabled": bool, "max_members": int}`. The other collab
 
 **`GET /admin/stats`**
 
-Get platform-wide statistics. Requires admin role.
+Get platform-wide statistics. Requires admin role. Besides the totals: `questions_per_day` (last 14 UTC days), `active_students_7d`, `courses_without_documents` (course codes) and `students_without_courses` (a count).
 
 **`GET /admin/metrics`**
 

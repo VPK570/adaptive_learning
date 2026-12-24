@@ -511,6 +511,11 @@ export default function QuizPage() {
 
   const averageTime = averageSeconds(questions);
   const correctCount = questions.filter((q) => q.is_correct).length;
+  // Score per Bloom level, when the quiz mixed them.
+  const byLevel = BLOOM_LEVELS.map(b => {
+    const own = questions.filter(item => item.bloom_level === b.value);
+    return { label: b.label, total: own.length, right: own.filter(item => item.is_correct).length };
+  }).filter(b => b.total > 0);
   const scorePct = questions.length ? Math.round((correctCount / questions.length) * 100) : 0;
 
   const q = questions[currentIndex];
@@ -729,10 +734,19 @@ export default function QuizPage() {
           <div className={styles.actions}>
             <Button variant="primary" onClick={handlePracticeAgain} busy={retakePending} disabled={!saved || retakePending}>Retake this quiz</Button>
             <Button onClick={handleExitToBuilder}>New quiz</Button>
+            {correctCount < questions.length && (
+              <ButtonLink href={`/student/flashcards?course=${encodeURIComponent(quizCourse)}&topic=${encodeURIComponent(quizTopic)}`}>Make flashcards on this</ButtonLink>
+            )}
             {saving && <span className={styles.small} role="status">Saving your results…</span>}
           </div>
           {saveFailed && !saving && (
             <Notice onRetry={() => void saveResults(questions)}>Your results weren’t saved, so they don’t count towards your progress yet.</Notice>
+          )}
+
+          {byLevel.length > 1 && (
+            <dl className={styles.byLevel} aria-label="Score by kind of question">
+              {byLevel.map(b => <div key={b.label}><dt>{b.label}</dt><dd>{b.right} of {b.total}</dd></div>)}
+            </dl>
           )}
 
           <ol className={styles.review} aria-label="Your answers">

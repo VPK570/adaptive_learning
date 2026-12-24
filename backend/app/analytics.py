@@ -14,6 +14,8 @@ from app.validation import (
 # What the course views need from query_log: never user_id, and not the bulky per-turn trace.
 _LOG_FIELDS = "id, course_code, question, topic, timestamp, out_of_scope"
 MAX_QUESTION_ROWS = 500  # newest questions returned by the list endpoints
+ACTIVITY_DAYS = 84         # how far back a student's day-by-day activity goes (12 weeks)
+MIN_CLASS_SIZE = 3         # fewer students than this and an average could point at one of them
 
 
 def _limit(limit: int | None) -> str:
@@ -58,16 +60,19 @@ async def get_course_mastery(user_email: str, course_code: str) -> float:
     return course_mastery(topic_mastery(states, forget_scale=await ks.get_forget_scale(user_email)))
 
 
-async def _active_days(user_email: str) -> set[date]:
-    """UTC days on which the student asked the tutor something or gave quiz/flashcard evidence."""
+async def _activity(user_email: str) -> dict[date, dict[str, int]]:
+    """UTC day -> questions asked to the tutor and quiz/flashcard answers given, for the days with any."""
     db = await SurrealDBManager.get_db()
-    days: set[date] = set()
-    for table, col in (("query_log", "user_id"), ("question_log", "student_id")):
+    days: dict[date, dict[str, int]] = {}
+    for table, col, kind in (("query_log", "user_id", "asked"), ("question_log", "student_id", "answered")):
         rows = await db.query(
-            f"SELECT time::format(timestamp, '%Y-%m-%d') AS day FROM {table} WHERE {col} = $uid GROUP BY day",
+            f"SELECT time::format(timestamp, '%Y-%m-%d') AS day, count() AS n FROM {table} "
+            f"WHERE {col} = $uid GROUP BY day",
             {"uid": user_email},
         ) or []
-        days.update(date.fromisoformat(r["day"]) for r in rows if r.get("day"))
+        for r in rows:
+            if r.get("day"):
+                days.setdefault(date.fromisoformat(r["day"]), {"asked": 0, "answered": 0})[kind] = int(r["n"])
     return days
 
 
@@ -97,12 +102,14 @@ async def get_student_stats(user_email: str) -> dict:
          "quizzes_taken": quizzes.get(cc, 0)}
         for cc in course_codes
     ]
-    active = await _active_days(user_email)
+    active = await _activity(user_email)
+    since = datetime.now(timezone.utc).date() - timedelta(days=ACTIVITY_DAYS - 1)
     return {
         "courses": course_stats,
         "total_quizzes": sum(c["quizzes_taken"] for c in course_stats),
         "current_streak": _compute_streak(list(active)),
         "active_days": len(active),
+        "activity": [{"day": d.isoformat(), **active[d]} for d in sorted(active) if d >= since],
     }
 
 
@@ -331,6 +338,62 @@ async def get_my_analytics(user_email: str, course_code: str):
         key=lambda t: agg[t]["mastery"])
     summary["suggested_revision"] = [d["topic"] for d in due_topics(states, datetime.now(timezone.utc), scale)]
     return summary
+
+
+async def get_class_mastery(course_code: str) -> dict:
+    """How well the class knows each topic it has practised, weakest first.
+
+    Averages only: a topic (or Bloom level) practised by fewer than MIN_CLASS_SIZE students is
+    counted in `hidden_topics` instead, so no figure describes one or two students."""
+    from app.knowledge_state import bloom_mastery, topic_mastery
+    from app.topics import get_course_topics
+
+    db = await SurrealDBManager.get_db()
+    rows = await db.query(
+        "SELECT * FROM knowledge_state WHERE course_code = $code "
+        "AND student_id IN (SELECT VALUE student_id FROM enrollment WHERE course_code = $code)",
+        {"code": course_code},
+    ) or []
+    enrolled = await db.query(
+        "SELECT count() AS n FROM enrollment WHERE course_code = $code GROUP ALL", {"code": course_code}) or []
+    by_student: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        by_student[r["student_id"]].append(r)
+    scales = {
+        r["student_id"]: float(r["forget_scale"])
+        for r in await db.query("SELECT student_id, forget_scale FROM learner_profile WHERE student_id IN $ids",
+                                {"ids": list(by_student)}) or []
+        if r.get("forget_scale") is not None
+    }
+    topics: dict[str, list[float]] = defaultdict(list)
+    levels: dict[int, list[float]] = defaultdict(list)
+    practised = 0
+    for student, states in by_student.items():
+        scale = scales.get(student, 1.0)
+        known = {t: v["mastery"] for t, v in topic_mastery(states, forget_scale=scale).items() if v["attempts"]}
+        practised += bool(known)
+        for topic, m in known.items():
+            topics[topic].append(m)
+        for level, m in bloom_mastery(states, scale).items():
+            levels[level].append(m)
+
+    names = {t["topic_name"]: t.get("module_no") for t in await get_course_topics(course_code)}
+    current = {t: v for t, v in topics.items() if not names or t in names}
+    shown = [
+        {"topic": t, "module_no": names.get(t), "students": len(v), "mastery": round(sum(v) / len(v), 3)}
+        for t, v in current.items() if len(v) >= MIN_CLASS_SIZE
+    ]
+    return {
+        "course_code": course_code,
+        "students": int(enrolled[0]["n"]) if enrolled else 0,
+        # One or two active students are not named by a number either.
+        "practising": practised if practised >= MIN_CLASS_SIZE or not practised else None,
+        "min_students": MIN_CLASS_SIZE,
+        "topics": sorted(shown, key=lambda t: (t["mastery"], t["topic"])),
+        "hidden_topics": len(current) - len(shown),
+        "bloom_mastery": {lvl: round(sum(v) / len(v), 3) for lvl, v in sorted(levels.items())
+                          if len(v) >= MIN_CLASS_SIZE},
+    }
 
 
 async def get_all_questions(course_code: str, limit: int | None = MAX_QUESTION_ROWS):

@@ -1,26 +1,15 @@
 "use client";
 
-import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { ImageIcon, RefreshCw, ArrowUp, Square, X } from 'lucide-react';
-import { BLOOM_LEVELS } from '@/lib/study';
+import { BLOOM_LEVELS, MAX_QUESTION_LENGTH } from '@/lib/study';
+import { useOnline } from '@/lib/useOnline';
 import { useCountdown } from './useCountdown';
 import { MAX_IMAGES, useImageAttachments } from './useImageAttachments';
 import styles from './CourseDetail.module.css';
 
 const MAX_INPUT_LINES = 6;
-/** Must match the backend limit (backend/app/validation.py MAX_QUESTION_LENGTH). */
-const MAX_QUESTION_LENGTH = 1000;
 const SHOW_COUNT_FROM = 800;
-
-const subscribeOnline = (cb: () => void) => {
-  window.addEventListener('online', cb);
-  window.addEventListener('offline', cb);
-  return () => {
-    window.removeEventListener('online', cb);
-    window.removeEventListener('offline', cb);
-  };
-};
-const isOnline = () => navigator.onLine;
 
 /** Question box with the Bloom level, search scope and image attachments. */
 export default function Composer({
@@ -51,7 +40,7 @@ export default function Composer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { attachments, uploading, add, remove } = useImageAttachments(code, sessionId);
   const wait = useCountdown(limitedUntil);
-  const online = useSyncExternalStore(subscribeOnline, isOnline, () => true);
+  const online = useOnline();
 
   // Auto-grow up to MAX_INPUT_LINES, then scroll inside.
   useLayoutEffect(() => {

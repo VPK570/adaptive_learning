@@ -14,6 +14,11 @@ export interface AdminStats {
   total_courses: number;
   total_documents: number;
   total_conversations: number;
+  /** UTC day -> questions to the tutor, for the last 14 days. */
+  questions_per_day: Record<string, number>;
+  active_students_7d: number;
+  courses_without_documents: string[];
+  students_without_courses: number;
 }
 
 export interface AdminCreateUserRequest {

@@ -367,3 +367,19 @@
     width: 10px;
   }
 }
+
+.byLevel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3) var(--s6);
+}
+
+.byLevel dt {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.byLevel dd {
+  font: var(--t-strong);
+  font-variant-numeric: tabular-nums;
+}

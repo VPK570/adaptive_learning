@@ -5,42 +5,18 @@ import { useQuery } from '@tanstack/react-query';
 import { Check, X } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import DataTable from '@/app/components/DataTable';
+import DayChart from '@/app/components/DayChart';
 import { useToast } from '@/app/components/ToastContext';
-import { Button, ButtonLink, CoursePicker, Empty, Loading, Notice, PageHead, Segmented, Stroke, Tag } from '@/app/components/ui';
+import { Button, ButtonLink, CoursePicker, Empty, Loading, Mark, Notice, PageHead, Segmented, Stroke, Tag } from '@/app/components/ui';
 import { analyticsApi } from '@/lib/api/analytics';
 import { downloadAuthenticatedFile } from '@/lib/api/client';
 import { coursesApi } from '@/lib/api/courses';
+import { utcDays } from '@/lib/days';
 import { getErrorMessage } from '@/lib/errors';
+import { markerFor, type MarkerColour } from '@/lib/markers';
 import { useCourseChoice } from '@/lib/queries';
-import DayChart from './DayChart';
+import { BLOOM_LEVELS } from '@/lib/study';
 import styles from './Analytics.module.css';
-
-const DAY_MS = 86_400_000;
-
-/** UTC calendar keys (YYYY-MM-DD) for the last `days` days, oldest first. The backend buckets questions by UTC date. */
-function lastNDayKeys(days: number): string[] {
-  const now = Date.now();
-  const keys: string[] = [];
-  for (let i = days - 1; i >= 0; i--) {
-    keys.push(new Date(now - i * DAY_MS).toISOString().slice(0, 10));
-  }
-  return keys;
-}
-
-/** Parse a YYYY-MM-DD key as a local calendar date (new Date('YYYY-MM-DD') would be UTC midnight and shift a day west of UTC). */
-function parseDayKey(key: string): Date | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
-  if (!m) return null;
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-}
-
-function dayLabel(key: string, withWeekday: boolean): string {
-  const d = parseDayKey(key);
-  if (!d) return key;
-  return d.toLocaleDateString(undefined, withWeekday
-    ? { weekday: 'short', month: 'short', day: 'numeric' }
-    : { month: 'short', day: 'numeric' });
-}
 
 function formatTimestamp(ts: string | null): string {
   if (!ts) return '—';
@@ -51,12 +27,58 @@ function formatTimestamp(ts: string | null): string {
 }
 
 function weekOverWeekCaption(qpd: Record<string, number>): string | undefined {
-  const keys = lastNDayKeys(14);
+  const keys = utcDays(14);
   const prev = keys.slice(0, 7).reduce((sum, k) => sum + (qpd[k] ?? 0), 0);
   const curr = keys.slice(7).reduce((sum, k) => sum + (qpd[k] ?? 0), 0);
   if (prev === 0) return undefined;
   const pct = Math.round(((curr - prev) / prev) * 100);
   return pct === 0 ? 'This week is level with last week' : `This week has ${Math.abs(pct)}% ${pct > 0 ? 'more' : 'fewer'} than last week`;
+}
+
+/** What the class knows, weakest topic first. Averages only, and none over fewer than a handful of students. */
+function ClassMasterySection({ courseCode, colour }: { courseCode: string; colour: MarkerColour }) {
+  const { data, isError, error, refetch, isFetching } = useQuery({
+    queryKey: ['analytics', courseCode, 'mastery'],
+    queryFn: () => analyticsApi.getClassMastery(courseCode),
+    staleTime: 60_000,
+  });
+  const few = `Averages appear once ${data?.min_students ?? 3} students have practised a topic, so no one can be picked out.`;
+  const levels = BLOOM_LEVELS.filter(b => data?.bloom_mastery[b.value] != null);
+  return (
+    <section aria-labelledby="class-title" className={styles.wide}>
+      <h2 id="class-title" className={styles.title}>What the class knows</h2>
+      {isError ? (
+        <Notice onRetry={() => refetch()} retrying={isFetching}>{getErrorMessage(error, 'Couldn’t load what the class knows.')}</Notice>
+      ) : !data ? (
+        <Loading label="Loading what the class knows" lines={3} />
+      ) : data.topics.length === 0 ? (
+        <Empty>Quizzes and flashcards fill this in. {few}</Empty>
+      ) : (
+        <>
+          <p className={styles.muted}>
+            {data.practising != null && `${data.practising} of ${data.students} students have practised. `}
+            Weakest topics first: those are the ones to go over in class.
+          </p>
+          <ul className={styles.classTopics}>
+            {data.topics.map(t => (
+              <li key={t.topic}>
+                <span className={styles.quote}><Mark value={t.mastery} colour={colour}>{t.topic}</Mark></span>
+                <span className={styles.muted}>{Math.round(t.mastery * 100)}%, {t.students} students</span>
+              </li>
+            ))}
+          </ul>
+          {levels.length > 1 && (
+            <dl className={styles.levels} aria-label="By kind of question">
+              {levels.map(b => <div key={b.value}><dt>{b.label}</dt><dd>{Math.round(data.bloom_mastery[b.value] * 100)}%</dd></div>)}
+            </dl>
+          )}
+          {data.hidden_topics > 0 && (
+            <p className={styles.muted}>{data.hidden_topics} more {data.hidden_topics === 1 ? 'topic is' : 'topics are'} not shown yet. {few}</p>
+          )}
+        </>
+      )}
+    </section>
+  );
 }
 
 export default function FacultyAnalyticsPage() {
@@ -98,9 +120,9 @@ export default function FacultyAnalyticsPage() {
     if (!courseCode || downloading) return;
     setDownloading(true);
     try {
-      await downloadAuthenticatedFile(`/analytics/report/${encodeURIComponent(courseCode)}`, `analytics-${courseCode}.json`);
+      await downloadAuthenticatedFile(`/analytics/report/${encodeURIComponent(courseCode)}?format=csv`, `questions-${courseCode}.csv`);
     } catch (err) {
-      showToast(getErrorMessage(err, 'Couldn’t download the report'), 'error');
+      showToast(getErrorMessage(err, 'Couldn’t download the questions'), 'error');
     } finally {
       setDownloading(false);
     }
@@ -126,8 +148,7 @@ export default function FacultyAnalyticsPage() {
   } else {
     const qpd: Record<string, number> = analytics?.questions_per_day || {};
     const periodDays = period === '7D' ? 7 : 30;
-    const days = lastNDayKeys(periodDays).map(key => ({ key, count: qpd[key] ?? 0 }));
-    const periodTotal = days.reduce((sum, d) => sum + d.count, 0);
+    const periodTotal = utcDays(periodDays).reduce((sum, key) => sum + (qpd[key] ?? 0), 0);
 
     // Both are syllabus topics without materials: weak_topics have been asked about, suggested_revision haven't.
     const askedGaps = analytics?.weak_topics || [];
@@ -157,9 +178,11 @@ export default function FacultyAnalyticsPage() {
             />
           </div>
           {periodTotal > 0
-            ? <DayChart days={days} label={dayLabel} />
+            ? <DayChart perDay={qpd} last={periodDays} />
             : <Empty>Questions show up here as students ask the tutor.</Empty>}
         </section>
+
+        <ClassMasterySection courseCode={courseCode} colour={markerFor(courseCode, courses.map(c => c.course_code))} />
 
         <div className={styles.columns}>
           <section aria-labelledby="gaps-title">
@@ -170,7 +193,7 @@ export default function FacultyAnalyticsPage() {
               <>
                 <p className={styles.muted}>The tutor can’t answer these from your materials. Start with the ones students ask about.</p>
                 <ul className={styles.rows}>
-                  {askedGaps.map(t => <li key={t}><span>{t}</span><Tag tone="bad">Students are asking</Tag></li>)}
+                  {askedGaps.map(t => <li key={t}><span>{t}</span><Tag tone="warn">Students are asking</Tag></li>)}
                   {quietGaps.map(t => <li key={t}><span>{t}</span></li>)}
                 </ul>
                 <ButtonLink size="sm" variant="primary" href={courseLink}>Upload notes</ButtonLink>
@@ -195,8 +218,8 @@ export default function FacultyAnalyticsPage() {
               <>
                 <p className={styles.muted}>Your notes cover {covered} of {coverage.length} topics.</p>
                 <Stroke percent={(covered / coverage.length) * 100} label="Topics covered by your notes" colour="green" />
-<details className={styles.asTable}>
-<summary>See every topic</summary>
+                <details className={styles.asTable}>
+                <summary>See every topic</summary>
                 <ul className={styles.rows}>
                   {coverage.map((t, i) => (
                     <li key={`${i}-${t.topic_name}`}>
@@ -210,7 +233,7 @@ export default function FacultyAnalyticsPage() {
                     </li>
                   ))}
                 </ul>
-</details>
+                </details>
               </>
             )}
           </section>
@@ -234,7 +257,7 @@ export default function FacultyAnalyticsPage() {
         <section aria-labelledby="recent-title">
           <div className={styles.head}>
             <h2 id="recent-title" className={styles.title}>Recent questions</h2>
-            <Button size="sm" onClick={handleDownloadReport} busy={downloading} disabled={downloading}>Download report</Button>
+            <Button size="sm" onClick={handleDownloadReport} busy={downloading} disabled={downloading}>Download all questions</Button>
           </div>
           <DataTable
             ariaLabel="Recent questions"

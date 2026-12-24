@@ -8,10 +8,11 @@ import { Copy, Plus, Search } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import AvatarOrInitials from '@/app/components/AvatarOrInitials';
 import DataTable from '@/app/components/DataTable';
+import DayChart from '@/app/components/DayChart';
 import FormField from '@/app/components/FormField';
 import Modal from '@/app/components/Modal';
 import { useToast } from '@/app/components/ToastContext';
-import { Button, Loading, Notice, PageHead, Tag } from '@/app/components/ui';
+import { Button, Empty, Loading, Notice, PageHead, Tag } from '@/app/components/ui';
 import { adminApi, type AdminUser } from '@/lib/api/admin';
 import { coursesApi } from '@/lib/api/courses';
 import type { Course } from '@/lib/api/types';
@@ -430,6 +431,12 @@ const TABS: Record<TabKey, { title: string; lede: string }> = {
   lockouts: { title: 'Lockouts', lede: 'Failed sign-ins on record, and who is locked out right now.' },
 };
 
+/** "A, B and 3 more" */
+function listed(names: string[]): string {
+  if (names.length > 3) return `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+}
+
 type PendingStatus = { user: AdminUser };
 type PendingOwner = { course: Course; ownerEmail: string };
 
@@ -708,6 +715,28 @@ export default function AdminDashboard() {
                 {unowned.length === 1 ? `${unowned[0].course_name} has` : `${unowned.length} courses have`} no faculty owner, so students can’t join.{' '}
                 <Link href="/admin/dashboard?tab=courses" className={styles.linkBtn}>Assign an owner</Link>
               </Notice>
+            )}
+
+            {!!stats?.courses_without_documents?.length && (
+              <Notice tone="warn">
+                {listed(stats.courses_without_documents)} {stats.courses_without_documents.length === 1 ? 'has' : 'have'} no notes yet, so the tutor can’t answer there. The faculty owner uploads them.
+              </Notice>
+            )}
+            {!!stats?.students_without_courses && (
+              <Notice tone="warn">
+                {stats.students_without_courses === 1 ? '1 student isn’t' : `${stats.students_without_courses} students aren’t`} in any course, so they have nothing to open.{' '}
+                <Link href="/admin/dashboard?tab=users" className={styles.linkBtn}>Assign courses</Link>
+              </Notice>
+            )}
+
+            {stats?.questions_per_day && (
+              <section className={styles.section} aria-labelledby="use-title">
+                <h2 id="use-title" className={styles.sectionTitle}>Questions to the tutor, last 14 days</h2>
+                <p>{stats.active_students_7d === 1 ? '1 person' : `${stats.active_students_7d} people`} studied in the last 7 days.</p>
+                {Object.keys(stats.questions_per_day).length > 0
+                  ? <DayChart perDay={stats.questions_per_day} last={14} />
+                  : <Empty>No questions in the last two weeks.</Empty>}
+              </section>
             )}
 
             <section className={styles.section}>

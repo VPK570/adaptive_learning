@@ -1,14 +1,17 @@
 "use client";
 
 import React, { useState } from 'react';
-import { SquarePen, Trash2 } from 'lucide-react';
+import { Download, SquarePen, Trash2 } from 'lucide-react';
 import Modal from '@/app/components/Modal';
 import { Button, Notice } from '@/app/components/ui';
 import type { ChatSession } from '@/lib/api/types';
 import { friendlyDate } from '@/lib/study';
 import styles from './CourseDetail.module.css';
 
-export default function SessionList({ sessions, activeId, disabled, deleting, loadFailed, onRetry, onOpen, onNew, onDelete }: {
+/** With fewer conversations than this, looking is quicker than typing. */
+const SEARCH_FROM = 6;
+
+export default function SessionList({ sessions, activeId, disabled, deleting, loadFailed, onRetry, onOpen, onNew, onDelete, onDownload }: {
   sessions: ChatSession[];
   activeId: string | null;
   /** An answer is being streamed: conversations can't be switched. */
@@ -19,13 +22,19 @@ export default function SessionList({ sessions, activeId, disabled, deleting, lo
   onOpen: (sessionId: string) => void;
   onNew: () => void;
   onDelete: (sessionId: string) => Promise<boolean>;
+  /** Saves the open conversation as a file; missing while there is nothing to save. */
+  onDownload?: () => void;
 }) {
+  const [search, setSearch] = useState('');
   const [toDelete, setToDelete] = useState<ChatSession | null>(null);
 
   // A freshly created conversation has no messages yet, so the server doesn't list it.
   const visible: ChatSession[] = activeId && !sessions.some(s => s.session_id === activeId)
     ? [{ session_id: activeId, title: 'New chat', message_count: 0 }, ...sessions]
     : sessions;
+  const searchable = visible.length >= SEARCH_FROM;
+  const wanted = searchable ? search.trim().toLowerCase() : '';
+  const shown = wanted ? visible.filter(s => s.title.toLowerCase().includes(wanted)) : visible;
 
   const confirmDelete = async () => {
     if (toDelete && await onDelete(toDelete.session_id)) setToDelete(null);
@@ -38,8 +47,19 @@ export default function SessionList({ sessions, activeId, disabled, deleting, lo
         <Button size="sm" onClick={onNew} disabled={disabled}><SquarePen size={15} aria-hidden="true" />New chat</Button>
       </div>
       {loadFailed && <Notice onRetry={onRetry}>Couldn’t load your earlier conversations.</Notice>}
+      {searchable && (
+        <input
+          type="search"
+          className={styles.sessionSearch}
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          placeholder="Search conversations"
+          aria-label="Search conversations"
+        />
+      )}
+      {wanted && shown.length === 0 && <p className={styles.noMatch} role="status">No conversation matches “{search.trim()}”.</p>}
       <ul className={styles.sessions}>
-        {visible.map(session => {
+        {shown.map(session => {
           const active = session.session_id === activeId;
           return (
             <li key={session.session_id} className={active ? styles.sessionActive : undefined}>
@@ -48,6 +68,11 @@ export default function SessionList({ sessions, activeId, disabled, deleting, lo
                 <span className={styles.sessionTitle}>{session.title}</span>
                 <span className={styles.sessionDate}>{friendlyDate(session.updated_at)}</span>
               </button>
+              {active && onDownload && (
+                <button type="button" className={styles.iconBtn} onClick={onDownload} title="Download" aria-label="Download this conversation">
+                  <Download size={16} aria-hidden="true" />
+                </button>
+              )}
               {session.message_count > 0 && (
                 <button type="button" className={styles.iconBtn} onClick={() => setToDelete(session)} disabled={disabled}
                   title="Delete" aria-label={`Delete conversation ${session.title}`}>

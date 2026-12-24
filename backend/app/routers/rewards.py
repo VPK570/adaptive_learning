@@ -44,7 +44,9 @@ async def badge_catalog(course_code: str = Query(...), user: dict = Depends(requ
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
     earned = await rewards.earned_badges(user["email"], course_code)
-    return {"course_code": course_code, "badges": rewards.badge_catalog(earned)}
+    progress = await rewards.badge_progress(user["email"], course_code, earned)
+    return {"course_code": course_code,
+            "badges": [{**b, "progress": progress.get(b["code"])} for b in rewards.badge_catalog(earned)]}
 
 
 @router.get("/rewards/leaderboard")
