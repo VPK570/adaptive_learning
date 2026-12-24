@@ -3,7 +3,7 @@
 #   ./loadtest/monitor-host.sh [output-file]
 # Samples GPU temp/util/VRAM/power plus vLLM queue, KV cache and throughput every 2s.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 OUT="${1:-$HOME/loadtest-metrics.log}"
 COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.gpu.yml)
 

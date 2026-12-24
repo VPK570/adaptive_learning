@@ -154,6 +154,10 @@ class Settings:
     # Concurrent generations allowed against the LLM backend from this process; extra
     # requests queue here instead of piling onto vLLM and blowing up everyone's latency.
     LLM_MAX_CONCURRENCY: int = int(os.getenv("LLM_MAX_CONCURRENCY", "24"))
+    # Send a vLLM `priority` with every self-hosted call, so a full GPU serves chat before background
+    # work (provider_router.CALL_PRIORITY). Needs vLLM's `--scheduling-policy priority`: without it
+    # vLLM rejects any request whose priority isn't 0.
+    LLM_PRIORITY_ENABLED: bool = os.getenv("LLM_PRIORITY_ENABLED", "false").lower() == "true"
     # Per-user chat WebSocket limits (in memory; the API is one worker). 0 disables a limit.
     # Over the connection limit the user's oldest socket is closed (4000 "replaced").
     WS_MAX_CONNECTIONS_PER_USER: int = int(os.getenv("WS_MAX_CONNECTIONS_PER_USER", "1"))
@@ -171,6 +175,13 @@ class Settings:
     SUBJECT_FALLBACK_FLOOR: float = float(os.getenv("SUBJECT_FALLBACK_FLOOR", "0.27"))
     # L5: a generated answer scoring below this against the subject is replaced by the refusal.
     OUTPUT_SUBJECT_MIN: float = float(os.getenv("OUTPUT_SUBJECT_MIN", "0.20"))
+    # Characters of an answer L5 embeds, taken evenly from its start to its end. A CPU embedding server
+    # reads about 50 tokens a second, so there the default would take around 10 s per answer.
+    OUTPUT_CHECK_CHARS: int = int(os.getenv("OUTPUT_CHECK_CHARS", "2500"))
+    # Answers L5 embeds at the same time; the rest wait, so they don't slow down new questions. The
+    # timeout includes that wait. The check runs beside the verifier, so allow it as long.
+    OUTPUT_CHECK_CONCURRENCY: int = max(1, int(os.getenv("OUTPUT_CHECK_CONCURRENCY", "2")))
+    OUTPUT_CHECK_TIMEOUT: float = float(os.getenv("OUTPUT_CHECK_TIMEOUT", "45"))
     # L3 gatekeeper: separate classify-only LLM call for the gray zone and for disagreements.
     GATEKEEPER_TIMEOUT: float = float(os.getenv("GATEKEEPER_TIMEOUT", "6"))
     GATEKEEPER_MAX_TOKENS: int = int(os.getenv("GATEKEEPER_MAX_TOKENS", "32"))

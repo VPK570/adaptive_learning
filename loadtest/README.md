@@ -4,55 +4,53 @@ Tests the real student path: WebSocket `/query/ws` with JWT auth, streaming gene
 One k6 VU = one student: query → stream to `done` → think time → repeat. This answers "how many
 people can it handle" as VUs with realistic think time, not raw QPS.
 
-## Prerequisites
+## Run it (about 15 minutes)
 
-1. SSH tunnel up (tmux recommended):
+1. **GPU host**, repo root, stack up and healthy, nobody uploading PDFs:
+   `./loadtest/host.sh`
+   It turns the per-user chat limits off, prints the GPU memory and KV cache size, and records everything
+   to `~/loadtest-full-<ts>.log`. Leave it running.
+2. **Your machine**, tunnel in one terminal:
    `ssh -N -L 8080:localhost:80 -o ServerAliveInterval=15 <user>@<gpu-host>`
-2. Stack healthy, **no ingestion running** (Celery shares the chat/embed servers).
-3. On the GPU host, in another terminal, capture everything into one file:
-   `./loadtest/capture-host.sh` → `~/loadtest-full-<ts>.log` (all container logs + GPU + full
-   vLLM metrics + docker stats). `./loadtest/monitor-host.sh` is the lighter GPU/vLLM-only loop.
-   The host needs this folder: `scp -r loadtest user@host:~/workspace/adaptive_learning/`.
-4. Every VU signs in as the same user, and the API allows one chat connection, one running query and
-   20 queries a minute per user. For the test, set `WS_MAX_CONNECTIONS_PER_USER=0`,
-   `WS_MAX_RUNNING_QUERIES_PER_USER=0` and `WS_QUERIES_PER_MINUTE=0` in the host's `backend/.env` and
-   recreate the backend; put them back afterwards.
-5. Off-peak / users warned. The test writes `query_log` and chat-history rows for
-   `faculty@test.com` (~300–600 rows per full run, session prefix `lt-`).
+3. **Your machine**, in another: `./loadtest/run.sh`
+4. When it has finished, press Ctrl-C on the host. That turns the chat limits back on.
 
-## Run
+`run.sh` warms up first and stops if that shows errors. Then it goes through 5, 10, 15, 20, 30 and 40 students,
+120 s each, and stops at the first overloaded level. The table at the end has the December results beside it.
 
-```bash
-./loadtest/run.sh
-```
+Settings: `LEVELS="10 12 14"`, `DURATION=180s` (more answers, steadier p95), `THINK=30`, `COURSE`,
+`STOP_ON_OVERLOAD=0`, `BASE_URL`, `TEST_USER`, `TEST_PASS`, `RUN_ID`, `QUERY_TIMEOUT_MS`.
 
-Defaults: levels `1 5 10 15 20 30 40` VUs, 90 s per level, 30 s cooldown, 25 s think time.
-Override with env, e.g.:
+Compare two runs: `python3 loadtest/analyze.py loadtest/results/<new> loadtest/results/<old>`.
 
-```bash
-LEVELS="5 10 20" DURATION=120s THINK=30 COURSE=BAHUM111 ./loadtest/run.sh
-```
+The test writes chat history and `query_log` rows for `faculty@test.com` (session prefix `lt-`).
 
-Other knobs: `BASE_URL`, `TEST_USER`, `TEST_PASS`, `RUN_ID`, `QUERY_TIMEOUT_MS`.
-
-Results: `loadtest/results/<run>/vus-<N>.json` (k6 summary) + a table printed by
-`loadtest/analyze.py` at the end (rerun any time with `python3 loadtest/analyze.py <dir>`).
-
-## Pass criteria (edit in analyze.py if you disagree)
+## Verdicts (in `analyze.py`)
 
 | Verdict | Rule |
 |---|---|
-| good | error rate ≤ 2 %, p95 TTFT ≤ 10 s, median ≥ 15 tok/s |
-| usable | error rate ≤ 10 %, p95 TTFT ≤ 30 s |
-| overload | anything worse, or zero completed queries |
+| good | errors ≤ 2 %, refused ≤ 5 %, p95 first word ≤ 10 s, median ≥ 15 tok/s |
+| usable | errors < 10 %, p95 first word ≤ 30 s |
+| overload | anything worse, or no finished answers |
 
-`run.sh` continues when a level fails its thresholds (k6 exits non-zero by design).
+Every question is about the course, so **refused** should be near 0: a rise under load means the off-subject
+check timed out. A rise in **unverified** means the grounding check did.
 
-## Stop early if
+Stop early if the GPU passes 95 °C or throttles.
 
-- GPU temperature > 95 °C or power throttling (watch `monitor-host.log`).
-- Error rate > 10 % or timeouts at a level — no point pushing higher; note the level and Ctrl-C.
-- Backend logs show repeated 5xx (`docker compose ... logs -f backend`).
+## What to try next
+
+Change one thing, run again and compare. December's limits were KV cache space (23,552 tokens, about 3 full
+requests) and the CPU embedding server (about 50 tokens/s).
+
+| If you see | Try |
+|---|---|
+| `Waiting` requests and KV usage near 100 % in the vLLM log lines | `VLLM_KV_DTYPE=fp8` (about twice the tokens; compare answer quality) |
+| Slow first words while the GPU isn't full, `embed` near 800 % CPU | `docker-compose.gpu-embed.yml` (embeddings computed on the GPU; costs KV cache) |
+| The chat container runs out of GPU memory | `VLLM_GPU_UTIL=0.93` |
+
+With an extra compose file, start the host side as
+`COMPOSE_FILES="docker-compose.yml docker-compose.gpu.yml docker-compose.gpu-embed.yml" ./loadtest/host.sh`.
 
 ## Notes
 
@@ -61,6 +59,3 @@ Results: `loadtest/results/<run>/vus-<N>.json` (k6 summary) + a table printed by
 - Each VU keeps one session id for the whole run, so its history grows like a real student's.
 - The HTTP rate limit (`RATE_LIMIT_DEFAULT`) does not apply to WebSocket messages; login happens once in `setup()`.
 - `k6/ws` is the native k6 WebSocket module.
-- After the run, compare `~/loadtest-metrics.log` peaks: `num_requests_waiting`, KV %, TTFT.
-- Optional tuning (needs a chat restart): `--enable-chunked-prefill`, `--max-num-seqs 16`,
-  `--gpu-memory-utilization 0.95`; re-run levels 10/20/30 to compare.

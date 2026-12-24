@@ -3,8 +3,8 @@ import os
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
+import jwt
 import pytest
-from jose import jwt
 
 os.environ["JWT_SECRET"] = "test_secret_key_for_pytest"
 os.environ["JWT_ALGORITHM"] = "HS256"

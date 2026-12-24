@@ -119,7 +119,7 @@ cd "$FRONTEND_DIR"
 NEXT_PUBLIC_API_URL='' npm run build
 # The standalone server serves these files but the build does not copy them.
 rm -rf .next/standalone/.next/static
-cp -r .next/static .next/standalone/.next/static
+cp -R .next/static .next/standalone/.next/static
 
 # ──────────────────────────────────────────────
 # 8. Start frontend server

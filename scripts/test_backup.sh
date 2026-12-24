@@ -46,7 +46,7 @@ check "files.tar lists storage and uploads" bash -c "tar -tf '$stage/files.tar' 
 check "files.sha256 has one line per file" test "$(wc -l < "$stage/files.sha256")" -eq 2
 # An upload that lands after the tar was written must not be listed: the restore would miss it.
 mkdir -p "$T/late/bin" "$T/late/stage"
-cp -r "$B" "$T/late/backend"
+cp -R "$B" "$T/late/backend"
 ln "$T/late/backend/storage/pdfs/CS101/doc.pdf" "$T/late/backend/storage/pdfs/CS101/hardlink.pdf"
 printf 'x' > "$T/late/backend/storage/pdfs/CS101/back\\slash.pdf"
 cat > "$T/late/bin/tar" <<EOF

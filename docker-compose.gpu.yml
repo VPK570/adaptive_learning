@@ -24,10 +24,20 @@ services:
       - --max-model-len
       - "8192"
       - --gpu-memory-utilization
-      # Lower this (e.g. 0.55) if you move the embed server onto the same GPU (see embed below).
-      - "${VLLM_GPU_UTIL:-0.90}"
-      # Concurrent sequences vLLM batches together. The backend also caps in-flight LLM calls
-      # with LLM_MAX_CONCURRENCY (default 24); keep this >= that.
+      # KV cache space is what limits concurrent chats (Dec-15 test: 23.5k tokens at 0.90, always full),
+      # and vLLM gives it all the memory this allows. 0.97 leaves ~0.5 GB of 16 GB for the driver.
+      # Lower it if the chat container runs out of GPU memory or something else shares the GPU.
+      - "${VLLM_GPU_UTIL:-0.97}"
+      # The app sends up to 5 images and never video, so reserve nothing for video.
+      - --limit-mm-per-prompt
+      - '{"image": 5, "video": 0}'
+      # Lower number first; see CALL_PRIORITY in backend/app/provider_router.py.
+      - --scheduling-policy
+      - priority
+      # fp8 fits about twice as many tokens but can change answers: compare quality before using it.
+      - --kv-cache-dtype
+      - "${VLLM_KV_DTYPE:-auto}"
+      # Concurrent sequences vLLM batches together. Keep it >= the backend's LLM_MAX_CONCURRENCY (below).
       - --max-num-seqs
       - "${VLLM_MAX_SEQS:-48}"
       - --enable-prefix-caching
@@ -52,12 +62,9 @@ services:
 
   embed:
     container_name: embed
-    # Default is the CPU build (what ran in the Dec-15 load test). The 8B embedding model on CPU
-    # is slow; if the GPU has room (~8 GB free after vLLM), switch to the CUDA build:
-    #   EMBED_IMAGE_TAG=server-cuda EMBED_GPU_LAYERS=99 VLLM_GPU_UTIL=0.55
-    # and uncomment `gpus: all` below.
+    # CPU build: the 8B embedding model doesn't fit on a 16 GB GPU next to the chat model.
+    # docker-compose.gpu-embed.yml lets it compute on the GPU while its weights stay in RAM.
     image: ghcr.io/ggml-org/llama.cpp:${EMBED_IMAGE_TAG:-server}
-    # gpus: all
     restart: unless-stopped
     volumes:
       - ./models:/models
@@ -129,6 +136,12 @@ services:
       EMBEDDING_DIM: "4096"
       RERANK_ENABLED: "false"
       RERANK_URL: ""
+      # Needs --scheduling-policy priority on the chat server (above).
+      LLM_PRIORITY_ENABLED: "true"
+      # vLLM orders waiting requests by priority, so let it hold the queue. Keep <= VLLM_MAX_SEQS.
+      LLM_MAX_CONCURRENCY: "48"
+      # The CPU embedding server reads ~50 tokens/s: 600 characters take it ~3 s, 2500 would take ~10 s.
+      OUTPUT_CHECK_CHARS: "600"
     depends_on:
       chat:
         condition: service_healthy
@@ -153,6 +166,7 @@ services:
       EMBEDDING_DIM: "4096"
       RERANK_ENABLED: "false"
       RERANK_URL: ""
+      LLM_PRIORITY_ENABLED: "true"
     depends_on:
       chat:
         condition: service_healthy

@@ -88,8 +88,10 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
   deltas / 7,651 chars in ~31 s.
 - GPU during generation: 100 % util, 84–92 °C, ~140 W, 12.3 / 16.4 GB VRAM. Idle: 26–29 W, 64–75 °C.
 - Capacity estimate: ~8–12 concurrent chats (20–30 tok/s each), ~25 active users, 40-user burst degraded.
-- Levers: 4k max context, gpu-util 0.95, chunked prefill, `--max-num-seqs`, lower `RAG_TOP_K`,
-  sample/skip verifier (verifier = 2nd LLM call per answer).
+- Load test 2026-12-15: good for 5 students, overloaded at 8. KV cache (23,552 tokens) was full with 3–9 requests
+  running. The embedding server reads about 50 tokens/s on the CPU.
+- Since then: vLLM may use 97 % of the GPU, chat requests go before background ones, and the off-subject check
+  embeds a 600-character excerpt of each answer. Not load-tested yet: see `loadtest/README.md`.
 
 ## Known quirks / troubleshooting
 - GPU-host containers have no DNS/outbound: bake caches at build (`tiktoken cl100k_base`, nltk) and

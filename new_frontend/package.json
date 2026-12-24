@@ -12,7 +12,7 @@
     "@tanstack/react-query": "^5.108.8",
     "axios": "^1.22.0",
     "http-proxy": "^1.18.1",
-    "katex": "^0.16.47",
+    "katex": "^0.19.1",
     "lucide-react": "^1.94.0",
     "next": "16.5.3",
     "react": "19.3.1",
@@ -31,5 +31,8 @@
     "eslint": "^9",
     "eslint-config-next": "16.5.3",
     "typescript": "^6.0.3"
+  },
+  "overrides": {
+    "katex": "$katex"
   }
 }

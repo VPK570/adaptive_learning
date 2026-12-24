@@ -26,6 +26,7 @@ import math
 import re
 from dataclasses import asdict, dataclass, field
 from operator import mul
+from pathlib import Path
 from typing import Any
 
 from app.cache import TTLCache
@@ -36,9 +37,12 @@ from app.provider_router import router as client
 
 logger = logging.getLogger(__name__)
 
-# course_code -> (profile hash, SubjectProfile). Re-embedded only when the profile text changes.
-# Students arriving together on a cold cache share one embedding call (TTLCache.get_or_load).
-_profile_cache = TTLCache(ttl_seconds=3600, max_entries=256)
+# course_code -> (profile hash, SubjectProfile). Re-embedded only when the profile text changes: every
+# use compares the hash, so entries needn't expire. Students arriving together on a cold cache share
+# one embedding call (TTLCache.get_or_load).
+_profile_cache = TTLCache(ttl_seconds=30 * 24 * 3600, max_entries=256)
+# A profile is ~100 texts. In one request a CPU embedding server would need longer than the timeout.
+PROFILE_BATCH = 16
 
 
 # ── Syllabus facets (deterministic parse of a VIT-style syllabus) ──
@@ -117,13 +121,58 @@ def profile_texts(course_ctx: dict) -> list[str]:
     return [t for t in dict.fromkeys(texts) if t.strip()]
 
 
+def _embedding_model() -> str:
+    if settings.EMBEDDING_PROVIDER == "self_hosted":
+        return settings.SELF_HOSTED_EMBED_MODEL or settings.EMBEDDING_MODEL
+    return settings.EMBEDDING_MODEL
+
+
+def _profile_file(course_code: str) -> Path:
+    return Path(settings.STORAGE_DIR) / "subject_profiles" / f"{hashlib.sha1(course_code.encode()).hexdigest()}.json"
+
+
+def _read_vectors(path: Path, key: str, expected: int) -> list[list[float]] | None:
+    try:
+        saved = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(saved, dict) or saved.get("key") != key:
+        return None  # another model, or the syllabus changed
+    vectors = saved.get("vectors")
+    return vectors if isinstance(vectors, list) and len(vectors) == expected else None
+
+
+def _write_vectors(path: Path, key: str, vectors: list[list[float]]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"key": key, "vectors": vectors}))
+        tmp.replace(path)
+    except OSError as e:
+        logger.warning("[subject_gate] could not keep the profile vectors: %s", e)
+
+
+async def _profile_vectors(course_code: str, texts: list[str], digest: str) -> list[list[float]]:
+    """Embeddings of the profile texts, kept on disk: re-embedding them after a restart takes a CPU
+    embedding server about a minute, and the first students would wait for it."""
+    path = _profile_file(course_code)
+    key = f"{settings.EMBEDDING_PROVIDER}|{_embedding_model()}|{settings.EMBEDDING_DIM}|{digest}"
+    vectors = await asyncio.to_thread(_read_vectors, path, key, len(texts))
+    if vectors is None:
+        vectors = []
+        for i in range(0, len(texts), PROFILE_BATCH):
+            vectors += await client.embed_text_batch(texts[i:i + PROFILE_BATCH])
+        await asyncio.to_thread(_write_vectors, path, key, vectors)
+    return vectors
+
+
 async def get_profile(course_code: str, course_ctx: dict) -> SubjectProfile | None:
     texts = profile_texts(course_ctx)
     digest = hashlib.sha1(json.dumps(texts).encode()).hexdigest()
 
     async def load() -> tuple[str, SubjectProfile] | None:
         try:
-            vectors = await client.embed_text_batch(texts)
+            vectors = await _profile_vectors(course_code, texts, digest)
         except Exception as e:
             logger.warning("[subject_gate] profile embedding failed for %s: %s", course_code, e)
             return None
@@ -283,15 +332,44 @@ async def assess_question(query: str, history: list[dict] | None, course_code: s
     return v
 
 
+def answer_excerpt(answer: str, limit: int) -> str:
+    """At most `limit` characters taken evenly from the start to the end of the answer, so a part that
+    leaves the subject is seen wherever it is."""
+    text = (answer or "").strip()
+    if len(text) <= limit:
+        return text
+    pieces = max(1, min(5, limit // 120))
+    size = max(1, limit // pieces - 1)
+    step = (len(text) - size) / max(1, pieces - 1)
+    return "\n".join(text[round(i * step):round(i * step) + size] for i in range(pieces))
+
+
+# Created on first use, one per event loop.
+_answer_slots: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
+
+
+def _answer_slot() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    if loop not in _answer_slots:
+        _answer_slots.clear()
+        _answer_slots[loop] = asyncio.Semaphore(settings.OUTPUT_CHECK_CONCURRENCY)
+    return _answer_slots[loop]
+
+
 async def assess_answer(answer: str, profile: SubjectProfile | None) -> float | None:
     """L5: similarity of the generated answer to the course subject profile. None if it can't be
     computed. Deliberately profile-only (course title, syllabus): retrieved chunks are not used,
     so a poisoned document about another subject cannot vouch for an off-subject answer."""
-    text = (answer or "").strip()[:2500]
+    text = answer_excerpt(answer, settings.OUTPUT_CHECK_CHARS)
     if not text:
         return None
+
+    async def embed() -> list[float]:
+        async with _answer_slot():
+            return await client.embed_text(text)
+
     try:
-        vec = await asyncio.wait_for(client.embed_text(text), timeout=settings.QUERY_EMBED_TIMEOUT)
+        vec = await asyncio.wait_for(embed(), timeout=settings.OUTPUT_CHECK_TIMEOUT)
     except Exception as e:
         logger.warning("[subject_gate] answer embedding failed: %s: %s", e.__class__.__name__, e)
         return None
