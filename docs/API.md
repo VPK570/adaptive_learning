@@ -135,7 +135,7 @@ Delete an ingested curriculum document, its chunks, the live modules/topics/prer
 
 **`WS /query/ws`**
 
-WebSocket endpoint for real-time tutoring. Authenticate in the handshake by offering the subprotocols `bearer, <jwt>` (browser: `new WebSocket(url, ["bearer", jwt])`); the server accepts with subprotocol `bearer` and sends `{"type": "auth_ok"}`. A missing/invalid token or inactive user is rejected before accept (close code 1008). Then send `{"type": "query", "data": {...QueryRequest}}`. Server frames:
+WebSocket endpoint for real-time tutoring. Authenticate in the handshake by offering the subprotocols `bearer, <jwt>` (browser: `new WebSocket(url, ["bearer", jwt])`); the server accepts with subprotocol `bearer` and sends `{"type": "auth_ok"}`. A missing/invalid token or inactive user is rejected before accept (close code 1008). Then send `{"type": "query", "data": {...QueryRequest}}`. A question about highlighted text carries `passage`: `{"text": "...", "document": "Notes.pdf", "page": 3}` (text up to 1000 characters). It is quoted to the tutor as course material, never as instructions, is judged by the scope guardrails together with the question, and is stored with the question in the chat history. Server frames:
 
 - `thinking` — one line describing the chosen teaching approach (topic, mastery, strategy, target Bloom level)
 - `content` — answer text. Confident in-scope concept answers stream in pieces; problem-solving / answer-seeking answers, answers whose scope was settled by the gatekeeper or its fallback, and questions with an injection signal arrive as **one** frame after the output guardrails have run. Answers beyond the course materials start with a fixed "Not in your course materials" label added by the server
@@ -154,7 +154,7 @@ Record whether an answer was helpful (`question`, `course_code`, `helpful`). Log
 
 **`GET /pdfs/{course_code}/{filename}`**
 
-Serve an uploaded course PDF file (requires auth).
+Serve an uploaded course PDF file. Requires auth and access to the course (`403` otherwise). Supports `Range` requests, which the reader uses to download a document in parts.
 
 ---
 
@@ -432,6 +432,15 @@ Response:
 
 Get structured topics extracted for a course.
 
+**`GET /courses/{course_code}/units/{unit_id}`**
+
+A roadmap unit and the pages to read in it, in order. Students get published units only (`404` for a draft). A document that was uploaded again is found by its title; pages of a deleted document are left out.
+
+```json
+{"id": "unit:abc", "title": "Diodes", "module_no": 1,
+ "pages": [{"document": "Notes.pdf", "file_url": "/pdfs/BAECE102/ab12.pdf", "first": 4, "last": 9}]}
+```
+
 **`GET /courses/{course_code}/coverage`**
 
 Get topic-level coverage metrics for a course.
@@ -636,6 +645,25 @@ Students only: your own active time over the last `days` UTC days (1–366, toda
                "activities": {"reading": 0, "chat": 3600, "flashcards": 600, "quiz": 1200}}]
 }
 ```
+
+**`GET /students/me/highlights?course_code=BAECE102`**
+
+Students only: your own highlights in a course's documents, oldest first. Nobody else can read them.
+
+```json
+[{"id": "highlight:abc", "document": "Notes.pdf", "page": 3, "text": "A diode conducts one way.",
+  "rects": [[0.12, 0.2, 0.5, 0.02]]}]
+```
+
+`rects`: one box per line of text, as left, top, width and height in fractions of the page.
+
+**`POST /students/me/highlights`**
+
+Save a highlight: the fields above without `id`, plus `course_code`. `text` up to 1000 characters, 1–100 `rects`. Returns the saved highlight (`201`); saving the same one twice keeps one. `403` if not enrolled, `404` if the course has no such document, `409` at 1000 highlights in the course.
+
+**`DELETE /students/me/highlights/{highlight_id}`**
+
+`404` if it isn't yours.
 
 ---
 

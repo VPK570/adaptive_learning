@@ -1,9 +1,11 @@
-import type { ChatMessage, StructuredTopic } from '@/lib/api/types';
+import type { ChatMessage, Passage, StructuredTopic } from '@/lib/api/types';
 
 /** Client-side state carried on top of the API message shape. */
 export type Msg = ChatMessage & {
   /** Uploaded image ids of a question (`images` holds the signed display URLs); reused on Regenerate. */
   imageIds?: string[];
+  /** The highlighted passage a question is about. */
+  passage?: Passage;
   /** Persisted on the server (has a real id that feedback/regenerate can use). */
   saved?: boolean;
   /** Streaming failed; shown inline with a Retry button. */

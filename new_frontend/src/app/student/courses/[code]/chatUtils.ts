@@ -1,11 +1,11 @@
-import type { ChatMessage } from '@/lib/api/types';
+import type { ChatMessage, Passage } from '@/lib/api/types';
 import type { Msg } from './chatTypes';
 
-function parseUserContent(content: string): { text: string; images: string[] } {
+function parseUserContent(content: string): { text: string; images: string[]; passage?: Passage } {
   try {
     const p = JSON.parse(content);
     if (p && typeof p === 'object' && typeof p.text === 'string') {
-      return { text: p.text, images: Array.isArray(p.images) ? p.images : [] };
+      return { text: p.text, images: Array.isArray(p.images) ? p.images : [], passage: p.passage?.text ? p.passage : undefined };
     }
   } catch {}
   return { text: content, images: [] };
@@ -21,6 +21,7 @@ export function historyMessages(history: ChatMessage[]): Msg[] {
       // Only server-signed URLs; legacy images without an ownership record are not shown.
       images: user ? (h.image_urls || []) : undefined,
       imageIds: user ? user.images : undefined,
+      passage: user?.passage,
       // Same shape as a streamed answer's: the title is what citations are matched against.
       sources: user ? undefined : h.sources?.map(s => ({ ...s, file: s.source_title || s.file })),
       ...(user ? {} : {

@@ -535,6 +535,49 @@ button.sourceChip:hover {
   color: var(--paper);
 }
 
+/* Highlighted text a question is about: above the box, and with the question once it is sent. */
+.passage {
+  display: flex;
+  gap: var(--s2);
+  margin-bottom: var(--s2);
+  padding: var(--s2) var(--s3);
+  border-left: 3px solid var(--mark-yellow);
+  border-radius: 4px;
+  background-color: var(--paper-sunk);
+}
+
+.passage > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.passage > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--ink-3);
+}
+
+.passage .passageText {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font: var(--t-small);
+  overflow-wrap: anywhere;
+}
+
+.asked {
+  background-color: var(--paper);
+}
+
+.asked .passageText {
+  -webkit-line-clamp: 6;
+}
+
+.asked cite {
+  font-style: normal;
+}
+
 .box {
   padding: 6px;
   border: 1px solid var(--edge);

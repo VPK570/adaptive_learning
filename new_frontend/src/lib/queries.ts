@@ -105,3 +105,7 @@ export function planAction(course: string, item: PlanItem): { href: string; labe
 }
 
 export const courseHref = (course: string) => `/student/courses/${encodeURIComponent(course)}`;
+
+/** The PDF reader, at a page of a document of the course's notes. */
+export const readerHref = (course: string, document: string, page = 1) =>
+  `${courseHref(course)}/read?doc=${encodeURIComponent(document)}&page=${page}`;

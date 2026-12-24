@@ -21,6 +21,7 @@ RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./standalone
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./standalone/.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/public ./standalone/public
 COPY --from=builder /app/server.js ./server.js
 COPY --from=builder /app/node_modules/http-proxy ./node_modules/http-proxy
 COPY --from=builder /app/node_modules/eventemitter3 ./node_modules/eventemitter3

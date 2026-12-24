@@ -352,6 +352,30 @@ export interface QueryRequest {
   image_ids?: string[];
   source_titles?: string[];
   topics?: string[];
+  passage?: Passage;
+}
+
+/** Text a student highlighted in a document, which a question is about. */
+export interface Passage {
+  text: string;
+  document: string;
+  page: number;
+}
+
+/** Left, top, width and height as fractions of the page. */
+export type PageRect = [number, number, number, number];
+
+export interface Highlight extends Passage {
+  id: string;
+  rects: PageRect[];
+}
+
+/** A roadmap unit, with what to read in it. */
+export interface Unit {
+  id: string;
+  title: string;
+  module_no: number;
+  pages: { document: string; file_url: string; first: number; last: number }[];
 }
 
 export interface ChatSession {

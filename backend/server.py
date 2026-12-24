@@ -49,6 +49,7 @@ from app.routers import (  # noqa: E402
     paper,
     query,
     quiz,
+    reader,
     rewards,
 )
 from app.routers import auth as auth_routes
@@ -406,6 +407,7 @@ app.include_router(paper.router)
 app.include_router(images.router)
 app.include_router(auth_routes.router)
 app.include_router(analytics.router)
+app.include_router(reader.router)
 app.include_router(users_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(tasks_routes.router)

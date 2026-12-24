@@ -133,6 +133,8 @@ def _query_from_frame(raw: dict) -> dict:
     body = raw.get("data")
     if isinstance(body, dict) and isinstance(body.get("question"), str):
         body = {**body, "question": _drop_surrogates(body["question"])}
+    if isinstance(body, dict) and isinstance(passage := body.get("passage"), dict):
+        body = {**body, "passage": {k: _drop_surrogates(v) if isinstance(v, str) else v for k, v in passage.items()}}
     try:
         req = QueryRequest.model_validate(body)
     except ValidationError as e:
@@ -152,6 +154,8 @@ def _query_from_frame(raw: dict) -> dict:
     }
     if not sanitize_student_query(data["question"]):  # empty, or nothing but invisible characters
         raise ValueError("Question is required")
+    if req.passage and not sanitize_student_query(req.passage.text):
+        raise ValueError("the highlighted passage is empty")
     return data
 
 
@@ -366,6 +370,7 @@ async def query_ws(websocket: WebSocket):
                 source_titles=data.get("source_titles", []),
                 topics=data.get("topics", []),
                 student_id=uid,
+                passage=data.get("passage"),
             ):
                 if cancel_event.is_set():
                     break
@@ -525,6 +530,14 @@ def _save_stopped(stop: dict, data: dict, uid: str, partial: str, metadata: dict
     task.add_done_callback(_log_orphaned_write)
 
 
+def _user_content(data: dict, image_ids: list) -> str:
+    """A student's turn as stored in chat_message."""
+    content = {"text": data.get("question", ""), "images": image_ids}
+    if data.get("passage"):
+        content["passage"] = data["passage"]
+    return json.dumps(content)
+
+
 async def _persist_stopped_turn(data: dict, uid: str, partial: str, metadata: dict, image_ids: list,
                                 add_message) -> str | None:
     from app.chat_history import answer_meta
@@ -532,8 +545,7 @@ async def _persist_stopped_turn(data: dict, uid: str, partial: str, metadata: di
     cc = data.get("course_code", "")
     sid = data.get("session_id", "default")
     topic = str(metadata.get("topic") or "general")[:200]
-    await add_message(cc, sid, "user", json.dumps({"text": data.get("question", ""), "images": image_ids}),
-                      user_id=uid, topic=topic)
+    await add_message(cc, sid, "user", _user_content(data, image_ids), user_id=uid, topic=topic)
     return await add_message(cc, sid, "assistant", partial, user_id=uid, topic=topic,
                              meta=answer_meta(metadata, stopped=True))
 
@@ -598,13 +610,16 @@ async def _record_chat_question(user: dict | None, uid: str, data: dict, metadat
 
     cc = data.get("course_code", "")
     q = data.get("question", "")
-    qk = item_key(q)
+    passage = data.get("passage")
+    # "Explain this" about another passage is another question.
+    qk = item_key(f"{q} {passage['text']}" if passage else q)
     eligible = _chat_xp_eligible(metadata)
     await log_event(uid, cc, "chat_question", {
         "session_id": data.get("session_id", "default"), "question": q[:500], "question_key": qk, "topic": topic,
         "scope": metadata.get("scope"), "out_of_scope": bool(metadata.get("out_of_scope")),
         "strategy": metadata.get("strategy"), "verified": metadata.get("verified"),
         "llm_call_id": (metadata.get("trace") or {}).get("llm_call_id"), "eligible": eligible,
+        **({"passage": {"document": passage["document"], "page": passage["page"]}} if passage else {}),
     })
     if not eligible or not user:
         return None
@@ -630,7 +645,9 @@ async def _persist_turn(data: dict, uid: str, full_response: str, metadata: dict
             "sid": sid, "oos": bool(metadata.get("out_of_scope")), "topic": topic,
             "intent": metadata.get("intent"), "qb": metadata.get("question_bloom"),
             "strategy": metadata.get("strategy"), "mastery": metadata.get("mastery"),
-            "trace": metadata.get("trace"), "guard": metadata.get("guard"),
+            "trace": {**(metadata.get("trace") or {}), "passage": data["passage"]} if data.get("passage")
+            else metadata.get("trace"),
+            "guard": metadata.get("guard"),
             "verified": metadata.get("verified"), "lat": metadata.get("latency_ms"),
             "scope": metadata.get("scope"), "scope_layer": metadata.get("scope_layer"),
         },
@@ -644,8 +661,7 @@ async def _persist_turn(data: dict, uid: str, full_response: str, metadata: dict
         out["rewards"] = rewards
     if (metadata.get("guard") or {}).get("error"):
         return None  # don't put a failed generation into the conversation history
-    user_content = json.dumps({"text": q, "images": image_ids})
-    await add_message(cc, sid, "user", user_content, user_id=uid, topic=topic)
+    await add_message(cc, sid, "user", _user_content(data, image_ids), user_id=uid, topic=topic)
     from app.chat_history import answer_meta
     return await add_message(cc, sid, "assistant", full_response, user_id=uid, topic=topic,
                              meta=answer_meta(metadata))

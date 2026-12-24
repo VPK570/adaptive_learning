@@ -23,7 +23,7 @@ from app.citation import cited_chunks, extract_all_citations
 from app.config import settings
 from app.ingest_scan import neutralize
 from app.provider_router import router as client
-from app.validation import sanitize_student_query
+from app.validation import MAX_PASSAGE_LENGTH, MAX_QUESTION_LENGTH, sanitize_student_query
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ WITHHELD_TAIL = "\n\n**[The rest of the solution is withheld. Try the next step 
 # The prompt's own structure. Document or student text that imitates it could close the data block
 # early, or pose as course material, a citation list or another speaker.
 _MARKER_RE = re.compile(
-    r"\b(?:BEGIN|END)\s+COURSE\s+MATERIAL\b(?:\s*\(data only\))?|\bVALID\s+CITATIONS\s+LIST\b|"
+    r"\b(?:BEGIN|END)\s+(?:COURSE\s+MATERIAL|HIGHLIGHTED\s+PASSAGE)\b(?:\s*\(data only\))?|\bVALID\s+CITATIONS\s+LIST\b|"
     r"</?(?:Text|Image|Curriculum)\s+\d+\b[^>\n]*>|(?-i:\bCONVERSATION HISTORY:|\bSTUDENT(?: MESSAGE)?:)",
     re.IGNORECASE,
 )
@@ -48,15 +48,35 @@ def material_text(text: str | None) -> str:
     return _MARKER_RE.sub(" [removed] ", neutralize(text or ""))
 
 
-def student_text(text: str) -> str:
+def student_text(text: str, max_length: int = MAX_QUESTION_LENGTH) -> str:
     """L1-sanitized student text that cannot imitate the prompt's structure or another speaker."""
-    return _ROLE_LINE_RE.sub(r"\1 -", _MARKER_RE.sub(" [removed] ", sanitize_student_query(text))).strip()
+    return _ROLE_LINE_RE.sub(r"\1 -", _MARKER_RE.sub(" [removed] ", sanitize_student_query(text, max_length))).strip()
 
 
-def history_text(turn: dict) -> str:
+def passage_text(text: str | None) -> str:
+    """Text a student highlighted in a document. It is quoted material like a retrieved chunk, but it
+    comes from the browser, so it is cleaned like student text as well."""
+    return material_text(student_text(text or "", MAX_PASSAGE_LENGTH))
+
+
+def with_passage(question: str, passage: str) -> str:
+    """The question together with the passage it is about, as the scope layers and checks judge it."""
+    return f'{question}\nPassage from the notes: "{passage}"' if passage else question
+
+
+def turn_passage(turn: dict) -> str:
+    """The highlighted passage a stored student turn asked about, or ''."""
+    try:
+        passage = json.loads(str(turn.get("content") or "")).get("passage")
+        return passage_text(passage["text"]) if passage else ""
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return ""
+
+
+def history_text(turn: dict, *, passage: bool = True) -> str:
     """Text of a stored chat turn. User turns are stored as typed (as JSON, with their image ids),
     so they need the same cleaning as the current question: an injection must not get through by
-    being one message old."""
+    being one message old. A highlighted passage the turn asked about is added, unless `passage` is off."""
     content = str(turn.get("content") or "")
     if turn.get("role") != "user":
         return content
@@ -66,7 +86,7 @@ def history_text(turn: dict) -> str:
             content = parsed["text"]
     except (TypeError, ValueError):
         pass
-    return student_text(content)
+    return with_passage(student_text(content), turn_passage(turn) if passage else "")
 
 
 PROBLEM_INTENTS = ("answer_seeking", "problem_help", "exam_help")

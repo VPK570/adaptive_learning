@@ -1,32 +1,24 @@
 "use client";
 
-import React, { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { use, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronLeft, PanelLeft, SquarePen, X } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import { CourseIcon } from '@/app/components/CourseIcon';
 import CurriculumView from '@/app/components/CurriculumView';
 import Modal from '@/app/components/Modal';
-import { useToast } from '@/app/components/ToastContext';
 import { Button, ButtonLink, Mark } from '@/app/components/ui';
-import { chatApi } from '@/lib/api/chat';
-import { openAuthenticatedFile } from '@/lib/api/client';
 import { coursesApi } from '@/lib/api/courses';
-import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
-import { rememberCourse, setUrlParams, studyPlanQuery, topicsQuery, useCourses } from '@/lib/queries';
+import { readerHref, rememberCourse, setUrlParams, useCourses } from '@/lib/queries';
 import { usePageTitle } from '@/lib/usePageTitle';
 import { useStudyTime } from '@/lib/useStudyTime';
-import Composer from './Composer';
-import MessageList from './MessageList';
+import { ChatPane, useCourseChat } from './CourseChat';
 import SessionList from './SessionList';
 import { DocumentFilter, TopicFilter } from './SourceFilters';
-import { narrowing } from './chatUtils';
 import type { LoadError, TopicGroup } from './chatTypes';
-import { useAnswerStream } from './useAnswerStream';
-import { useChatSessions } from './useChatSessions';
 import styles from './CourseDetail.module.css';
 
 const LOAD_ERROR_TITLES: Record<LoadError['kind'], string> = {
@@ -38,24 +30,18 @@ const LOAD_ERROR_TITLES: Record<LoadError['kind'], string> = {
 const count = (n: number, word: string) => (n ? `${n} ${word}${n === 1 ? '' : 's'}` : '');
 
 export default function CourseDetailPage({ params }: { params: Promise<{ code: string }> }) {
-  const { showToast } = useToast();
+  const router = useRouter();
   const searchParams = useSearchParams();
   const { code } = use(params);
-  const [bloomLevel, setBloomLevel] = useState<number | null>(null);
   const [selectedDocs, setSelectedDocs] = useState<string[]>(() => searchParams.getAll('doc'));
   const [selectedTopics, setSelectedTopics] = useState<string[]>(() => searchParams.getAll('topic'));
   // A question handed over by another page (?ask=), put in the box for the student to send.
   const [firstDraft] = useState(() => searchParams.get('ask') ?? '');
-  const [feedbackLoading, setFeedbackLoading] = useState<Record<string | number, boolean>>({});
   const [panelOpen, setPanelOpen] = useState(false);
   const [showCurriculum, setShowCurriculum] = useState(false);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const busyRef = useRef(false);
 
-  const chat = useChatSessions(code, busyRef);
-  const { course, activeSessionId, loading, messages, setMessages, openSession, newSession, refreshSessions } = chat;
-
-  const { data: structuredTopics = [] } = useQuery({ ...topicsQuery(code), enabled: !!course });
+  const chat = useCourseChat(code, { selectedDocs, selectedTopics });
+  const { course, activeSessionId, messages, openSession, startNew, streaming, stop, structuredTopics, materials } = chat;
 
   // Approved curriculum only; drafts never reach students.
   const { data: curriculum } = useQuery({
@@ -82,8 +68,6 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     return groups;
   }, [structuredTopics, curriculum]);
 
-  const materials = useMemo(() => course?.documents ?? [], [course]);
-
   // The ticked sources live in the URL, so a reload or a shared link keeps them.
   useEffect(() => { setUrlParams({ doc: selectedDocs, topic: selectedTopics, ask: null }); }, [selectedDocs, selectedTopics]);
   useEffect(() => { if (course) rememberCourse(code); }, [course, code]);
@@ -95,62 +79,10 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     setSelectedTopics(selectedTopics.filter(t => structuredTopics.some(s => s.topic_name === t)));
   }
 
-  const sourceTitles = useMemo(() => narrowing(selectedDocs, materials.length), [selectedDocs, materials]);
-  const topics = useMemo(() => narrowing(selectedTopics, structuredTopics.length), [selectedTopics, structuredTopics]);
-  const narrowed = sourceTitles.length + topics.length > 0;
+  const narrowed = chat.sourceTitles.length + chat.topics.length > 0;
   const scopeLabel = narrowed
-    ? [count(sourceTitles.length, 'document'), count(topics.length, 'topic')].filter(Boolean).join(', ')
+    ? [count(chat.sourceTitles.length, 'document'), count(chat.topics.length, 'topic')].filter(Boolean).join(', ')
     : 'all your course notes';
-
-  const { streaming, limitedUntil, announcement, ask, regenerate, stop } = useAnswerStream({
-    code, sessionId: activeSessionId, bloomLevel, sourceTitles, topics, busyRef, messages, setMessages,
-    bumpSession: chat.bumpSession, refreshSessions,
-  });
-
-  /** Back to the question box after a button that disappears; not on touch, where it opens the keyboard. */
-  const focusInput = useCallback(() => {
-    if (window.matchMedia('(pointer: fine)').matches) inputRef.current?.focus();
-  }, []);
-
-  const handleSend = useCallback((text: string, imageIds: string[], imageUrls: string[]) => {
-    if (!text.trim() || busyRef.current || loading || !course || !activeSessionId) return false;
-    ask(text, imageIds, imageUrls);
-    focusInput();
-    return true;
-  }, [ask, loading, course, activeSessionId, focusInput]);
-
-  const handleChip = useCallback((text: string) => { handleSend(text, [], []); }, [handleSend]);
-
-  const handleRegenerate = useCallback(() => {
-    void regenerate();
-    focusInput();
-  }, [regenerate, focusInput]);
-
-  const handleEdit = useCallback((text: string) => {
-    void regenerate(text);
-    focusInput();
-  }, [regenerate, focusInput]);
-
-  const handleOpenSource = useCallback((path: string, page?: number) => {
-    openAuthenticatedFile(path, page).catch((err) => showToast(getErrorMessage(err, 'Couldn’t open that document'), 'error'));
-  }, [showToast]);
-
-  const findDocument = useCallback(
-    (title: string) => materials.find(d => d.name.toLowerCase() === title.toLowerCase())?.file_url,
-    [materials],
-  );
-
-  const handleFeedback = useCallback(async (msgId: string | number, helpful: boolean) => {
-    setFeedbackLoading(prev => ({ ...prev, [msgId]: true }));
-    try {
-      await chatApi.messageFeedback(msgId, helpful);
-      setMessages(prev => prev.map(m => m.id === msgId ? { ...m, helpful } : m));
-      showToast('Thanks, noted', 'success');
-    } catch (err) {
-      showToast(getErrorMessage(err, 'Couldn’t save your feedback'), 'error');
-    }
-    setFeedbackLoading(prev => ({ ...prev, [msgId]: false }));
-  }, [setMessages, showToast]);
 
   const handleOpenSession = useCallback((sessionId: string) => {
     setPanelOpen(false);
@@ -159,9 +91,8 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
 
   const handleNewSession = useCallback(() => {
     setPanelOpen(false);
-    void newSession();
-    focusInput();
-  }, [newSession, focusInput]);
+    startNew();
+  }, [startNew]);
 
   const { data: allCourses = [] } = useCourses();
   const map = chat.studentMap;
@@ -175,7 +106,10 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   const downloadConversation = () => {
     const title = chat.sessions.find(s => s.session_id === activeSessionId)?.title || 'Conversation';
     const body = messages.filter(m => m.text).map(m => {
-      if (m.role === 'user') return `## ${m.text}`;
+      if (m.role === 'user') {
+        const quote = m.passage && `\n\n> ${m.passage.text.replace(/\n/g, '\n> ')}\n\n${m.passage.document}, page ${m.passage.page}`;
+        return `## ${m.text}${quote ?? ''}`;
+      }
       const from = (m.sources ?? []).map(s => `${s.file || s.source_title}${s.page ? `, page ${s.page}` : ''}`);
       return m.text + (from.length ? `\n\nFrom: ${[...new Set(from)].join('; ')}` : '');
     });
@@ -186,22 +120,6 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-
-  const { data: plan } = useQuery({ ...studyPlanQuery(code), enabled: !!course });
-
-  // First questions to offer: the next steps of the study plan, else the first topics of the syllabus.
-  const starters = useMemo(() => {
-    const names = [
-      ...(plan?.items ?? []).map(item => item.topic),
-      ...structuredTopics.map(t => t.topic_name),
-    ].filter((n, i, all): n is string => !!n && all.indexOf(n) === i);
-    const [a, b, c] = names;
-    return [
-      a ? `Explain ${a} from the beginning` : 'What are the main ideas in this course?',
-      b && `Show me a worked example of ${b}`,
-      c && `What do people usually get wrong about ${c}?`,
-    ].filter((q): q is string => !!q);
-  }, [plan, structuredTopics]);
 
   if (chat.loadError) {
     return (
@@ -254,13 +172,13 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
             disabled={streaming}
             deleting={chat.deleting}
             loadFailed={chat.sessionsError}
-            onRetry={refreshSessions}
+            onRetry={chat.refreshSessions}
             onOpen={handleOpenSession}
             onNew={handleNewSession}
             onDelete={chat.deleteSession}
             onDownload={messages.length > 0 && !streaming ? downloadConversation : undefined}
           />
-          {course && <DocumentFilter materials={materials} selected={selectedDocs} onChange={setSelectedDocs} onOpen={handleOpenSource} />}
+          {course && <DocumentFilter materials={materials} selected={selectedDocs} onChange={setSelectedDocs} onOpen={name => router.push(readerHref(code, name))} />}
           <TopicFilter
             groups={topicGroups}
             selected={selectedTopics}
@@ -298,39 +216,11 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
               <SquarePen size={19} aria-hidden="true" />
             </button>
           </div>
-          <p className="sr-only" role="status">{announcement}</p>
-          <MessageList
-            sessionId={activeSessionId}
-            messages={messages}
-            loading={loading}
-            historyError={chat.historyError}
-            onRetryHistory={() => { if (activeSessionId) void openSession(activeSessionId); }}
-            streaming={streaming}
-            limitedUntil={limitedUntil}
-            feedbackLoading={feedbackLoading}
-            starters={starters}
-            findDocument={findDocument}
-            onFeedback={handleFeedback}
-            onOpenSource={handleOpenSource}
-            onRegenerate={handleRegenerate}
-            onEdit={handleEdit}
-            onChip={handleChip}
-          />
-          <Composer
-            code={code}
-            sessionId={activeSessionId}
-            inputRef={inputRef}
+          <ChatPane
+            chat={chat}
             firstDraft={firstDraft}
-            disabled={!course}
-            loading={loading}
-            streaming={streaming}
-            limitedUntil={limitedUntil}
-            bloomLevel={bloomLevel}
-            onBloomChange={setBloomLevel}
             scopeLabel={scopeLabel}
             onClearScope={narrowed ? () => { setSelectedDocs([]); setSelectedTopics([]); } : undefined}
-            onSend={handleSend}
-            onStop={stop}
           />
         </section>
       </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { ChevronDown, ExternalLink } from 'lucide-react';
+import { BookOpen, ChevronDown } from 'lucide-react';
 import { Button } from '@/app/components/ui';
 import { narrowing } from './chatUtils';
 import type { Material, TopicGroup } from './chatTypes';
@@ -73,7 +73,8 @@ export function DocumentFilter({ materials, selected, onChange, onOpen }: {
   materials: Material[];
   selected: string[];
   onChange: (next: string[]) => void;
-  onOpen: (path: string, page?: number) => void;
+  /** Opens a document in the reader. */
+  onOpen: (name: string) => void;
 }) {
   return (
     <FilterBlock title="Course notes" count={narrowing(selected, materials.length).length} startOpen>
@@ -87,8 +88,8 @@ export function DocumentFilter({ materials, selected, onChange, onOpen }: {
           {materials.map(({ name, file_url: path }) => (
             <FilterRow key={name} name={name} checked={selected.includes(name)} onChange={() => onChange(toggled(selected, name))}>
               {path && (
-                <button type="button" className={styles.iconBtn} aria-label={`Open ${name}`} title="Open document" onClick={() => onOpen(path, 1)}>
-                  <ExternalLink size={16} aria-hidden="true" />
+                <button type="button" className={styles.iconBtn} aria-label={`Read ${name}`} title="Read" onClick={() => onOpen(name)}>
+                  <BookOpen size={17} aria-hidden="true" />
                 </button>
               )}
             </FilterRow>

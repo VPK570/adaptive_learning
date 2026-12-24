@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from app.config import settings
-from app.guardrails import PROBLEM_INTENTS, history_text
+from app.guardrails import PROBLEM_INTENTS, history_text, turn_passage, with_passage
 from app.provider_router import router as client
 from app.subject_gate import is_pure_followup
 
@@ -114,9 +114,10 @@ def followup_problem_intent(history: list[dict] | None) -> str | None:
     for turn in reversed(history or []):
         if turn.get("role") != "user":
             continue
-        text = history_text(turn)
+        # Judged by the student's own words: a passage from the notes may well mention solving or exams.
+        text = history_text(turn, passage=False)
         intent, _ = heuristic_intent(text)
-        if intent == "meta" or is_pure_followup(text):
+        if (intent == "meta" or is_pure_followup(text)) and not turn_passage(turn):
             continue
         return intent if intent in PROBLEM_INTENTS else None
     return None
@@ -159,7 +160,7 @@ _SCHEMA = {
 }
 
 
-def _build_messages(query: str, course_ctx: dict, history: list[dict], n_queries: int) -> list[dict]:
+def _build_messages(query: str, course_ctx: dict, history: list[dict], n_queries: int, passage: str = "") -> list[dict]:
     topics = course_ctx.get("topic_names") or []
     docs = [d.get("name", "") for d in course_ctx.get("documents", [])][:30]
     recent = []
@@ -181,25 +182,28 @@ def _build_messages(query: str, course_ctx: dict, history: list[dict], n_queries
         f"- search_queries: up to {n_queries} standalone search queries for the course materials "
         "(resolve pronouns and follow-ups using the conversation; different aspects each)."
     )
-    user = ("RECENT CONVERSATION:\n" + "\n".join(recent) + "\n\n" if recent else "") + f"STUDENT MESSAGE: {query}"
+    user = ("RECENT CONVERSATION:\n" + "\n".join(recent) + "\n\n" if recent else "") + f"STUDENT MESSAGE: {with_passage(query, passage)}"
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-async def plan_query(query: str, course_ctx: dict, history: list[dict] | None = None) -> QueryPlan:
+async def plan_query(query: str, course_ctx: dict, history: list[dict] | None = None, passage: str = "") -> QueryPlan:
+    """`passage` is text the student highlighted in their notes and asks about. The patterns look at the
+    question only: notes that mention an exam or a full solution don't make it a request for one."""
     topics = course_ctx.get("topic_names") or []
     h_intent, flag = heuristic_intent(query)
     plan = QueryPlan(
-        intent=h_intent,
-        topic=heuristic_topic(query, topics),
+        # "Explain it again" about a passage is about that passage, not about the conversation.
+        intent="concept" if passage and h_intent == "meta" else h_intent,
+        topic=heuristic_topic(with_passage(query, passage), topics),
         bloom_level=heuristic_bloom(query),
-        search_queries=[query],
+        search_queries=[passage[:300], query] if passage else [query],
         integrity_flag=flag,
     )
     n_queries = settings.QUERY_ENHANCER_NUM_QUERIES if settings.QUERY_ENHANCER_ENABLED else 1
     try:
         result = await asyncio.wait_for(
             client.chat_with_schema(
-                _build_messages(query, course_ctx, history or [], n_queries),
+                _build_messages(query, course_ctx, history or [], n_queries, passage),
                 response_schema=_SCHEMA,
                 model=settings.QUIZ_MODEL,
                 max_tokens=300,
@@ -218,7 +222,7 @@ async def plan_query(query: str, course_ctx: dict, history: list[dict] | None = 
     plan.relevant = relevant.strip().lower() != "false" if isinstance(relevant, str) else bool(relevant)
     intent = result.get("intent")
     if isinstance(intent, str) and intent in INTENTS:
-        plan.intent = intent
+        plan.intent = "concept" if passage and intent == "meta" else intent
     # Scope follows the LLM's own label, before the integrity override below replaces it.
     if plan.intent == "off_topic":
         plan.relevant = False
@@ -240,7 +244,9 @@ async def plan_query(query: str, course_ctx: dict, history: list[dict] | None = 
         pass
     qs = result.get("search_queries")
     qs = [q.strip()[:300] for q in qs if isinstance(q, str) and q.strip()] if isinstance(qs, list) else []
-    if qs and is_pure_followup(query):
+    if passage:
+        plan.search_queries = list(dict.fromkeys([passage[:300]] + qs))[: n_queries + 1]
+    elif qs and is_pure_followup(query):
         plan.search_queries = list(dict.fromkeys(qs))[:n_queries]  # "why?" itself finds only noise
     elif qs:
         # Keep the raw question too: retrieval on the student's own words is a strong signal.

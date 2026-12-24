@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useRef, useState } from 'react';
-import { AlertTriangle, ChevronDown, FileText, Pencil, RefreshCw, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { AlertTriangle, ChevronDown, FileText, Pencil, Quote, RefreshCw, ThumbsDown, ThumbsUp } from 'lucide-react';
 import CopyButton from '@/app/components/CopyButton';
 import Markdown, { type CitationOpener } from '@/app/components/Markdown';
 import { Button } from '@/app/components/ui';
@@ -103,6 +103,15 @@ function ChatMessage({
           <div className={styles.images}>
             {msg.images.map(url => <MessageImage key={url} url={url} />)}
           </div>
+        )}
+        {msg.passage && (
+          <blockquote className={`${styles.passage} ${styles.asked}`}>
+            <Quote size={16} aria-hidden="true" />
+            <div>
+              <p className={styles.passageText}>{msg.passage.text}</p>
+              <cite className={styles.hint}>{msg.passage.document}, page {msg.passage.page}</cite>
+            </div>
+          </blockquote>
         )}
         {msg.role === 'assistant' && msg.thinkingText && (
           <details className={styles.reasoning}>

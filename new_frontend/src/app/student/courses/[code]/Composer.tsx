@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { ImageIcon, RefreshCw, ArrowUp, Square, X } from 'lucide-react';
+import { ImageIcon, Quote, RefreshCw, ArrowUp, Square, X } from 'lucide-react';
+import type { Passage } from '@/lib/api/types';
 import { BLOOM_LEVELS, MAX_QUESTION_LENGTH } from '@/lib/study';
 import { useOnline } from '@/lib/useOnline';
 import { useCountdown } from './useCountdown';
@@ -10,11 +11,13 @@ import styles from './CourseDetail.module.css';
 
 const MAX_INPUT_LINES = 6;
 const SHOW_COUNT_FROM = 800;
+/** What a passage sent without a question asks. */
+const PASSAGE_QUESTION = 'Explain this part of my notes.';
 
 /** Question box with the Bloom level, search scope and image attachments. */
 export default function Composer({
   code, sessionId, inputRef, firstDraft = '', disabled, loading, streaming, limitedUntil,
-  bloomLevel, onBloomChange, scopeLabel, onClearScope, onSend, onStop,
+  bloomLevel, onBloomChange, scopeLabel, onClearScope, passage, onClearPassage, onSend, onStop,
 }: {
   code: string;
   sessionId: string | null;
@@ -32,6 +35,9 @@ export default function Composer({
   scopeLabel: string;
   /** Given while the search is narrowed. */
   onClearScope?: () => void;
+  /** Highlighted text the next question is about. */
+  passage?: Passage | null;
+  onClearPassage?: () => void;
   /** Returns false when the question wasn't accepted, so the draft is kept. */
   onSend: (text: string, imageIds: string[], imageUrls: string[]) => boolean;
   onStop: () => void;
@@ -53,12 +59,12 @@ export default function Composer({
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
   }, [draft, inputRef]);
 
-  const canSend = !!draft.trim() && !disabled && !loading && !uploading && wait === 0;
+  const canSend = (!!draft.trim() || !!passage) && !disabled && !loading && !uploading && wait === 0;
 
   const send = () => {
     if (streaming || !canSend) return;
     const urls = attachments.map(a => a.signedUrl).filter((u): u is string => !!u);
-    if (!onSend(draft, attachments.map(a => a.id), urls)) return;
+    if (!onSend(draft.trim() ? draft : PASSAGE_QUESTION, attachments.map(a => a.id), urls)) return;
     setDraft('');
     remove(attachments.map(a => a.id));
   };
@@ -77,7 +83,7 @@ export default function Composer({
   const notice = wait > 0 ? `You’re sending questions quickly. You can ask again in ${wait}s.`
     : !online ? "You’re offline. Reconnect to ask a question."
     : uploading ? 'Uploading image…'
-    : attachments.length > 0 && !draft.trim() ? 'Add a question about your image to send it.'
+    : attachments.length > 0 && !draft.trim() && !passage ? 'Add a question about your image to send it.'
     : '';
 
   return (
@@ -95,11 +101,23 @@ export default function Composer({
           ))}
         </div>
       )}
+      {passage && (
+        <div className={styles.passage}>
+          <Quote size={16} aria-hidden="true" />
+          <div>
+            <p className={styles.passageText}>{passage.text}</p>
+            <p className={styles.hint}>{passage.document}, page {passage.page}</p>
+          </div>
+          <button type="button" className={styles.iconBtn} onClick={onClearPassage} aria-label="Remove the highlighted text" title="Remove">
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       <div className={styles.box}>
         <textarea
           ref={inputRef}
           className={styles.input}
-          placeholder="Ask about your course"
+          placeholder={passage ? 'Ask about this, or just send it' : 'Ask about your course'}
           aria-label="Ask a question"
           aria-describedby="composer-notice"
           value={draft}
