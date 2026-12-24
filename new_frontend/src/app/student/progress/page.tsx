@@ -68,7 +68,7 @@ export default function ProgressPage() {
             <section aria-labelledby="map-title">
               <h2 id="map-title" className={styles.sectionTitle}>
                 {map.data && topics.length > 0
-                  ? `You know ${Math.round(map.data.overall_mastery * 100)}% of this course`
+                  ? `You know ${Math.round(map.data.overall_mastery * 100)}% of what you’ve practised`
                   : 'What you know'}
               </h2>
               {map.isError ? (

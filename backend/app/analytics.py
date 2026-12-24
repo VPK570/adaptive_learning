@@ -47,23 +47,15 @@ def _serialize_query_log(r: dict) -> dict:
     }
 
 
-def _overall_mastery(agg: dict[str, dict]) -> float:
-    """Attempt-weighted mastery over the topics of one course (output of topic_mastery)."""
-    total = sum(v["attempts"] for v in agg.values())
-    if not total:
-        return 0.0
-    return round(sum(v["mastery"] * v["attempts"] for v in agg.values()) / total, 3)
-
-
 async def get_course_mastery(user_email: str, course_code: str) -> float:
-    """Attempt-weighted, forgetting-adjusted mastery across the course's topics."""
-    from app.knowledge_state import KnowledgeStateManager, topic_mastery
+    """Forgetting-adjusted mastery over the topics practised so far."""
+    from app.knowledge_state import KnowledgeStateManager, course_mastery, topic_mastery
 
     ks = KnowledgeStateManager()
     states = await ks.get_student_course_states(user_email, course_code)
     if not states:
         return 0.0
-    return _overall_mastery(topic_mastery(states, forget_scale=await ks.get_forget_scale(user_email)))
+    return course_mastery(topic_mastery(states, forget_scale=await ks.get_forget_scale(user_email)))
 
 
 async def _active_days(user_email: str) -> set[date]:
@@ -80,7 +72,7 @@ async def _active_days(user_email: str) -> set[date]:
 
 
 async def get_student_stats(user_email: str) -> dict:
-    from app.knowledge_state import KnowledgeStateManager, topic_mastery
+    from app.knowledge_state import KnowledgeStateManager, course_mastery, topic_mastery
 
     db = await SurrealDBManager.get_db()
     enrolled = await db.query(
@@ -101,7 +93,7 @@ async def get_student_stats(user_email: str) -> dict:
 
     course_stats = [
         {"course_code": cc,
-         "overall_mastery": _overall_mastery(topic_mastery(states_by_course.get(cc, []), forget_scale=scale)),
+         "overall_mastery": course_mastery(topic_mastery(states_by_course.get(cc, []), forget_scale=scale)),
          "quizzes_taken": quizzes.get(cc, 0)}
         for cc in course_codes
     ]
@@ -115,7 +107,7 @@ async def get_student_stats(user_email: str) -> dict:
 
 
 async def get_student_course_map(user_email: str, course_code: str) -> dict:
-    from app.knowledge_state import KnowledgeStateManager, topic_mastery
+    from app.knowledge_state import KnowledgeStateManager, course_mastery, topic_mastery
     from app.learning_path import TopicPrerequisiteGraph
     from app.topics import get_course_topics
 
@@ -152,7 +144,7 @@ async def get_student_course_map(user_email: str, course_code: str) -> dict:
 
     return {
         "course_code": course_code,
-        "overall_mastery": _overall_mastery(agg),
+        "overall_mastery": course_mastery(agg),
         "topics": topic_list,
         "next": candidates,
     }
@@ -327,7 +319,7 @@ def _bloom_mastery(states: list[dict], forget_scale: float = 1.0) -> dict[int, f
     for s in states:
         n = int(s.get("total_attempts") or 0)
         level = s.get("bloom_level")
-        if not n or level is None:
+        if not n or not level:
             continue
         weighted[level] += current_mastery(s, now, forget_scale) * n
         attempts[level] += n

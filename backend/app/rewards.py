@@ -29,6 +29,7 @@ from typing import Any
 from app.config import settings
 from app.db import get_db
 from app.events import log_event
+from app.knowledge_state import KnowledgeStateManager, topic_mastery
 
 logger = logging.getLogger(__name__)
 
@@ -384,11 +385,10 @@ async def _badge_met(code: str, user_id: str, course_code: str, row: dict, ctx: 
         )
         return n >= 50
     if code == "topic_mastered":
-        n = await _count(
-            "SELECT count() AS n FROM knowledge_state WHERE student_id = $uid AND course_code = $cc "
-            "AND mastery_score >= $t AND total_attempts >= 3 GROUP ALL", {**p, "t": settings.MASTERY_THRESHOLD},
-        )
-        return n >= 1
+        ks = KnowledgeStateManager()
+        topics = topic_mastery(await ks.get_student_course_states(user_id, course_code),
+                               forget_scale=await ks.get_forget_scale(user_id))
+        return any(t["mastery"] >= settings.MASTERY_THRESHOLD and t["attempts"] >= 3 for t in topics.values())
     if code in ("course_explorer", "curious_mind"):
         db = await get_db()
         rows = await db.query(

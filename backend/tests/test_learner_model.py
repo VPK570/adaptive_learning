@@ -75,14 +75,14 @@ def test_bloom_frontier(levels, expected):
     assert kt.bloom_frontier(levels) == expected
 
 
-def test_two_lucky_answers_do_not_imply_the_lower_levels():
-    """Two right answers at Create used to mark Remember to Evaluate as mastered as well."""
+def test_a_few_lucky_answers_do_not_imply_the_lower_levels():
+    """A level that counts as mastered on fewer right answers than SKIP_MIN_CORRECT (possible for
+    states saved under the older, more generous settings) says nothing about the levels below."""
     def frontier_after(n):
         state = {}
         for _ in range(n):
             state, _f = kt.apply_observation(state, kt.Observation(True), NOW)
-        assert state["p_known"] >= 0.7
-        return kt.topic_mastery([{**state, "topic_id": "T", "bloom_level": 6}], NOW)["T"]["frontier_bloom"]
+        return kt.topic_mastery([{**state, "p_known": 0.9, "topic_id": "T", "bloom_level": 6}], NOW)["T"]["frontier_bloom"]
 
     assert [frontier_after(n) for n in (2, 3)] == [1, 1]
     assert frontier_after(kt.SKIP_MIN_CORRECT) == 6

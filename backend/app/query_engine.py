@@ -15,7 +15,7 @@ from app.config import settings
 from app.courses import build_course_context
 from app.guardrail_log import count_off_subject, log_decision
 from app.guardrails import check_output, history_text, material_text, student_text
-from app.knowledge_state import BLOOM_LABELS, BLOOM_PROMPTS, KnowledgeStateManager, topic_mastery
+from app.knowledge_state import BLOOM_LABELS, BLOOM_PROMPTS, KnowledgeStateManager, course_mastery, topic_mastery
 from app.llm_calls import annotate_llm_call, retrieval_summary
 from app.planner import QueryPlan, followup_problem_intent, heuristic_intent, is_acknowledgement, plan_query
 from app.provider_router import router as client
@@ -281,8 +281,7 @@ class QueryEngine:
             else:
                 total = sum(v["attempts"] for v in agg.values())
                 if total:
-                    m = sum(v["mastery"] * v["attempts"] for v in agg.values()) / total
-                    snap.update(mastery=round(m, 3), evidence=total, scope="course",
+                    snap.update(mastery=course_mastery(agg), evidence=total, scope="course",
                                 frontier_bloom=min(v["frontier_bloom"] for v in agg.values()))
             prereqs = (course_ctx.get("topic_prerequisites") or {}).get(topic, [])
             snap["weak_prereqs"] = [p for p in prereqs if p in agg and agg[p]["attempts"] and agg[p]["mastery"] < 0.5]
