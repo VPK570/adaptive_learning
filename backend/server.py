@@ -62,15 +62,15 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    from app.auth import _create_user, get_user_by_email, hash_password
+    from app.auth import PUBLISHED_PASSWORD, _create_user, get_user_by_email, hash_password
     from app.db import SurrealDBManager
     await SurrealDBManager.get_db()
 
-    if settings.ENV == "development":
+    if settings.ENV == "development" and settings.CREATE_DEV_USERS:
         defaults = [
-            ("student@test.com", "password123", "student"),
-            ("faculty@test.com", "password123", "faculty"),
-            ("admin@test.com", "password123", "admin"),
+            ("student@test.com", PUBLISHED_PASSWORD, "student"),
+            ("faculty@test.com", PUBLISHED_PASSWORD, "faculty"),
+            ("admin@test.com", PUBLISHED_PASSWORD, "admin"),
         ]
         for email, pw, role in defaults:
             existing = await get_user_by_email(email)

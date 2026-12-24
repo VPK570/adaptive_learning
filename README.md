@@ -63,10 +63,9 @@ Open **http://localhost**. Caddy on port 80 is the only published entry point an
 
 ### Test accounts
 
-These are created automatically on startup:
-
-Created at startup when `ENV=development` (the default). Set `ENV=production` on any server other people
-can reach.
+For your own machine only. Created at startup when `ENV=development` and `CREATE_DEV_USERS=true`, as in `backend/.env.example`. On any
+server other people can reach, run `make secure-host` once: it sets `ENV=production` and replaces these
+passwords and the other defaults.
 
 | Email | Password | Role |
 |---|---|---|

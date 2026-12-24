@@ -23,6 +23,8 @@ Settings: `LEVELS="10 12 14"`, `DURATION=180s` (more answers, steadier p95), `TH
 
 Compare two runs: `python3 loadtest/analyze.py loadtest/results/<new> loadtest/results/<old>`.
 
+A server has no `password123` accounts: pass `TEST_USER` and `TEST_PASS` of a faculty member who owns the course.
+
 The test writes chat history and `query_log` rows for `faculty@test.com` (session prefix `lt-`).
 
 ## Verdicts (in `analyze.py`)
