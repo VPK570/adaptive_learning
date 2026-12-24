@@ -65,6 +65,12 @@
   min-width: 0;
 }
 
+.courseIcon {
+  display: inline-block;
+  margin-right: 0.45em;
+  vertical-align: -0.12em;
+}
+
 .userName {
   font-weight: 600;
   overflow-wrap: anywhere;

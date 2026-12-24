@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronLeft, PanelLeft, SquarePen, X } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
+import { CourseIcon } from '@/app/components/CourseIcon';
 import CurriculumView from '@/app/components/CurriculumView';
 import Modal from '@/app/components/Modal';
 import { useToast } from '@/app/components/ToastContext';
@@ -16,6 +17,8 @@ import { coursesApi } from '@/lib/api/courses';
 import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
 import { rememberCourse, setUrlParams, studyPlanQuery, topicsQuery, useCourses } from '@/lib/queries';
+import { usePageTitle } from '@/lib/usePageTitle';
+import { useStudyTime } from '@/lib/useStudyTime';
 import Composer from './Composer';
 import MessageList from './MessageList';
 import SessionList from './SessionList';
@@ -123,6 +126,11 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
     focusInput();
   }, [regenerate, focusInput]);
 
+  const handleEdit = useCallback((text: string) => {
+    void regenerate(text);
+    focusInput();
+  }, [regenerate, focusInput]);
+
   const handleOpenSource = useCallback((path: string, page?: number) => {
     openAuthenticatedFile(path, page).catch((err) => showToast(getErrorMessage(err, 'Couldn’t open that document'), 'error'));
   }, [showToast]);
@@ -159,6 +167,25 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   const map = chat.studentMap;
   const known = map?.overall_mastery ?? 0;
   const colour = markerFor(code, allCourses.map(c => c.course_code));
+
+  usePageTitle(course?.course_name);
+  useStudyTime(course && code, 'chat');
+
+  /** The open conversation as a Markdown file: to print, or to keep with other notes. */
+  const downloadConversation = () => {
+    const title = chat.sessions.find(s => s.session_id === activeSessionId)?.title || 'Conversation';
+    const body = messages.filter(m => m.text).map(m => {
+      if (m.role === 'user') return `## ${m.text}`;
+      const from = (m.sources ?? []).map(s => `${s.file || s.source_title}${s.page ? `, page ${s.page}` : ''}`);
+      return m.text + (from.length ? `\n\nFrom: ${[...new Set(from)].join('; ')}` : '');
+    });
+    const url = URL.createObjectURL(new Blob([`# ${title}\n\n${course?.course_name ?? code}\n\n${body.join('\n\n')}\n`], { type: 'text/markdown' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'conversation'}.md`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const { data: plan } = useQuery({ ...studyPlanQuery(code), enabled: !!course });
 
@@ -209,9 +236,13 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
           <header>
             <h1 id="course-title" className={styles.courseTitle}>
               {course
-                ? <Mark key={map ? 'known' : 'wait'} value={known} colour={colour}>{course.course_name}</Mark>
+                ? <>
+                    <CourseIcon icon={course.icon} className={styles.courseIcon} />
+                    <Mark key={map ? 'known' : 'wait'} value={known} colour={colour}>{course.course_name}</Mark>
+                  </>
                 : <span className={styles.waiting}>{code}</span>}
             </h1>
+            {course?.owner_name && <p className={styles.known}>Taught by {course.owner_name}</p>}
             <p className={styles.known}>
               {map && (known > 0 ? `${Math.round(known * 100)}% known. ` : 'Not started. ')}
               <Link href={`/student/progress?course=${encodeURIComponent(code)}`}>See your progress</Link>
@@ -227,6 +258,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
             onOpen={handleOpenSession}
             onNew={handleNewSession}
             onDelete={chat.deleteSession}
+            onDownload={messages.length > 0 && !streaming ? downloadConversation : undefined}
           />
           {course && <DocumentFilter materials={materials} selected={selectedDocs} onChange={setSelectedDocs} onOpen={handleOpenSource} />}
           <TopicFilter
@@ -281,6 +313,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
             onFeedback={handleFeedback}
             onOpenSource={handleOpenSource}
             onRegenerate={handleRegenerate}
+            onEdit={handleEdit}
             onChip={handleChip}
           />
           <Composer

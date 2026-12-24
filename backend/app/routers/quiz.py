@@ -21,6 +21,7 @@ from app.events import log_event
 from app.knowledge_state import BLOOM_LABELS, _as_dt
 from app.llm_calls import bind_llm_context
 from app.llm_json import safe_json_parse
+from app.note_sources import PROMPT_FIELDS, attach_sources, numbered
 from app.planner import heuristic_topic
 from app.provider_router import router as client
 from app.rewards import award, item_key, merge_summaries, quiz_points
@@ -66,9 +67,9 @@ def _normalize_topic(topic: str, syllabus: list[str]) -> str:
 
 
 def _public_questions(questions: list[dict]) -> list[dict]:
-    """What a student sees before answering: no answer key and no explanation. Both stay in the
-    stored draft; the key is revealed per question by /quiz/answer (which locks that answer) or
-    for the whole quiz by /quiz/save."""
+    """What a student sees before answering: no answer key, explanation or source (its quote can
+    give the answer away). They stay in the stored draft and are revealed per question by /quiz/answer
+    (which locks that answer) or for the whole quiz by /quiz/save."""
     out = []
     for i, q in enumerate(questions):
         out.append({
@@ -133,7 +134,7 @@ async def _generate_questions(request: Request, course_code: str, topic: str, co
         raise HTTPException(404, "No materials found to generate a quiz.")
 
     chunks = all_chunks[:10]
-    context = "\n".join(c["text"][:1500] for c in chunks if c.get("text"))
+    context = numbered(chunks, max_chars=1500)
 
     bloom_instruction = ""
     if bloom_levels:
@@ -149,7 +150,7 @@ async def _generate_questions(request: Request, course_code: str, topic: str, co
 - 'correct_index': the 0-based index of the correct option
 - 'explanation': a brief explanation of why that's correct
 - 'bloom_level': an integer 1-6 indicating the Bloom's Taxonomy level
-
+{PROMPT_FIELDS}
 Ensure the JSON is complete and valid. Do not truncate the output.
 
 MATERIALS:
@@ -169,6 +170,7 @@ MATERIALS:
     questions = _valid_questions(safe_json_parse(response), count)
     if not questions:
         raise HTTPException(502, "Quiz generation failed. Please try again.")
+    questions = await attach_sources(questions, chunks, course_code)
 
     if settings.BLOOM_VALIDATION_ENABLED:
         detected = await classify_bloom_levels([q["question"] for q in questions])
@@ -372,6 +374,7 @@ async def answer_question(
         "is_correct": answer == q.get("correct_index"),
         "correct_index": q.get("correct_index"),
         "explanation": q.get("explanation", ""),
+        "source": q.get("source"),
     }
 
 
@@ -531,8 +534,8 @@ async def _award_quiz(user: dict, course_code: str, graded: list[dict], quiz_id:
 
 
 def _resume_payload(row: dict) -> dict:
-    """An open quiz as the student left it: answered questions carry their result, key and
-    explanation (already revealed by /quiz/answer); unanswered ones carry no key."""
+    """An open quiz as the student left it: answered questions carry their result, key,
+    explanation and source (already revealed by /quiz/answer); unanswered ones carry no key."""
     stored = list(row.get("questions") or [])
     answers = _locked_answers(row, len(stored))
     latencies = _stored_latencies(row, len(stored))
@@ -541,7 +544,7 @@ def _resume_payload(row: dict) -> dict:
         if ans >= 0:
             out.update({"user_answer_index": ans, "is_correct": ans == q.get("correct_index"),
                         "correct_index": q.get("correct_index"), "explanation": q.get("explanation", ""),
-                        "latency_ms": lat})
+                        "source": q.get("source"), "latency_ms": lat})
     return {
         "quiz_id": str(row["id"]),
         "course_code": row.get("course_code"),

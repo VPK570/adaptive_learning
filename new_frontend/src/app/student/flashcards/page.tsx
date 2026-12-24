@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
-import { Trash2 } from 'lucide-react';
+import { List, Shuffle, Trash2 } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import Combobox from '@/app/components/Combobox';
 import { StudyText } from '@/app/components/Markdown';
@@ -18,6 +18,7 @@ import { curriculumQuery, useCourseChoice, useCourses } from '@/lib/queries';
 import { announceBadges, announceRewards, mergeRewards, refreshRewards } from '@/lib/rewards';
 import { BLOOM_LEVELS, duration, friendlyDate, MAX_TOPIC_LENGTH } from '@/lib/study';
 import { curriculumTopicOptions, findTopicOption } from '@/lib/topics';
+import { useStudyTime } from '@/lib/useStudyTime';
 import styles from './Flashcards.module.css';
 
 // Topics carry no Bloom level (#105); decks default to Remember until the student picks a level.
@@ -32,6 +33,17 @@ function newSessionId(): string {
   return `fc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const inOrder = (deck: Flashcard[]) => deck.map((_, i) => i);
+
+function shuffled(order: number[]): number[] {
+  const out = [...order];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
 export default function FlashcardsPage() {
   const { showToast } = useToast();
   const queryClient = useQueryClient();
@@ -44,6 +56,9 @@ export default function FlashcardsPage() {
   const [levelChoice, setLevelChoice] = useState<{ course: string; level: string } | null>(null);
   const [count, setCount] = useState(15);
   const [cards, setCards] = useState<Flashcard[]>([]);
+  /** The cards of this round as indexes into the deck: all of them, shuffled, or only the ones missed. */
+  const [round, setRound] = useState<number[]>([]);
+  const [viewing, setViewing] = useState<SavedFlashcardSet | null>(null);
   const [deckTopic, setDeckTopic] = useState('');
   /** Curriculum topic id of the deck, when its topic came from the picker. */
   const [deckTopicId, setDeckTopicId] = useState<string | undefined>(undefined);
@@ -54,7 +69,7 @@ export default function FlashcardsPage() {
   const [cardResults, setCardResults] = useState<boolean[]>([]);
   const [activeSetId, setActiveSetId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [recordState, setRecordState] = useState<'idle' | 'pending' | 'done' | 'failed'>('idle');
+  const [recordState, setRecordState] = useState<'idle' | 'pending' | 'done' | 'failed' | 'lost'>('idle');
   const [savingSet, setSavingSet] = useState(false);
   const [error, setError] = useState('');
   const [elapsed, setElapsed] = useState(0);
@@ -68,6 +83,8 @@ export default function FlashcardsPage() {
   const sessionRewardsRef = useRef<RewardSummary | null>(null);
   // Per-card /review calls still in flight; /record waits for them so the two never race.
   const pendingReviewsRef = useRef<Set<Promise<void>>>(new Set());
+  /** Reviews of this round that never reached the server. */
+  const lostReviewsRef = useRef(0);
   const cardShownAt = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const phaseRef = useRef(phase);
@@ -109,12 +126,15 @@ export default function FlashcardsPage() {
   // The backend needs a topic; "Any topic" decks cover the whole course.
   const requestTopic = (pickedTopic?.label || selectedTopic.trim() || course?.course_name || courseCode).slice(0, MAX_TOPIC_LENGTH);
 
+  useStudyTime(phase === 'config' ? null : deckCourse, 'flashcards');
+
   useEffect(() => {
     if (phase === 'studying') {
       startTime.current = Date.now();
       cardShownAt.current = Date.now();
       sessionIdRef.current = newSessionId();
       sessionRewardsRef.current = null;
+      lostReviewsRef.current = 0;
       pendingReviewsRef.current = new Set();
       timerRef.current = setInterval(() => {
         setElapsed(Math.floor((Date.now() - startTime.current) / 1000));
@@ -135,6 +155,27 @@ export default function FlashcardsPage() {
   useEffect(() => () => generateAbortRef.current?.abort(), []);
 
   const knownCount = cardResults.filter(Boolean).length;
+  const wholeDeck = round.length === cards.length;
+
+  /** This round's ratings in the order of the deck's cards, as the server stores them. */
+  const inDeckOrder = (results: boolean[]) => {
+    const out: boolean[] = [];
+    round.forEach((cardIndex, i) => { out[cardIndex] = results[i]; });
+    return out;
+  };
+
+  // A round over the missed cards only: each rating was logged as it was given, and the deck's best
+  // round stays the best round over all of it.
+  const finishPartial = async () => {
+    const sessionId = sessionIdRef.current;
+    setRecordState('pending');
+    await Promise.allSettled(Array.from(pendingReviewsRef.current));
+    if (sessionIdRef.current !== sessionId) return;
+    setRecordState(lostReviewsRef.current ? 'lost' : 'done');
+    announceRewards(showToast, sessionRewardsRef.current);
+    sessionRewardsRef.current = null;
+    void refreshRewards(queryClient);
+  };
 
   // Updates the set's totals (times studied, best recall). Cards are logged one by one as they are
   // rated; `results` lets the server fill in any card whose /review call failed.
@@ -178,7 +219,7 @@ export default function FlashcardsPage() {
     if (activeSetId) {
       const pending = pendingReviewsRef.current;
       const review: Promise<void> = flashcardsApi.review(activeSetId, {
-        card_index: currentIdx,
+        card_index: round[currentIdx],
         rating: known ? 'good' : 'again',
         session_id: sessionId,
         latency_ms: Math.max(0, Date.now() - cardShownAt.current),
@@ -196,19 +237,19 @@ export default function FlashcardsPage() {
         }
         announceBadges(showToast, res.rewards.new_badges);
         void refreshRewards(queryClient);
-      }).catch(() => { /* /record re-sends this card */ })
+      }).catch(() => { if (sessionIdRef.current === sessionId) lostReviewsRef.current++; /* /record re-sends it after a whole round */ })
         .finally(() => { pending.delete(review); });
       pending.add(review);
     }
     cardShownAt.current = Date.now();
-    if (currentIdx < cards.length - 1) {
+    if (currentIdx < round.length - 1) {
       // The card element is keyed by index, so the next card mounts face-up without
       // animating back (which used to reveal the next answer mid-flip).
       setIsFlipped(false);
       setCurrentIdx(i => i + 1);
     } else {
       setPhase('results');
-      if (activeSetId) void recordProgress(activeSetId, results, cards.length);
+      if (activeSetId) void (wholeDeck ? recordProgress(activeSetId, inDeckOrder(results), cards.length) : finishPartial());
     }
   };
 
@@ -244,6 +285,7 @@ export default function FlashcardsPage() {
 
   const beginStudy = (deck: Flashcard[], setId: string | null, topicName: string, forCourse: string, topicId?: string) => {
     setCards(deck);
+    setRound(inOrder(deck));
     setDeckTopic(topicName);
     setDeckTopicId(topicId);
     setDeckCourse(forCourse);
@@ -325,7 +367,7 @@ export default function FlashcardsPage() {
       showToast('Deck saved', 'success');
       if (sessionIdRef.current !== sessionId || phaseRef.current !== 'results') return;  // left the results meanwhile
       setActiveSetId(id);
-      void recordProgress(id, cardResults, cards.length);
+      if (wholeDeck) void recordProgress(id, inDeckOrder(cardResults), cards.length);
     } catch (e) {
       showToast(getErrorMessage(e, 'Couldn’t save this deck.'), 'error');
     } finally {
@@ -345,7 +387,8 @@ export default function FlashcardsPage() {
     setRecordState('idle');
   };
 
-  const restart = () => {
+  const restart = (order: number[]) => {
+    setRound(order);
     setCurrentIdx(0);
     setIsFlipped(false);
     setCardResults([]);
@@ -360,8 +403,9 @@ export default function FlashcardsPage() {
     beginStudy(set.cards, set.id, set.topic, set.course_code);
   };
 
-  const recall = cards.length ? knownCount / cards.length : 0;
-  const card = cards[currentIdx];
+  const recall = round.length ? knownCount / round.length : 0;
+  const card = cards[round[currentIdx]];
+  const missed = round.filter((_, i) => !cardResults[i]);
   const colour = markerFor(deckCourse || courseCode, courses.map(c => c.course_code));
 
   return (
@@ -397,6 +441,9 @@ export default function FlashcardsPage() {
                             </p>
                           </div>
                           <Button size="sm" onClick={() => handleStudySaved(set)} disabled={!set.cards?.length || loading} aria-label={`Study ${set.topic}`}>Study</Button>
+                          <button type="button" className={styles.iconBtn} onClick={() => setViewing(set)} disabled={!set.cards?.length} aria-label={`See the cards of ${set.topic}`} title="See the cards">
+                            <List size={18} aria-hidden="true" />
+                          </button>
                           <button type="button" className={styles.iconBtn} onClick={() => setToDelete(set)} aria-label={`Delete deck ${set.topic}`} title="Delete">
                             <Trash2 size={17} aria-hidden="true" />
                           </button>
@@ -459,8 +506,13 @@ export default function FlashcardsPage() {
               <h1 className={styles.studyTopic}>{deckTopic}</h1>
               <Button size="sm" variant="quiet" className={styles.stop} onClick={reset}>Stop studying</Button>
             </div>
-            <Stroke percent={(cardResults.length / cards.length) * 100} label="Cards rated" colour={colour} />
-            <p className={styles.small}>Card {currentIdx + 1} of {cards.length}</p>
+            <Stroke percent={(cardResults.length / round.length) * 100} label="Cards rated" colour={colour} />
+            <div className={styles.studyTop}>
+              <p className={styles.small}>Card {currentIdx + 1} of {round.length}</p>
+              {currentIdx === 0 && !isFlipped && round.length > 2 && (
+                <button type="button" className={styles.shuffle} onClick={() => setRound(shuffled(round))}><Shuffle size={15} aria-hidden="true" />Shuffle</button>
+              )}
+            </div>
           </header>
 
           <div
@@ -511,7 +563,7 @@ export default function FlashcardsPage() {
         <div className={styles.study}>
           <header>
             <h1 ref={resultsHeadingRef} tabIndex={-1} className={styles.score}>
-              <Mark value={recall} colour={colour}>You knew {knownCount} of {cards.length}</Mark>
+              <Mark value={recall} colour={colour}>You knew {knownCount} of {round.length}</Mark>
             </h1>
             <p className={styles.scoreText}>
               {deckTopic}, in {duration(elapsed)}.{' '}
@@ -519,24 +571,30 @@ export default function FlashcardsPage() {
             </p>
           </header>
           <div className={styles.actions}>
-            <Button variant="primary" onClick={restart}>Practise again</Button>
+            {missed.length > 0 && missed.length < cards.length && (
+              <Button variant="primary" onClick={() => restart(missed)}>Practise the {missed.length === 1 ? 'one' : missed.length} you missed</Button>
+            )}
+            <Button variant={missed.length > 0 && missed.length < cards.length ? 'secondary' : 'primary'} onClick={() => restart(inOrder(cards))}>
+              {wholeDeck ? 'Practise again' : 'Practise the whole deck'}
+            </Button>
             <Button onClick={reset}>Back to decks</Button>
             <span className={styles.small} role="status">{recordState === 'pending' ? 'Saving your progress…' : recordState === 'done' ? 'Progress saved.' : ''}</span>
           </div>
           {activeSetId && recordState === 'failed' && (
-            <Notice onRetry={() => void recordProgress(activeSetId, cardResults, cards.length)}>Your progress wasn’t saved.</Notice>
+            <Notice onRetry={() => void recordProgress(activeSetId, inDeckOrder(cardResults), cards.length)}>Your progress wasn’t saved.</Notice>
           )}
-          {!activeSetId && (
+          {recordState === 'lost' && <Notice tone="warn">Some of these ratings weren’t saved. Check your connection before the next round.</Notice>}
+          {!activeSetId && wholeDeck && (
             <Notice tone="warn" onRetry={handleSave} retrying={savingSet} retryLabel="Save deck">This deck isn’t saved, so this round doesn’t count yet.</Notice>
           )}
-          {knownCount < cards.length && (
+          {missed.length > 0 && (
             <section aria-labelledby="missed-title">
               <h2 id="missed-title" className={styles.sectionTitle}>Still learning</h2>
               <dl className={styles.missed}>
-                {cards.map((c, i) => !cardResults[i] && (
+                {missed.map(i => (
                   <div key={i}>
-                    <dt><StudyText text={c.question} /></dt>
-                    <dd><StudyText text={c.answer} /></dd>
+                    <dt><StudyText text={cards[i].question} /></dt>
+                    <dd><StudyText text={cards[i].answer} /></dd>
                   </div>
                 ))}
               </dl>
@@ -545,6 +603,21 @@ export default function FlashcardsPage() {
         </div>
       )}
 
+      <Modal
+        isOpen={!!viewing}
+        onClose={() => setViewing(null)}
+        title={viewing?.topic ?? ''}
+        footer={<Button variant="primary" onClick={() => { if (viewing) handleStudySaved(viewing); setViewing(null); }}>Study this deck</Button>}
+      >
+        <dl className={styles.missed}>
+          {viewing?.cards?.map((c, i) => (
+            <div key={i}>
+              <dt><StudyText text={c.question} /></dt>
+              <dd><StudyText text={c.answer} /></dd>
+            </div>
+          ))}
+        </dl>
+      </Modal>
       <Modal
         isOpen={!!toDelete}
         onClose={() => setToDelete(null)}

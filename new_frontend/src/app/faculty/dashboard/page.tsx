@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import AppShell from '@/app/components/AppShell';
+import { CourseIcon } from '@/app/components/CourseIcon';
 import { Button, ButtonLink, Empty, Loading, Notice, PageHead } from '@/app/components/ui';
 import { markerFor, markerVar } from '@/lib/markers';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -57,7 +58,7 @@ export default function FacultyDashboard() {
                 <div className={styles.courseText}>
                   <h2 className={styles.courseName}>
                     <Link href={href}>
-                      <span className={styles.swatch} style={{ background: markerVar(markerFor(c.course_code, codes)) }} aria-hidden="true" />
+                      <span className={styles.swatch} style={{ background: markerVar(markerFor(c.course_code, codes)) }}><CourseIcon icon={c.icon} /></span>
                       {c.course_name}
                     </Link>
                   </h2>

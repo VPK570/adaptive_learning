@@ -83,6 +83,18 @@ test.describe('Student Flashcards', () => {
     await expect(page.getByText('Progress saved.')).toBeVisible();
     expect(ratings).toEqual(['good', 'again']);
     expect(recorded).toMatchObject({ known_count: 1, total: 2, results: [true, false] });
+
+    // Only the missed card comes back, under its own index, and the deck's totals are left alone.
+    recorded = undefined;
+    await page.getByRole('button', { name: 'Practise the one you missed' }).click();
+    await expect(page.getByText('Card 1 of 1')).toBeVisible();
+    await expect(card).toContainText('Cost of a push?');
+    await card.press('Space');
+    await gotIt.click();
+    await expect(page.getByRole('heading', { name: 'You knew 1 of 1' })).toBeVisible();
+    await expect(page.getByText('Progress saved.')).toBeVisible();
+    expect(ratings).toEqual(['good', 'good']);
+    expect(recorded).toBeUndefined();
   });
 
   test('a topic typed while the course is still switching is kept', async ({ page }) => {

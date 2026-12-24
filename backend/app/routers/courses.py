@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.auth import get_current_user_from_request, get_user_by_email, require_role
 from app.courses import (
+    add_owner_names,
     create_course,
     delete_course,
     ensure_course_access,
@@ -31,6 +32,7 @@ async def get_course(
     course["doc_count"] = len(stats.get("documents", []))
     course["chunk_count"] = stats.get("total_chunks", 0)
     course["documents"] = stats.get("documents", [])
+    await add_owner_names([course])
     return course
 
 
@@ -50,7 +52,7 @@ async def list_courses(
         course["chunk_count"] = stats.get("chunk_count", 0)
         course["student_count"] = stats.get("student_count", 0)
         course["total_queries"] = stats.get("total_queries", 0)
-    return courses
+    return await add_owner_names(courses)
 
 
 @router.post("/courses")
@@ -73,7 +75,7 @@ async def create_new_course(
             course_code, body.course_name, body.description, body.icon,
             owner_email=owner_email,
         )
-        return new_course
+        return (await add_owner_names([new_course]))[0]
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -99,7 +101,7 @@ async def edit_course(
             course_code, body.course_name, body.description, body.icon,
             owner_email=owner_email,
         )
-        return updated
+        return (await add_owner_names([updated]))[0]
     except ValueError as e:
         raise HTTPException(404, str(e))
 

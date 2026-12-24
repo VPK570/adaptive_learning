@@ -16,10 +16,11 @@ test.describe('Student Dashboard', () => {
   });
 
   test('the enrolled courses show how much is known, and one can be opened', async ({ page }) => {
-    const [first, second] = loadRun().courses;
+    const { courses: [first, second], faculty } = loadRun();
     const courses = page.getByRole('region', { name: 'Your courses' });
     await expect(courses.getByRole('link')).toHaveCount(2, { timeout: 10000 });
     await expect(courses.getByRole('link', { name: second.name })).toContainText('Not started');
+    await expect(courses.getByRole('link', { name: second.name })).toContainText(`Taught by ${faculty.name}`);
     await courses.getByRole('link', { name: first.name }).click();
     await expect(page).toHaveURL(`/student/courses/${first.code}`);
   });
@@ -55,10 +56,51 @@ test.describe('Student Dashboard', () => {
     }
   });
 
-  test('rewards show the streak and level', async ({ page }) => {
+  test('this week and rewards show the streak and level', async ({ page }) => {
+    const week = page.getByRole('region', { name: 'This week' });
+    await expect(week.getByText(/streak/i).first()).toBeVisible({ timeout: 10000 });
+    await expect(week.getByRole('img', { name: /Studied on \d+ days? this week/ })).toBeVisible();
     const rewards = page.getByRole('region', { name: 'Your rewards' });
-    await expect(rewards.getByText(/streak/i).first()).toBeVisible({ timeout: 10000 });
     await expect(rewards.getByText(/^Level \d+$/)).toBeVisible();
+  });
+
+  test('a question typed at home is waiting in the tutor', async ({ page }) => {
+    const { code } = loadRun().courses[1];
+    const ask = page.getByRole('form', { name: 'Ask the tutor' });
+    await ask.getByLabel('Course to ask about').selectOption(code);
+    await ask.getByLabel('Your question').fill('Why do heaps need sifting?');
+    await ask.getByRole('button', { name: 'Ask the tutor' }).click();
+    await expect(page).toHaveURL(new RegExp(`/student/courses/${code}`));
+    await expect(page.getByRole('textbox', { name: 'Ask a question' })).toHaveValue('Why do heaps need sifting?');
+  });
+
+  test('an unfinished quiz can be continued', async ({ page }) => {
+    await page.route(apiPath('/quiz/open'), route => {
+      const code = new URL(route.request().url()).searchParams.get('course')!;
+      return route.fulfill({ json: { quiz_id: 'quiz_draft:x', course_code: code, topic: 'Graphs', adaptive: false, answered: 2, total: 5 } });
+    });
+    await page.reload();
+    const next = page.getByRole('region', { name: 'Do next' });
+    await expect(next.getByText('Unfinished quiz, 2 of 5 answered.')).toBeVisible({ timeout: 10000 });
+    await expect(next.getByRole('link', { name: 'Continue quiz' })).toHaveAttribute('href', /quiz=quiz_draft%3Ax/);
+  });
+
+  test('Ctrl+K finds pages and courses from the keyboard', async ({ page }) => {
+    const [course] = loadRun().courses;
+    await expect(page.getByRole('region', { name: 'Your courses' }).getByRole('link')).toHaveCount(2, { timeout: 10000 });
+    await page.keyboard.press('Control+k');
+    const box = page.getByRole('combobox', { name: /Find a page/ });
+    await expect(box).toBeFocused();
+    await box.fill('rew');
+    await expect(page.getByRole('option', { name: 'Rewards' })).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Escape');
+    await expect(box).toBeHidden();
+    await page.getByRole('button', { name: /Go to/ }).click();
+    await box.fill(course.code);
+    await expect(page.getByRole('dialog', { name: 'Go to' }).getByRole('option').first()).toContainText(course.name);
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(new RegExp(`/student/courses/${course.code}`));
+    await expect(box).toBeHidden();
   });
 
   test('sidebar nav links navigate correctly', async ({ page }) => {

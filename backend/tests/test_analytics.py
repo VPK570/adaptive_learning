@@ -169,3 +169,72 @@ async def test_question_lists_are_limited_to_the_newest(surreal_db):
     for fetch in (analytics.get_all_questions, analytics.get_unanswered_questions):
         assert [r["question"] for r in await fetch(COURSE, limit=2)] == ["q0", "q1"]
         assert len(await fetch(COURSE, limit=None)) == 4
+
+
+@pytest.mark.asyncio
+async def test_student_activity_by_day(surreal_db):
+    await enroll()
+    await _log(surreal_db, "a")
+    await _log(surreal_db, "b")
+    await _log(surreal_db, "long ago", days_ago=200)
+    await surreal_db.query("CREATE question_log CONTENT { student_id: $u, course_code: $c, topic_id: 'A', bloom_level: 1, "
+                           "is_correct: true, source: 'quiz', timestamp: time::now() }", {"u": STUDENT, "c": COURSE})
+    async with api_client() as ac:
+        stats = (await ac.get("/students/me/stats")).json()
+    today = datetime.now(timezone.utc).date().isoformat()
+    assert stats["activity"] == [{"day": today, "asked": 2, "answered": 1}]
+    assert stats["active_days"] == 2
+
+
+@pytest.mark.asyncio
+async def test_class_mastery_never_describes_one_or_two_students(surreal_db):
+    from app.courses import create_course, set_enrollments
+
+    await create_course(COURSE, "Course", "", owner_email="faculty@test.com")
+    students = [f"s{i}@test.com" for i in range(3)]
+    for s in students:
+        await set_enrollments(s, [COURSE], assigned_by="admin@test.com")
+    for s, p in zip(students, (0.9, 0.5, 0.4)):
+        await _state(surreal_db, "Stacks", 1, p, 3, email=s)
+    for s in students[:2]:
+        await _state(surreal_db, "Queues", 2, 0.8, 3, email=s)
+    await _state(surreal_db, "Stacks", 1, 0.1, 9, email="left@test.com")  # not enrolled any more
+    async with api_client("faculty@test.com", "faculty") as ac:
+        body = (await ac.get("/analytics/mastery", params={"course_code": COURSE})).json()
+    assert body["topics"] == [{"topic": "Stacks", "module_no": None, "students": 3,
+                               "mastery": pytest.approx(0.6, abs=0.005)}]
+    assert (body["hidden_topics"], body["students"], body["practising"]) == (1, 3, 3)
+    assert list(body["bloom_mastery"]) == ["1"]
+    assert not any(s in str(body) for s in students)
+    await enroll()
+    async with api_client() as ac:
+        assert (await ac.get("/analytics/mastery", params={"course_code": COURSE})).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_admin_stats_show_activity_and_what_needs_attention(surreal_db):
+    from app.courses import create_course
+
+    await create_course("EMPTY1", "Empty", "", owner_email="faculty@test.com")
+    await _log(surreal_db, "a")
+    await _log(surreal_db, "b", days_ago=9)
+    async with api_client("admin@test.com", "admin") as ac:
+        body = (await ac.get("/admin/stats")).json()
+    assert sum(body["questions_per_day"].values()) == 2
+    assert body["active_students_7d"] == 1
+    assert "EMPTY1" in body["courses_without_documents"]
+    assert isinstance(body["students_without_courses"], int)
+
+
+@pytest.mark.asyncio
+async def test_questions_csv_is_anonymous_and_not_a_formula(surreal_db):
+    await enroll()
+    await _log(surreal_db, '=HYPERLINK("http://x", "y")')
+    await _log(surreal_db, "What is a heap, really?", days_ago=1)
+    async with api_client("faculty@test.com", "faculty") as ac:
+        resp = await ac.get(f"/analytics/report/{COURSE}", params={"format": "csv"})
+    assert resp.headers["content-type"].startswith("text/csv")
+    lines = resp.text.lstrip("\ufeff").splitlines()
+    assert lines[0] == "Asked (UTC),Question,In the course" and len(lines) == 3
+    assert "\"'=HYPERLINK" in lines[1] and '"What is a heap, really?"' in lines[2]
+    assert STUDENT not in resp.text

@@ -414,6 +414,11 @@ async def test_rewards_me_and_badges(surreal_db):
     assert body["recent_events"][0]["points"] == 60
     assert len(badges.json()["badges"]) == len(BADGES)
     assert all(b["earned"] is False for b in badges.json()["badges"])
+    progress = {b["code"]: b["progress"] for b in badges.json()["badges"]}
+    assert progress["streak_7"] == {"current": 1, "target": 7}
+    assert progress["level_5"] == {"current": 60, "target": 350}
+    assert progress["quiz_10"] == {"current": 0, "target": 10}
+    assert progress["perfect_quiz"] is None and progress["first_quiz"] is None  # won in one go
 
 
 @pytest.mark.asyncio

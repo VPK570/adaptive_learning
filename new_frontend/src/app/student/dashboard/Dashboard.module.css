@@ -36,6 +36,18 @@
   text-underline-offset: 5px;
 }
 
+.courseIcon {
+  display: inline-block;
+  margin-right: 0.4em;
+  font-size: 0.85em;
+  vertical-align: -0.1em;
+}
+
+.faculty {
+  grid-column: 1;
+  font: var(--t-label);
+}
+
 .known {
   color: var(--ink-2);
   font: var(--t-label);
@@ -168,5 +180,101 @@
     grid-area: 1 / 2 / 3;
     align-self: center;
     margin: 0;
+  }
+}
+
+/* ── Ask ── */
+.ask {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  transition: border-color var(--quick);
+}
+
+.ask:hover {
+  border-color: var(--ink-2);
+}
+
+.ask:focus-within {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.ask input,
+.ask select {
+  border-color: transparent;
+}
+
+.ask input {
+  flex: 1;
+  min-width: 0;
+  font-size: 1.0625rem;
+}
+
+.ask :is(input, select):is(:hover, :focus-visible):not(:disabled) {
+  border-color: transparent;
+  outline: none;
+}
+
+.ask select {
+  width: auto;
+  max-width: 38%;
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.ask select:focus-visible {
+  background-color: var(--paper-press);
+}
+
+.ask button {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background-color: var(--action);
+  color: var(--on-action);
+}
+
+.ask button:hover {
+  background-color: var(--action-hover);
+}
+
+.unfinished {
+  margin-top: var(--s4);
+  padding-bottom: var(--s5);
+  border-bottom: 1px solid var(--rule);
+}
+
+.unfinished a {
+  margin-top: var(--s3);
+}
+
+.taskCourse {
+  display: block;
+}
+
+@media (max-width: 640px) {
+  .ask {
+    flex-wrap: wrap;
+  }
+
+  .ask input {
+    flex-basis: 100%;
+  }
+
+  .ask select {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .ask button {
+    margin-left: auto;
   }
 }

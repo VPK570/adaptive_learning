@@ -36,7 +36,8 @@ _CLEANUP_TABLES = ("enrollment", "course", "text_chunk", "image_chunk", "chat_me
                    "question_log", "document", "curriculum_chunk", "course_topic", "user", "chat_image",
                    "course_module", "course_outcome", "curriculum_draft", "curriculum_extract_cache",
                    "learning_event", "llm_call", "reward_event", "student_reward", "user_badge", "quiz_draft", "learner_profile",
-                   "project", "project_member", "notification", "question_paper")
+                   "project", "project_member", "notification", "question_paper",
+                   "unit", "exam", "unit_progress", "highlight", "study_time", "study_clock")
 
 
 @pytest.fixture(autouse=True)

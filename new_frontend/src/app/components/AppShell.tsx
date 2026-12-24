@@ -1,16 +1,18 @@
 "use client";
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   BarChart2, ChevronLeft, FileText, FolderKanban, House, KeyRound, Layers, Library, ListChecks, LogOut, Medal,
-  Highlighter, Users, type LucideIcon,
+  Highlighter, Search, UserRound, Users, type LucideIcon,
 } from 'lucide-react';
 import AvatarOrInitials from './AvatarOrInitials';
+import CommandPalette from './CommandPalette';
 import Logo from './Logo';
 import ThemePicker from './ThemePicker';
 import { useAuthStore } from '@/lib/store/authStore';
 import { useCollabEnabled } from '@/lib/api/collab';
+import { useOnline } from '@/lib/useOnline';
 import styles from './AppShell.module.css';
 
 export type Role = 'student' | 'faculty' | 'admin';
@@ -58,6 +60,19 @@ export default function AppShell({ children, role, nav, back, fill = false }: {
     : NAV[role];
   const name = user?.name || user?.email || 'You';
   const profileHref = `/${role}/profile`;
+  const online = useOnline();
+  const [finding, setFinding] = useState(false);
+
+  // Ctrl+K (or ⌘K) from anywhere, except over an open dialog.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'k' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      if (!document.querySelector('[role="dialog"]')) setFinding(open => !open);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   return (
     <div className={`${styles.board} ${fill ? styles.fill : ''}`}>
@@ -68,6 +83,12 @@ export default function AppShell({ children, role, nav, back, fill = false }: {
           <Logo size={30} />
           <span>Vbook LM</span>
         </Link>
+
+        <button type="button" className={styles.find} onClick={() => setFinding(true)} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
+          <Search size={18} aria-hidden="true" />
+          <span>Go to…</span>
+          <kbd aria-hidden="true">Ctrl K</kbd>
+        </button>
 
         <nav className={styles.nav} aria-label="Primary">
           <ul className={styles.navList}>
@@ -107,9 +128,20 @@ export default function AppShell({ children, role, nav, back, fill = false }: {
               {back.label}
             </Link>
           )}
+          {!online && !fill && (
+            <p className={styles.offline} role="status">You’re offline. What’s on screen may be out of date, and nothing new is saved until you reconnect.</p>
+          )}
           {children}
         </div>
       </main>
+
+      {finding && (
+        <CommandPalette
+          role={role}
+          pages={[...items, { label: 'Profile', href: profileHref, icon: UserRound }]}
+          onClose={() => setFinding(false)}
+        />
+      )}
     </div>
   );
 }

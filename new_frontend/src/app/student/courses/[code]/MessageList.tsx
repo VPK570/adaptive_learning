@@ -11,7 +11,7 @@ import styles from './CourseDetail.module.css';
 /** The scrolling conversation: loading, failed, empty, or the messages themselves. */
 export default function MessageList({
   sessionId, messages, loading, historyError, onRetryHistory, streaming, limitedUntil,
-  feedbackLoading, starters, findDocument, onFeedback, onOpenSource, onRegenerate, onChip,
+  feedbackLoading, starters, findDocument, onFeedback, onOpenSource, onRegenerate, onEdit, onChip,
 }: {
   sessionId: string | null;
   messages: Msg[];
@@ -27,6 +27,7 @@ export default function MessageList({
   onFeedback: (msgId: string | number, helpful: boolean) => void;
   onOpenSource: (path: string, page?: number) => void;
   onRegenerate: () => void;
+  onEdit: (text: string) => void;
   onChip: (text: string) => void;
 }) {
   const { scrollRef, contentRef, atBottom, onScroll, stick } = useStickToBottom();
@@ -53,6 +54,7 @@ export default function MessageList({
             </div>
           ) : (
             messages.map((msg, idx) => {
+              const isLastQuestion = msg.id === lastQuestionId && messages[messages.length - 1].role === 'assistant';
               const isLastAnswer = idx === messages.length - 1 && msg.role === 'assistant';
               return (
                 <ChatMessage
@@ -65,6 +67,7 @@ export default function MessageList({
                   onFeedback={onFeedback}
                   onOpenSource={onOpenSource}
                   onRegenerate={isLastAnswer && !streaming ? onRegenerate : undefined}
+                  onEdit={isLastQuestion && !streaming ? onEdit : undefined}
                   onChip={isLastAnswer && !streaming ? onChip : undefined}
                 />
               );

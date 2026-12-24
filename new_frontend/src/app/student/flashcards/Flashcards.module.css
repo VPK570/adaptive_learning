@@ -227,3 +227,18 @@
   flex-shrink: 0;
   white-space: nowrap;
 }
+
+.shuffle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: var(--r-control);
+  color: var(--link);
+  font: var(--t-label);
+}
+
+.shuffle:hover {
+  background-color: var(--paper-press);
+}

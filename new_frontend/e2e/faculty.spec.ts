@@ -44,7 +44,7 @@ test.describe('Faculty Dashboard', () => {
     }
   });
 
-  test('a course can be renamed, and deleted by typing its code', async ({ page }) => {
+  test('a course can be renamed and given an icon, and deleted by typing its code', async ({ page }) => {
     const id = uniqueId().toUpperCase();
     const course = { code: `E2D${id}`.slice(0, 20), name: `E2E Short-lived ${id}` };
     const { token } = loadRun().faculty;
@@ -54,8 +54,13 @@ test.describe('Faculty Dashboard', () => {
       await page.getByRole('button', { name: `Edit ${course.name}` }).click();
       const edit = page.getByRole('dialog', { name: `Edit ${course.code}` });
       await edit.getByLabel('Course name').fill(`${course.name} again`);
+      await expect(edit.getByRole('radio', { name: 'General' })).toBeChecked();
+      await edit.getByRole('radio', { name: 'Physics' }).check({ force: true });
       await edit.getByRole('button', { name: 'Save' }).click();
       await expect(page.getByText('Course saved')).toBeVisible();
+      await page.getByRole('button', { name: `Edit ${course.name} again` }).click();
+      await expect(edit.getByRole('radio', { name: 'Physics' })).toBeChecked();
+      await edit.getByRole('button', { name: 'Cancel' }).click();
 
       await page.getByRole('button', { name: `Delete ${course.name} again` }).click();
       const dialog = page.getByRole('dialog', { name: `Delete ${course.code}?` });

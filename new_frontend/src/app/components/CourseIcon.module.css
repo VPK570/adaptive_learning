@@ -1,0 +1,51 @@
+.picker {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.picker > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.picker > div label {
+  position: relative;
+  cursor: pointer;
+}
+
+.picker input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.picker span {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-control);
+  color: var(--ink-2);
+}
+
+.picker label:hover span {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.picker input:checked + span {
+  background-color: var(--paper-press);
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+  color: var(--ink);
+}
+
+.picker input:focus-visible + span {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}

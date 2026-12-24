@@ -1,10 +1,18 @@
-import styles from './Analytics.module.css';
+import { utcDays } from '@/lib/days';
+import styles from './DayChart.module.css';
+
+function label(key: string, withWeekday: boolean): string {
+  return new Date(key).toLocaleDateString(undefined, { timeZone: 'UTC', month: 'short', day: 'numeric', ...(withWeekday && { weekday: 'short' }) });
+}
 
 /** Questions per day as columns. Only the peak is labelled; the rest show on hover, and in the table. */
-export default function DayChart({ days, label }: {
-  days: { key: string; count: number }[];
-  label: (key: string, withWeekday: boolean) => string;
+export default function DayChart({ perDay, last }: {
+  /** UTC day -> questions. */
+  perDay: Record<string, number>;
+  /** How many days to show, up to today. */
+  last: number;
 }) {
+  const days = utcDays(last).map(key => ({ key, count: perDay[key] ?? 0 }));
   const max = Math.max(...days.map(d => d.count), 1);
   const peak = days.findIndex(d => d.count === max);
   const dense = days.length > 10;

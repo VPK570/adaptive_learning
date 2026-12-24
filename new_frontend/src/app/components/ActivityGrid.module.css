@@ -1,0 +1,96 @@
+.figure {
+  display: grid;
+  gap: var(--s3);
+  max-width: 340px;
+}
+
+.grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.week {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  align-content: start;
+}
+
+.month {
+  height: 18px;
+  overflow: visible;
+  color: var(--ink-2);
+  font: 400 0.75rem/1 var(--font-ui);
+  white-space: nowrap;
+}
+
+/* The chart colour, not the highlighter: this is time spent, not what is known. */
+.day {
+  display: block;
+  aspect-ratio: 1;
+  border-radius: 3px;
+  background-color: var(--paper-press);
+}
+
+.day[data-level='1'] { background-color: color-mix(in oklab, var(--chart) 35%, var(--paper)); }
+.day[data-level='2'] { background-color: color-mix(in oklab, var(--chart) 58%, var(--paper)); }
+.day[data-level='3'] { background-color: color-mix(in oklab, var(--chart) 80%, var(--paper)); }
+.day[data-level='4'] { background-color: var(--chart); }
+
+.caption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s1) var(--s4);
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.scale {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.scale .day {
+  width: 12px;
+}
+
+.scale .day:first-of-type { margin-left: 3px; }
+.scale .day:last-of-type { margin-right: 3px; }
+
+.strip {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  max-width: 280px;
+}
+
+.stripDay {
+  display: grid;
+  gap: 6px;
+  color: var(--ink-2);
+  font: var(--t-small);
+  text-align: center;
+}
+
+.stripDay .day {
+  border-radius: 6px;
+}
+
+.stripDay[data-today] {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.stripDay[data-today] .day {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.stripDay[data-future] .day {
+  background: none;
+  border: 1.5px dashed var(--rule);
+}

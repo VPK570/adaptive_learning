@@ -75,6 +75,12 @@
   overflow-wrap: anywhere;
 }
 
+.courseIcon {
+  display: inline-block;
+  margin-right: 0.4em;
+  vertical-align: -0.12em;
+}
+
 .known {
   margin-top: 6px;
   color: var(--ink-2);
@@ -714,4 +720,55 @@ button.sourceChip:hover {
 /* The code stands in until the name arrives. */
 .waiting {
   color: var(--ink-3);
+}
+
+.sessionSearch {
+  margin: var(--s2) 0;
+}
+
+.noMatch {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.editBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  margin: 4px 0 -4px -6px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.editBtn:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.edit {
+  display: grid;
+  gap: var(--s2);
+  align-self: flex-end;
+  width: min(100%, 60ch);
+}
+
+.edit textarea {
+  resize: vertical;
+}
+
+.edit > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s2);
+}
+
+.edit .hint {
+  flex: 1;
+  min-width: 12em;
 }

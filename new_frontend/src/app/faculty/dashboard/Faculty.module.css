@@ -19,12 +19,15 @@
 
 /* The highlighter colour students see for this course. */
 .swatch {
-  display: inline-block;
-  width: 0.85em;
-  height: 0.85em;
-  margin-right: 0.45em;
-  border-radius: 3px;
-  vertical-align: -0.06em;
+  display: inline-grid;
+  place-items: center;
+  width: 1.6em;
+  height: 1.6em;
+  margin-right: 0.5em;
+  border-radius: var(--r-control);
+  color: var(--ink);
+  font-size: 0.8em;
+  vertical-align: -0.35em;
 }
 
 .code {

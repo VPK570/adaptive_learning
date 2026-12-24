@@ -42,6 +42,8 @@ export interface Course {
   description: string;
   icon: string;
   owner_email?: string | null;
+  /** The faculty's name; null when the course has no faculty. */
+  owner_name?: string | null;
   doc_count?: number;
   chunk_count?: number;
   created_at?: string;
@@ -125,6 +127,25 @@ export interface GuardrailLog {
   per_student: { student: string; off_subject: number }[];
 }
 
+export type StudyActivity = 'reading' | 'chat' | 'flashcards' | 'quiz';
+
+/** Active study time per course, most studied first. */
+export interface StudyTime {
+  /** First UTC day counted (YYYY-MM-DD). */
+  since: string;
+  courses: { course_code: string; seconds: number; activities: Record<StudyActivity, number> }[];
+}
+
+/** Where in the notes a card or question came from. */
+export interface NoteSource {
+  /** Changes when the file is uploaded again; `document` (its title) doesn't. */
+  document_id: string;
+  document: string;
+  page: number;
+  /** Only when it was found word for word in the notes. */
+  quote?: string;
+}
+
 // Quiz
 export interface QuizQuestion {
   question: string;
@@ -136,6 +157,8 @@ export interface QuizQuestion {
   is_correct?: boolean;
   bloom_level?: number;
   q_index?: number;
+  /** Absent until the question is answered, and on quizzes made before it was recorded. */
+  source?: NoteSource | null;
   /** Time on the question in ms (from showing it to answering), as recorded by the server. */
   latency_ms?: number | null;
 }
@@ -156,6 +179,7 @@ export interface AnswerResult {
   is_correct: boolean;
   correct_index: number;
   explanation: string;
+  source: NoteSource | null;
 }
 
 export interface SaveQuizResponse {
@@ -243,6 +267,7 @@ export interface Flashcard {
   question: string;
   answer: string;
   bloom_level?: number;
+  source?: NoteSource;
 }
 
 export interface FlashcardRequest {
@@ -466,6 +491,20 @@ export interface StudentStats {
   total_quizzes: number;
   current_streak: number;
   active_days: number;
+  /** The last 12 weeks' days (UTC) with any studying, oldest first. */
+  activity: { day: string; asked: number; answered: number }[];
+}
+
+/** Averages over the class; topics practised by fewer than `min_students` are only counted. */
+export interface ClassMastery {
+  course_code: string;
+  students: number;
+  /** Null when it is one or two students. */
+  practising: number | null;
+  min_students: number;
+  topics: { topic: string; module_no: number | null; students: number; mastery: number }[];
+  hidden_topics: number;
+  bloom_mastery: Record<number, number>;
 }
 
 export interface StudentCourseMap {
@@ -593,6 +632,8 @@ export interface RewardSummary {
 }
 
 export interface BadgeInfo extends NewBadge {
+  /** Only on badges earned step by step, and not earned yet. */
+  progress: { current: number; target: number } | null;
   earned: boolean;
   earned_at: string | null;
 }

@@ -148,3 +148,25 @@
   gap: var(--s2);
   margin-top: var(--s4);
 }
+
+.docOpen {
+  padding: 0;
+  text-align: left;
+}
+
+.docOpen:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.docSearch {
+  margin-top: var(--s3);
+}
+
+.docText + .iconBtn {
+  flex-shrink: 0;
+}
+
+button.delete {
+  color: var(--bad);
+}

@@ -3,6 +3,7 @@ import csv
 import io
 import logging
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -404,6 +405,7 @@ USER_SCOPED_TABLES = (
     ("user_id", (
         "chat_message", "chat_image", "query_log", "quiz", "quiz_draft", "flashcard_set", "llm_call",
         "reward_event", "student_reward", "user_badge",
+        "unit_progress", "highlight", "study_time", "study_clock",
     )),
     ("student_id", (
         "enrollment", "knowledge_state", "question_log", "learner_profile", "learning_event",
@@ -589,7 +591,26 @@ async def platform_stats():
     conv_result = await db.query("SELECT count() AS total FROM (SELECT session_id FROM chat_message GROUP BY session_id) GROUP ALL")
     conv_count = conv_result[0]["total"] if conv_result else 0
 
+    since = datetime.now(timezone.utc) - timedelta(days=13)
+    per_day = await db.query(
+        "SELECT time::format(timestamp, '%Y-%m-%d') AS day, count() AS n FROM query_log "
+        "WHERE timestamp >= $since GROUP BY day", {"since": since.replace(hour=0, minute=0, second=0, microsecond=0)}) or []
+    active = await db.query(
+        "RETURN array::len(array::union("
+        "(SELECT VALUE user_id FROM query_log WHERE timestamp > time::now() - 7d GROUP BY user_id), "
+        "(SELECT VALUE student_id FROM question_log WHERE timestamp > time::now() - 7d GROUP BY student_id)))")
+    # What needs an administrator: courses students can't use yet, students with nothing to open.
+    empty = await db.query(
+        "SELECT VALUE course_code FROM course WHERE course_code NOT IN (SELECT VALUE course_code FROM document)") or []
+    unassigned = await db.query(
+        "SELECT count() AS total FROM user WHERE role = 'student' "
+        "AND email NOT IN (SELECT VALUE student_id FROM enrollment) GROUP ALL") or []
+
     return {
+        "questions_per_day": {r["day"]: r["n"] for r in per_day},
+        "active_students_7d": active if isinstance(active, int) else (active or [0])[0],
+        "courses_without_documents": sorted(empty),
+        "students_without_courses": unassigned[0]["total"] if unassigned else 0,
         "total_users": user_count,
         "total_courses": course_count,
         "total_documents": doc_count,

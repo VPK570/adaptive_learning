@@ -85,6 +85,40 @@
   color: var(--ink);
 }
 
+.badges li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.toGo {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  margin-top: 6px;
+}
+
+.toGo progress {
+  appearance: none;
+  width: min(220px, 60%);
+  height: 8px;
+  border: none;
+  border-radius: 4px;
+  overflow: hidden;
+  background-color: var(--paper-press);
+}
+
+.toGo progress::-webkit-progress-bar {
+  background-color: var(--paper-press);
+}
+
+.toGo progress::-webkit-progress-value {
+  background-color: var(--chart);
+}
+
+.toGo progress::-moz-progress-bar {
+  background-color: var(--chart);
+}
+
 .badgeName {
   font: var(--t-strong);
 }

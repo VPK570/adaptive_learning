@@ -12,8 +12,14 @@ test.describe('Student Progress', () => {
     for (const { name } of loadRun().courses) await expect(page.getByRole('radio', { name })).toBeAttached();
   });
 
-  test('weak topics section renders', async ({ page }) => {
-    await expect(page.getByRole('heading', { name: 'Weak topics' })).toBeVisible({ timeout: 10000 });
+  test('kinds of question and activity are shown', async ({ page }) => {
+    await page.route(apiPath('/analytics/me'), route => route.fulfill({ json: { bloom_mastery: { 1: 0.8, 3: 0.25 } } }));
+    await page.reload();
+    const levels = page.getByRole('region', { name: 'By kind of question' });
+    await expect(levels.getByRole('progressbar', { name: 'Apply questions' })).toHaveAttribute('aria-valuenow', '25', { timeout: 10000 });
+    await expect(levels.getByRole('link', { name: 'Apply' })).toHaveAttribute('href', /level=3/);
+    await expect(levels.getByText('New')).toHaveCount(4);
+    await expect(page.getByRole('img', { name: /Studied on \d+ days? in the last 12 weeks/ })).toBeVisible();
   });
 
   test('the study plan says why each step matters', async ({ page }) => {

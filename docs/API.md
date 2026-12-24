@@ -206,7 +206,7 @@ Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answe
 
 **`POST /quiz/answer`**
 
-Body `{quiz_id, q_index, answer_index, latency_ms?}`. Grades one question and reveals its key and explanation. `quiz_id` must be a `quiz_draft:*` attempt (a saved `quiz:*` id gets `409`: start a retake first). The first answer to each question is locked (first attempts and retakes alike, so a revealed key can't be used to change it) and logged once as a `quiz_question_answered` learning event with its time (`latency_ms`: the client-measured time on the question, clamped to 0–600000, or the server-measured time since the previous answer when none was sent; `server_latency_ms`: the server's own measure). Earns no XP by itself: XP comes from the graded save.
+Body `{quiz_id, q_index, answer_index, latency_ms?}`. Grades one question and reveals its key, explanation and `source` (same shape as on flashcards; `null` when unknown). No response carries a question's source before it is answered. `quiz_id` must be a `quiz_draft:*` attempt (a saved `quiz:*` id gets `409`: start a retake first). The first answer to each question is locked (first attempts and retakes alike, so a revealed key can't be used to change it) and logged once as a `quiz_question_answered` learning event with its time (`latency_ms`: the client-measured time on the question, clamped to 0–600000, or the server-measured time since the previous answer when none was sent; `server_latency_ms`: the server's own measure). Earns no XP by itself: XP comes from the graded save.
 
 **`GET /quiz/saved`**
 
@@ -245,7 +245,7 @@ The student's latest unsaved quiz (`quiz_draft`) in a course from the last 24 ho
 
 **`GET /quiz/open/{quiz_id}`**
 
-Load an unsaved quiz to resume it (owner only, else 404). Same fields as above plus `questions`: answered ones carry `user_answer_index`, `is_correct`, `correct_index`, `explanation` and `latency_ms`; unanswered ones carry no key or explanation.
+Load an unsaved quiz to resume it (owner only, else 404). Same fields as above plus `questions`: answered ones carry `user_answer_index`, `is_correct`, `correct_index`, `explanation`, `source` and `latency_ms`; unanswered ones carry no key, explanation or source.
 
 **`DELETE /quiz/open/{quiz_id}`**
 
@@ -280,14 +280,17 @@ Response: JSON array (each includes `bloom_level`):
   {
     "question": "What is a K-map?",
     "answer": "A graphical method to simplify boolean expressions...",
-    "bloom_level": 2
+    "bloom_level": 2,
+    "source": {"document_id": "document:abc", "document": "DLD Notes.pdf", "page": 12, "quote": "a graphical method to simplify"}
   }
 ]
 ```
 
+`source` is where in the notes the card came from. `quote` is only there when it was found word for word in the passage the model named; `source` is missing when the model named no passage, and on decks made before it was recorded. `document_id` changes when a file is uploaded again; `document` (its title) doesn't.
+
 **`POST /flashcards/save`**
 
-Save a generated flashcard set for the current user.
+Save a generated flashcard set for the current user. Each card's `source` is checked against the course's notes again: an unknown document or page drops it, a quote that isn't on that page drops the quote.
 
 **`GET /flashcards/saved`**
 
@@ -344,7 +347,7 @@ Actions that earn XP return a summary: `{xp_awarded, xp_total, level, streak_day
 
 **`GET /rewards/me?course_code=`** (students) — `xp_total`, `level`, `xp_into_level`, `xp_for_next_level`, `progress`, `streak_days`, `best_streak`, `active_today`, `xp_today`, `daily_cap`, earned `badges`, `badges_total`, `recent_events`.
 
-**`GET /rewards/badges?course_code=`** (students) — the 10-badge catalog with `earned` / `earned_at`.
+**`GET /rewards/badges?course_code=`** (students) — the 10-badge catalog with `earned` / `earned_at`, and `progress` (`{current, target}`) on unearned badges that are reached step by step.
 
 **`GET /rewards/leaderboard?course_code=&period=week|all`** (anyone with access to the course) — top 20 by XP (`week` = since Monday 00:00 UTC). Entries are `{rank, display_name, xp, is_me}` plus `me` (the caller's own entry, even outside the top 20) and `participants`. No opt-out. `display_name` is the account's name; when the account has no real name (the stored name is the email, its local part, or contains `@`), it is `Student NNNN`, from a hash of the account's random id. Emails and anything derived from them are never returned.
 
@@ -396,7 +399,7 @@ Courses have an `owner_email` (the faculty member who created it; admin-created 
 
 **`GET /courses`**
 
-List courses visible to the caller with stats (document count, chunk count, enrolled student count, total queries).
+List courses visible to the caller with stats (document count, chunk count, enrolled student count, total queries). `owner_name` is the faculty's name, or `null` when the course has no faculty (also on the single course, create and update).
 
 **`GET /courses/{course_code}`**
 
@@ -408,7 +411,9 @@ Response:
   "course_code": "BAECE102",
   "course_name": "Digital Logic Design",
   "description": "...",
-  "icon": "🔌",
+  "icon": "circuit",
+  "owner_email": "faculty@test.com",
+  "owner_name": "Asha Rao",
   "doc_count": 5,
   "chunk_count": 342,
   "documents": [
@@ -441,9 +446,11 @@ Request body:
   "course_code": "CSET101",
   "course_name": "Programming Fundamentals",
   "description": "Intro to programming using Python",
-  "icon": "🐍"
+  "icon": "code"
 }
 ```
+
+`icon` (up to 10 characters) is a name from the icon picker (`new_frontend/src/app/components/CourseIcon.tsx`). An emoji also works; anything else shows as a book.
 
 **`PUT /courses/{course_code}`**
 
@@ -454,7 +461,7 @@ Request body:
 {
   "course_name": "Updated Name",
   "description": null,
-  "icon": "📘"
+  "icon": "chart"
 }
 ```
 
@@ -563,9 +570,15 @@ Get unanswered/hard questions, newest first, at most 500. Query param: `course_c
 
 Get curriculum coverage metrics. Query param: `course_code`. Requires `faculty` or `admin` role.
 
+**`GET /analytics/mastery`**
+
+How well the class knows each topic it has practised, weakest first. Query param: `course_code`. Requires `faculty` or `admin` role.
+
+Averages only: `topics` (`{topic, module_no, students, mastery}`) and `bloom_mastery` leave out anything practised by fewer than `min_students` (3) students. Those topics are counted in `hidden_topics`, and `practising` is `null` while only one or two students have practised.
+
 **`GET /analytics/report/{course_code}`**
 
-Download a JSON analytics report attachment (`analytics`, `document_coverage`, `topic_coverage`, `unanswered_questions`). Requires `faculty` or `admin` role.
+Download a JSON analytics report attachment (`analytics`, `document_coverage`, `topic_coverage`, `unanswered_questions`). With `format=csv`: every question asked in the course (time, text, in the course or not), without who asked it. Requires `faculty` or `admin` role.
 
 **`GET /analytics/gaps`**
 
@@ -601,7 +614,26 @@ Response:
   "courses": [...],
   "total_quizzes": 8,
   "current_streak": 3,
-  "active_days": 12
+  "active_days": 12,
+  "activity": [{"day": "2026-12-23", "asked": 2, "answered": 10}]
+}
+```
+
+`activity`: the last 84 UTC days with any studying, oldest first (`asked` = questions to the tutor, `answered` = quiz and flashcard answers).
+
+**`POST /students/me/study-time`**
+
+Students only. The page reports active time: `{"course_code": "BAECE102", "activity": "chat", "seconds": 30}` (`activity`: `reading`, `chat`, `flashcards` or `quiz`). The seconds are taken to end now; at most 60 count per report, and time already counted for this student in any course is left out, so two open tabs count once. Returns `{"added": 30}`. `403` if not enrolled.
+
+**`GET /students/me/study-time?days=7`**
+
+Students only: your own active time over the last `days` UTC days (1–366, today included), most studied course first.
+
+```json
+{
+  "since": "2026-12-18",
+  "courses": [{"course_code": "BAECE102", "seconds": 5400,
+               "activities": {"reading": 0, "chat": 3600, "flashcards": 600, "quiz": 1200}}]
 }
 ```
 
@@ -648,7 +680,7 @@ Requires auth. Returns `{"enabled": bool, "max_members": int}`. The other collab
 
 **`GET /admin/stats`**
 
-Get platform-wide statistics. Requires admin role.
+Get platform-wide statistics. Requires admin role. Besides the totals: `questions_per_day` (last 14 UTC days), `active_students_7d`, `courses_without_documents` (course codes) and `students_without_courses` (a count).
 
 **`GET /admin/metrics`**
 

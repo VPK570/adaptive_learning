@@ -5,6 +5,7 @@ import Modal from '@/app/components/Modal';
 import { coursesApi } from '@/lib/api/courses';
 import { useToast } from '@/app/components/ToastContext';
 import { getErrorMessage } from '@/lib/errors';
+import { CourseIconPicker } from '@/app/components/CourseIcon';
 import FormField from '@/app/components/FormField';
 import { Button, Notice } from '@/app/components/ui';
 import fieldStyles from '@/app/components/FormField.module.css';
@@ -33,6 +34,7 @@ export default function AddCourseModal({ isOpen, onClose, onSuccess, owners }: {
   const [courseCode, setCourseCode] = useState('');
   const [courseName, setCourseName] = useState('');
   const [description, setDescription] = useState('');
+  const [icon, setIcon] = useState('book');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [touched, setTouched] = useState(false);
@@ -52,6 +54,7 @@ export default function AddCourseModal({ isOpen, onClose, onSuccess, owners }: {
     setCourseCode('');
     setCourseName('');
     setDescription('');
+    setIcon('book');
     setOwnerEmail('');
     setError('');
     setTouched(false);
@@ -79,6 +82,7 @@ export default function AddCourseModal({ isOpen, onClose, onSuccess, owners }: {
         course_code: code.toUpperCase(),
         course_name: courseName.trim(),
         description: description.trim(),
+        icon,
         ...(owners && ownerEmail ? { owner_email: ownerEmail } : {}),
       });
       showToast('Course added', 'success');
@@ -145,6 +149,7 @@ export default function AddCourseModal({ isOpen, onClose, onSuccess, owners }: {
             {showErr(descError) || `${description.length} of ${MAX_DESCRIPTION} characters`}
           </span>
         </div>
+        <CourseIconPicker value={icon} onChange={setIcon} />
         {owners && (
           <div>
             <label htmlFor={ownerId} className={fieldStyles.label}>Owner</label>

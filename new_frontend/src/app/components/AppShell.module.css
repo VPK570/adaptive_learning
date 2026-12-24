@@ -40,10 +40,37 @@
   align-items: center;
   gap: 10px;
   align-self: flex-start;
-  margin: 0 18px 26px;
+  margin: 0 18px 20px;
   border-radius: var(--r-control);
   font: 700 1.1875rem/1 var(--font-ui);
   letter-spacing: -0.015em;
+}
+
+.find {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  margin: 0 12px 6px;
+  padding: 0 10px 0 14px;
+  border: 1px solid color-mix(in srgb, var(--chalk) 28%, transparent);
+  border-radius: var(--r-control);
+  color: var(--chalk-dim);
+  font: 400 0.9375rem/1 var(--font-ui);
+  text-align: left;
+}
+
+.find:hover {
+  background-color: var(--board-raised);
+  color: var(--chalk);
+}
+
+.find span {
+  flex: 1;
+}
+
+.find kbd {
+  font: 600 0.75rem/1 var(--font-ui);
 }
 
 .nav {
@@ -102,7 +129,7 @@
   transform: scaleY(-1);
 }
 
-.board :is(.brand, .tab, .me, .signOut):focus-visible {
+.board :is(.brand, .find, .tab, .me, .signOut):focus-visible {
   outline-color: #ffe45c;
   outline-offset: -3px;
 }
@@ -240,8 +267,22 @@
   }
 
   .foot > :not(.me),
-  .meText {
+  .meText,
+  .find :is(span, kbd) {
     display: none;
+  }
+
+  .find {
+    position: absolute;
+    top: calc(env(safe-area-inset-top) + 6px);
+    right: 64px;
+    justify-content: center;
+    width: 44px;
+    min-height: 44px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    color: var(--chalk);
   }
 
   .me {
@@ -342,5 +383,34 @@
 
   .short {
     display: block;
+  }
+}
+
+.offline {
+  padding: var(--s3) var(--s4);
+  border-radius: var(--r-block);
+  background-color: var(--warn-wash);
+  color: var(--warn);
+}
+
+/* On paper: the sheet without the board around it. */
+@media print {
+  .side {
+    display: none;
+  }
+
+  .board {
+    min-height: 0;
+    padding: 0;
+  }
+
+  .fill .sheet {
+    height: auto;
+    overflow: visible;
+  }
+
+  .page {
+    max-width: none;
+    padding: 0;
   }
 }

@@ -464,7 +464,7 @@ async def test_generated_quiz_has_no_answer_key(surreal_db):
                                 headers=headers)
             assert ans.status_code == 200, ans.text
             assert ans.json() == {"q_index": 0, "user_answer_index": 1, "is_correct": False,
-                                  "correct_index": 2, "explanation": "because c"}
+                                  "correct_index": 2, "explanation": "because c", "source": None}
             again = await ac.post("/quiz/answer", json={"quiz_id": body["quiz_id"], "q_index": 0, "answer_index": 2},
                                   headers=headers)
             assert again.json()["user_answer_index"] == 1 and again.json()["is_correct"] is False

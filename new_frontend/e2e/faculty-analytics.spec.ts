@@ -41,6 +41,18 @@ test.describe('Faculty Analytics', () => {
     await expect(gaps.getByRole('listitem').filter({ hasText: 'Tries' })).not.toContainText('Students are asking');
   });
 
+  test('what the class knows is shown as averages, weakest first', async ({ page }) => {
+    await page.route(apiPath('/analytics/mastery'), route => route.fulfill({ json: {
+      course_code: 'X', students: 12, practising: 9, min_students: 3, hidden_topics: 2, bloom_mastery: { 1: 0.7, 2: 0.4 },
+      topics: [{ topic: 'Heaps', module_no: 1, students: 5, mastery: 0.31 }, { topic: 'Sorting', module_no: 1, students: 9, mastery: 0.8 }],
+    } }));
+    await page.reload();
+    const known = page.getByRole('region', { name: 'What the class knows' });
+    await expect(known.getByRole('listitem').first()).toContainText('Heaps', { timeout: 15000 });
+    await expect(known.getByRole('listitem').first()).toContainText('31%, 5 students');
+    await expect(known.getByText(/2 more topics are not shown yet/)).toBeVisible();
+  });
+
   test('period toggle switches', async ({ page }) => {
     const period = page.getByRole('group', { name: 'Period' });
     const week = period.getByRole('button', { name: '7 days' });
