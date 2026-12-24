@@ -52,7 +52,7 @@ def build_messages(question: str, course_ctx: dict, previous_turn: str = "") -> 
         f"TOPICS: {topics[:800] or 'not stated'}\n"
         f"OUTCOMES: {outcomes[:600] or 'not stated'}\n"
         + (f"PREVIOUS STUDENT MESSAGE: {previous_turn[:300]}\n" if previous_turn else "")
-        + f"STUDENT MESSAGE: {question[:800]}"
+        + f"STUDENT MESSAGE: {question[:1500]}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 

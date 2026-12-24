@@ -9,7 +9,7 @@ import time
 from collections import Counter
 from typing import Any, AsyncGenerator, Dict
 
-from app import gatekeeper
+from app import gatekeeper, pictures
 from app.citation import cited_chunks, resolve_document_urls, strip_invalid_citations
 from app.config import settings
 from app.courses import build_course_context
@@ -314,30 +314,33 @@ class QueryEngine:
 
 
     async def _scope_gate(self, query: str, history: list[dict] | None, course_code: str, course_ctx: dict,
-                          topics: list[str] | None) -> tuple[QueryPlan, SubjectVerdict, ScopeDecision]:
+                          topics: list[str] | None, asked: str | None = None,
+                          ) -> tuple[QueryPlan, SubjectVerdict, ScopeDecision]:
         """Input-side scope layers. The planner LLM call and the L2 subject gate run concurrently;
-        the gatekeeper (L3) starts as soon as L2 lands in the gray zone, else only on disagreement."""
-        plan_task = asyncio.create_task(plan_query(query, course_ctx, history))
+        the gatekeeper (L3) starts as soon as L2 lands in the gray zone, else only on disagreement.
+        `asked` is the question with its pictures described, when it has any: that is what they judge."""
+        plan_task = asyncio.create_task(plan_query(query, course_ctx, history, asked))
+        judged = asked or query
         gk_task: asyncio.Task | None = None
         try:
             try:
-                verdict = await assess_question(query, history, course_code, course_ctx)
+                verdict = await assess_question(judged, history, course_code, course_ctx)
             except Exception as e:
                 logger.warning("subject gate failed: %s", e)
                 verdict = SubjectVerdict(reason=f"subject gate error: {e.__class__.__name__}")
             prev = previous_user_text(history)
             if verdict.zone in ("gray", "unknown") and settings.GATEKEEPER_ENABLED:
-                gk_task = asyncio.create_task(gatekeeper.classify(query, course_ctx, prev))
+                gk_task = asyncio.create_task(gatekeeper.classify(judged, course_ctx, prev))
             try:
                 plan = await plan_task
             except Exception as e:  # plan_query has its own fallback; this is belt and braces
                 logger.warning("planner failed: %s", e)
                 intent, flag = heuristic_intent(query)
-                plan = QueryPlan(intent=intent, integrity_flag=flag, search_queries=[query])
+                plan = QueryPlan(intent=intent, integrity_flag=flag, search_queries=[judged])
             if topics:
                 plan.topic = topics[0]
             if gk_task is None and settings.GATEKEEPER_ENABLED and need_gatekeeper(verdict, plan):
-                gk_task = asyncio.create_task(gatekeeper.classify(query, course_ctx, prev))
+                gk_task = asyncio.create_task(gatekeeper.classify(judged, course_ctx, prev))
             gk_label = await gk_task if gk_task is not None else None
             return plan, verdict, decide_scope(verdict, plan, gk_label, gk_task is not None)
         finally:
@@ -371,9 +374,17 @@ class QueryEngine:
         logger.info("QUERY_STREAM: course=%s query=%s", course_code, query[:100])
 
         # 1. Scope layers (L2 subject gate + planner gate + L3 gatekeeper) and the plan.
-        plan, verdict, scope = await self._scope_gate(query, history, course_code, course_ctx, topics)
+        asked: str | None = None
+        if images:
+            description, suspicious = await pictures.describe(images)
+            asked = pictures.with_description(query, description)
+            injection_signal = injection_signal or suspicious
+        judged = asked or query
+        plan, verdict, scope = await self._scope_gate(query, history, course_code, course_ctx, topics, asked)
         logger.info("PLAN: %s", plan.to_dict())
         scope_trace = {**scope.to_dict(), "subject": verdict.to_dict(), "injection_signal": injection_signal}
+        if images:
+            scope_trace["pictures"] = description
 
         base_meta = {
             "topic": plan.topic, "intent": plan.intent, "question_bloom": plan.bloom_level,
@@ -442,9 +453,9 @@ class QueryEngine:
         #    without course material; greetings/follow-ups lean on history instead.
         chunks: list[dict] = []
         if plan.intent != "meta" and not unsupported:
-            precomputed = {query: verdict.query_vector} if verdict.query_vector else None
+            precomputed = {judged: verdict.query_vector} if verdict.query_vector else None
             all_chunks = await self.rag_pipeline.retrieve_many(
-                plan.search_queries or [query], course_code=course_code, top_k=top_k,
+                plan.search_queries or [judged], course_code=course_code, top_k=top_k,
                 source_titles=source_titles, topics=topics, precomputed=precomputed,
             )
             chunks = all_chunks[: top_k * 2]
@@ -493,7 +504,7 @@ class QueryEngine:
         #     if the answer stays.
         guard_task: asyncio.Task | None = None
         if guard_intent != "meta":
-            asked = f"{previous_user_text(history)}\n{query}" if carried_intent else query
+            asked = f"{previous_user_text(history)}\n{query}" if carried_intent else judged
             guard_task = asyncio.create_task(check_output(asked, full_response, chunks, course_code, guard_intent))
         try:
             profile = await get_profile(course_code, course_ctx)

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 import uuid
@@ -5,7 +6,7 @@ import uuid
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 
-from app import chat_images
+from app import chat_images, pictures
 from app.auth import get_current_user_from_request
 from app.courses import ensure_course_access
 from app.validation import MAX_IMAGE_SIZE, sanitize_id, validate_course_code
@@ -59,6 +60,10 @@ async def upload_image(
                 if total > MAX_IMAGE_SIZE:
                     raise HTTPException(status_code=413, detail="File exceeds 5MB limit")
                 f.write(chunk)
+        try:
+            await asyncio.to_thread(pictures.check_readable, dest)
+        except pictures.UnreadablePictureError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
         record = await chat_images.create_record(image_id, user_id, course_code, safe_session, str(dest))
     except BaseException:  # too large, disk full, DB down or client gone: keep no orphan file
         dest.unlink(missing_ok=True)

@@ -142,6 +142,8 @@ class Settings:
     # Past them the documented fallbacks apply: planner heuristics, "unverified", BM25-only search.
     PLANNER_TIMEOUT: float = float(os.getenv("PLANNER_TIMEOUT", "30"))
     VERIFIER_TIMEOUT: float = float(os.getenv("VERIFIER_TIMEOUT", "45"))
+    # Describing attached pictures for the scope layers; without a description they judge the words alone.
+    PICTURE_TIMEOUT: float = float(os.getenv("PICTURE_TIMEOUT", "15"))
     QUERY_EMBED_TIMEOUT: float = float(os.getenv("QUERY_EMBED_TIMEOUT", "15"))
     # Context budget (characters) for retrieved material and history. The self-hosted model
     # runs with an 8k-token window; ~4 chars/token keeps prompt + answer inside it.

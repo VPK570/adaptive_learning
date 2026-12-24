@@ -706,7 +706,7 @@ Replace a student's course assignments. Request body: `{"course_codes": ["CSET10
 
 **`POST /chat-images`**
 
-Upload a JPEG or PNG image (max 5MB) for multimodal chat. Form fields: `file`, `session_id`, `course_code`. The caller needs access to the course, and the session must not belong to another user or course (403). Records a `chat_image` ownership row. Returns `{"image_id": "...", "url": "/chat-images/...?exp=...&sig=..."}`.
+Upload a JPEG or PNG image (max 5MB) for multimodal chat. Form fields: `file`, `session_id`, `course_code`. The caller needs access to the course, and the session must not belong to another user or course (403). A file that cannot be decoded is refused with 400. Records a `chat_image` ownership row. Returns `{"image_id": "...", "url": "/chat-images/...?exp=...&sig=..."}`.
 
 **`GET /chat-images/{session_id}/{file_name}?exp=...&sig=...`**
 
