@@ -15,6 +15,7 @@ from app.llm_calls import bind_llm_context
 from app.llm_json import safe_json_parse
 from app.note_sources import PROMPT_FIELDS, attach_sources, numbered, recheck_sources
 from app.planner import heuristic_topic
+from app.practice_items import _card_bloom, _clean_cards
 from app.provider_router import router as client
 from app.rewards import FLASHCARD_XP, award, item_key, merge_summaries
 from app.routers.quiz import is_record_id
@@ -26,32 +27,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 MAX_CARDS = 200  # FlashcardReviewRequest.card_index stops there
-MAX_CARD_TEXT = 4000
-
-
-def _card_bloom(card: dict) -> int:
-    try:
-        bloom = int(card.get("bloom_level") or 1)
-    except (TypeError, ValueError, OverflowError):
-        bloom = 1
-    return min(6, max(1, bloom))
-
-
-def _clean_cards(cards, extra: tuple[str, ...] = ()) -> list[dict]:
-    """The cards that have both a question and an answer, reduced to the fields a card has. `extra`
-    fields are kept as they came, for the caller to check."""
-    out = []
-    for card in cards if isinstance(cards, list) else []:
-        if not isinstance(card, dict):
-            continue
-        question, answer = (
-            str(card[k]).strip()[:MAX_CARD_TEXT] if isinstance(card.get(k), (str, int, float)) else ""
-            for k in ("question", "answer")
-        )
-        if question and answer:
-            out.append({"question": question, "answer": answer, "bloom_level": _card_bloom(card),
-                        **{k: card[k] for k in extra if k in card}})
-    return out
 
 
 def _card_outcomes(cards: list[dict], results: list[bool]) -> list[tuple[int, bool]]:

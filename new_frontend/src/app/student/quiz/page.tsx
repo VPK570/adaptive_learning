@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import axios from 'axios';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Check, Trash2, X } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import Combobox from '@/app/components/Combobox';
@@ -13,12 +13,13 @@ import { useToast } from '@/app/components/ToastContext';
 import { Button, ButtonLink, CoursePicker, Empty, Loading, Mark, Notice, PageHead, Stepper, Tag, ToggleChips } from '@/app/components/ui';
 import { analyticsApi } from '@/lib/api/analytics';
 import { quizApi, type SavedQuizSummary } from '@/lib/api/quiz';
+import { roadmapApi } from '@/lib/api/roadmap';
 import type { GeneratedQuiz, QuizQuestion } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
-import { curriculumQuery, reviewQueueQuery, setUrlParams, useCourseChoice, useCourses } from '@/lib/queries';
+import { curriculumQuery, reviewQueueQuery, roadmapHref, roadmapQuery, setUrlParams, useCourseChoice, useCourses } from '@/lib/queries';
 import { refreshRewards, rewardsText } from '@/lib/rewards';
-import { askHref, BLOOM_LEVELS, bloomName, duration, friendlyDate, MAX_TOPIC_LENGTH } from '@/lib/study';
+import { askHref, BLOOM_LEVELS, bloomName, DIFFICULTIES, difficultyName, duration, friendlyDate, MAX_TOPIC_LENGTH } from '@/lib/study';
 import { curriculumTopicOptions, findTopicOption } from '@/lib/topics';
 import { useStudyTime } from '@/lib/useStudyTime';
 import styles from './Quiz.module.css';
@@ -68,6 +69,10 @@ export default function QuizPage() {
   const { showToast } = useToast();
   const queryClient = useQueryClient();
   const searchParams = useSearchParams();
+  const router = useRouter();
+  // ?unit= is the quiz of a roadmap unit (#206): its questions are ready-made, and it goes back to the roadmap.
+  const unitId = searchParams.get('unit');
+  const roadmap = unitId ? roadmapHref(searchParams.get('course') ?? '', searchParams.get('exam'), unitId) : null;
   const topicParam = (searchParams.get('topic') || '').slice(0, MAX_TOPIC_LENGTH);
 
   // Topic and Bloom choices belong to one course; switching course drops them.
@@ -99,6 +104,8 @@ export default function QuizPage() {
   // ?quiz= is there while a quiz runs, so after a refresh it names the one to pick up.
   const [interruptedId] = useState(() => searchParams.get('quiz') || '');
   const [resuming, setResuming] = useState(!!interruptedId);
+  /** Why the quiz of a unit can't be shown: it isn't made yet, or an error. */
+  const [unitProblem, setUnitProblem] = useState<{ status?: 'making' | 'failed'; error?: string } | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const [toDelete, setToDelete] = useState<SavedQuizSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -186,7 +193,7 @@ export default function QuizPage() {
   const { data: openQuiz } = useQuery({
     queryKey: ['quiz-open', courseCode],
     queryFn: () => quizApi.latestOpen(courseCode),
-    enabled: !!courseCode && questions.length === 0,
+    enabled: !!courseCode && !unitId && questions.length === 0,
     staleTime: 10_000,
   });
 
@@ -366,6 +373,7 @@ export default function QuizPage() {
       }
       queryClient.invalidateQueries({ queryKey: ['quiz-saved', forCourse] });
       queryClient.invalidateQueries({ queryKey: ['quiz-open', forCourse] });
+      if (unitId) void queryClient.invalidateQueries({ queryKey: roadmapQuery(forCourse).queryKey });
       void refreshRewards(queryClient);
       const earned = rewardsText(res.rewards);
       showToast(earned ? `Results saved. ${earned}.` : 'Results saved. Your progress has been updated.', 'success');
@@ -398,6 +406,7 @@ export default function QuizPage() {
   };
 
   const handleExitToBuilder = useCallback(() => {
+    if (roadmap) return router.push(roadmap);
     runRef.current++;
     setConfirmExit(false);
     setQuestions([]);
@@ -412,7 +421,7 @@ export default function QuizPage() {
     setUrlParams({ quiz: null });
     // An unfinished quiz left now is offered again.
     queryClient.invalidateQueries({ queryKey: ['quiz-open'] });
-  }, [queryClient]);
+  }, [queryClient, roadmap, router]);
 
   // Pick up an unfinished quiz where it stopped; the server kept the answers so far.
   const resumeQuiz = async (id: string) => {
@@ -438,13 +447,32 @@ export default function QuizPage() {
     }
   };
 
+  /** The quiz of the unit: the server picks up the one left open, or starts another. */
+  const openUnitQuiz = async () => {
+    const forCourse = searchParams.get('course') ?? '';
+    setUnitProblem(null);
+    try {
+      const data = await roadmapApi.startQuiz(forCourse, unitId!);
+      if (data.status === 'ready') startQuiz(data, forCourse, [], null, true);
+      else setUnitProblem({ status: data.status });
+    } catch (e) {
+      setUnitProblem({ error: getErrorMessage(e, 'Couldn’t open the quiz.') });
+    }
+  };
+  useEffect(() => {
+    if (!unitId || resumeTriedRef.current) return;
+    resumeTriedRef.current = true;
+    void openUnitQuiz();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unitId]);
+
   // A refresh in the middle of a quiz lands here with ?quiz=.
   useEffect(() => {
-    if (!interruptedId || resumeTriedRef.current) return;
+    if (unitId || !interruptedId || resumeTriedRef.current) return;
     resumeTriedRef.current = true;
     void resumeQuiz(interruptedId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [interruptedId]);
+  }, [interruptedId, unitId]);
 
   const discardOpenQuiz = async (id: string) => {
     setDiscarding(true);
@@ -515,9 +543,10 @@ export default function QuizPage() {
 
   const averageTime = averageSeconds(questions);
   const correctCount = questions.filter((q) => q.is_correct).length;
-  // Score per Bloom level, when the quiz mixed them.
-  const byLevel = BLOOM_LEVELS.map(b => {
-    const own = questions.filter(item => item.bloom_level === b.value);
+  // Score per kind of question, when the quiz mixed them.
+  const kinds = unitId ? DIFFICULTIES : BLOOM_LEVELS.map(b => ({ label: b.label, levels: [b.value] }));
+  const byLevel = kinds.map(b => {
+    const own = questions.filter(item => b.levels.includes(item.bloom_level ?? 0));
     return { label: b.label, total: own.length, right: own.filter(item => item.is_correct).length };
   }).filter(b => b.total > 0);
   const scorePct = questions.length ? Math.round((correctCount / questions.length) * 100) : 0;
@@ -542,10 +571,15 @@ export default function QuizPage() {
   }, [inProgress]);
 
   return (
-    <AppShell role="student" nav="quiz">
-      {questions.length === 0 && resuming && interruptedId && <Loading label="Opening your quiz" lines={6} />}
+    <AppShell role="student" nav={roadmap ? 'home' : 'quiz'} back={roadmap ? { href: roadmap, label: 'Back to the roadmap' } : undefined}>
+      {questions.length === 0 && (unitId ? !unitProblem : resuming && interruptedId) && <Loading label="Opening your quiz" lines={6} />}
+      {questions.length === 0 && unitProblem && (unitProblem.error
+        ? <Notice onRetry={() => void openUnitQuiz()}>{unitProblem.error}</Notice>
+        : unitProblem.status === 'making'
+          ? <Empty title="The quiz is being made" action={<Button onClick={() => void openUnitQuiz()}>Check again</Button>}>This takes a few minutes.</Empty>
+          : <Empty title="The quiz isn’t ready">Something went wrong while making it. Your faculty can see this and make it again.</Empty>)}
 
-      {questions.length === 0 && !(resuming && interruptedId) && (
+      {questions.length === 0 && !unitId && !(resuming && interruptedId) && (
         <>
           <PageHead title="Quiz">Multiple-choice questions written from your course notes, with an explanation after each one.</PageHead>
 
@@ -670,7 +704,7 @@ export default function QuizPage() {
             </ol>
             <p className={styles.runMeta}>
               <span>Question {currentIndex + 1} of {questions.length}</span>
-              {bloomName(q.bloom_level) && <Tag title="Bloom’s level">{bloomName(q.bloom_level)}</Tag>}
+              {unitId ? <Tag title="Difficulty">{difficultyName(q.bloom_level)}</Tag> : bloomName(q.bloom_level) && <Tag title="Bloom’s level">{bloomName(q.bloom_level)}</Tag>}
               <span className={styles.clock}>{duration(timer)}</span>
             </p>
             {currentIndex === 0 && adaptiveReason && ADAPTIVE_REASONS[adaptiveReason] && <p className={styles.small}>{ADAPTIVE_REASONS[adaptiveReason]}</p>}
@@ -736,9 +770,10 @@ export default function QuizPage() {
           </header>
 
           <div className={styles.actions}>
-            <Button variant="primary" onClick={handlePracticeAgain} busy={retakePending} disabled={!saved || retakePending}>Retake this quiz</Button>
-            <Button onClick={handleExitToBuilder}>New quiz</Button>
-            {correctCount < questions.length && (
+            {roadmap && <ButtonLink variant="primary" href={roadmap}>Back to the roadmap</ButtonLink>}
+            <Button variant={roadmap ? 'secondary' : 'primary'} onClick={handlePracticeAgain} busy={retakePending} disabled={!saved || retakePending}>Retake this quiz</Button>
+            {!roadmap && <Button onClick={handleExitToBuilder}>New quiz</Button>}
+            {!roadmap && correctCount < questions.length && (
               <ButtonLink href={`/student/flashcards?course=${encodeURIComponent(quizCourse)}&topic=${encodeURIComponent(quizTopic)}`}>Make flashcards on this</ButtonLink>
             )}
             {saving && <span className={styles.small} role="status">Saving your results…</span>}

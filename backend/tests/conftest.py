@@ -15,7 +15,8 @@ if dotenv_path.exists():
     load_dotenv(dotenv_path)
 
 os.environ["SURREAL_NS"] = "test_ns"
-os.environ["SURREAL_DB"] = "test_db"
+# TEST_SURREAL_DB lets parts of the suite run side by side, each in its own database
+os.environ["SURREAL_DB"] = os.environ.get("TEST_SURREAL_DB") or "test_db"
 # Tests must be hermetic: fixed embedding dim (no startup provider probe),
 # in-memory rate-limit storage (no Redis), regardless of local .env
 os.environ["EMBEDDING_DIM"] = "1536"
@@ -37,7 +38,8 @@ _CLEANUP_TABLES = ("enrollment", "course", "text_chunk", "image_chunk", "chat_me
                    "course_module", "course_outcome", "curriculum_draft", "curriculum_extract_cache",
                    "learning_event", "llm_call", "reward_event", "student_reward", "user_badge", "quiz_draft", "learner_profile",
                    "project", "project_member", "notification", "question_paper",
-                   "unit", "exam", "unit_progress", "highlight", "study_time", "study_clock")
+                   "unit", "exam", "unit_progress", "highlight", "study_time", "study_clock",
+                   "unit_content", "unit_item", "unit_cards")
 
 
 @pytest.fixture(autouse=True)
@@ -54,6 +56,16 @@ def stub_embeddings(monkeypatch):
         "embed_text_batch",
         AsyncMock(side_effect=lambda texts: [[0.1] * dim for _ in texts]),
     )
+
+
+@pytest.fixture(autouse=True)
+def no_background_content(monkeypatch):
+    """Publishing a unit queues a Celery task; tests have no broker and no worker."""
+    from unittest.mock import AsyncMock
+
+    queued = AsyncMock()
+    monkeypatch.setattr("app.unit_content._enqueue", queued)
+    return queued
 
 
 @pytest.fixture(autouse=True)

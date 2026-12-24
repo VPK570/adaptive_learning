@@ -72,12 +72,17 @@ def _passage(raw: Any, chunks: list[dict]) -> dict | None:
     return chunks[number - 1] if number and number <= len(chunks) else None
 
 
+def passage_of(item: dict, chunks: list[dict]) -> dict | None:
+    """The passage a generated item says it is based on, or else the one its quote is in."""
+    quote = item.get("quote")
+    return _passage(item.get("source"), chunks) or next(
+        (c for c in chunks if find_quote(quote, c.get("text") or "")), None)
+
+
 def _locate(item: dict, chunks: list[dict]) -> dict | None:
     """The source one generated item names, still without its document id."""
     quote = item.get("quote")
-    chunk = _passage(item.get("source"), chunks)
-    if chunk is None:  # no usable number: the quote alone can still name the passage
-        chunk = next((c for c in chunks if find_quote(quote, c.get("text") or "")), None)
+    chunk = passage_of(item, chunks)
     if chunk is None:
         return None
     page, title = _page(chunk.get("page")), chunk.get("source_title")

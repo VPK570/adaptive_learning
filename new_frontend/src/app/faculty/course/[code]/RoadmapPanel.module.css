@@ -179,3 +179,64 @@
 .preview {
   height: 65vh;
 }
+
+/* ── Cards and quiz of a unit ── */
+.content {
+  display: grid;
+  gap: var(--s4);
+}
+
+.content h3 {
+  font: var(--t-heading);
+}
+
+.items {
+  list-style: none;
+}
+
+.items > li {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s4) 0;
+  border-bottom: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+
+.itemQuestion {
+  font: var(--t-strong);
+}
+
+.itemOptions {
+  padding-left: var(--s5);
+}
+
+.itemRight {
+  color: var(--good);
+  font-weight: 650;
+}
+
+.itemForm,
+.itemForm label,
+.itemForm fieldset {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+  border: none;
+}
+
+.itemForm label,
+.itemForm legend {
+  font: var(--t-label);
+}
+
+.itemOption {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.itemOption input[type='radio'] {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+}

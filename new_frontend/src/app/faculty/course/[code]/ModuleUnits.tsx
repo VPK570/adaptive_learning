@@ -13,6 +13,7 @@ import type { CourseUnits, PageRange, UnitEdit, UnitModule } from '@/lib/api/typ
 import { getErrorMessage } from '@/lib/errors';
 import { moduleName } from '@/lib/queries';
 import { mergeWithNext, moveTopic, swap } from '@/lib/units';
+import UnitContent, { ContentTag } from './UnitContent';
 import styles from './RoadmapPanel.module.css';
 
 const bare = (u: UnitEdit): UnitEdit => ({
@@ -30,6 +31,7 @@ export default function ModuleUnits({ courseCode, module, course, onSaved }: {
   const { showToast } = useToast();
   const [edited, setEdited] = useState<UnitEdit[] | null>(null);
   const [warning, setWarning] = useState(false);
+  const [content, setContent] = useState<{ id: string; title: string } | null>(null);
   const [preview, setPreview] = useState<UnitEdit | null>(null);
   const units = edited ?? module.units.map(bare);
   const change = (next: UnitEdit[]) => setEdited(next);
@@ -116,7 +118,9 @@ export default function ModuleUnits({ courseCode, module, course, onSaved }: {
               <PageRanges name={name} pages={unit.pages} documents={course.documents.map(d => d.name)} disabled={busy} onChange={pages => patch(i, { pages })} />
               <div className={styles.row}>
                 <Button size="sm" disabled={!unit.pages.length} onClick={() => setPreview(unit)}><Eye size={16} aria-hidden="true" />Preview pages</Button>
+                {saved?.status === 'published' && <Button size="sm" onClick={() => setContent(saved)}>Cards and quiz</Button>}
                 {i < units.length - 1 && <Button size="sm" variant="quiet" disabled={busy} onClick={() => change(mergeWithNext(units, i))}>Merge with the next unit</Button>}
+                {saved?.status === 'published' && <ContentTag state={saved.content} />}
               </div>
             </li>
           );
@@ -158,6 +162,9 @@ export default function ModuleUnits({ courseCode, module, course, onSaved }: {
       >
         <ul>{affected.map(u => <li key={u.id}>{u.title}, started by {students(u.started)}</li>)}</ul>
         <p>They keep what they finished: a merged unit counts as done for anyone who finished either part. Steps already done aren’t opened again for topics or pages you add.</p>
+      </Modal>
+      <Modal isOpen={content !== null} onClose={() => setContent(null)} title={content ? `Cards and quiz: ${content.title}` : ''}>
+        {content && <UnitContent courseCode={courseCode} unitId={content.id} />}
       </Modal>
       <Modal isOpen={preview !== null} onClose={() => setPreview(null)} title={preview?.title || 'Pages'}>
         {preview && <PagePreview pages={preview.pages} documents={course.documents} />}

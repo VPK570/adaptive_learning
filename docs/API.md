@@ -456,6 +456,38 @@ Students only: every module with its published units, and which modules each exa
 
 Students only: "Done reading". Opens the unit's flashcards and returns the roadmap. `403` while the unit is locked. There is no such call for flashcards and quizzes: finishing them on the server does it.
 
+**`GET /courses/{course_code}/units/{unit_id}/flashcards`**
+
+Students only: where they are in the unit's flashcards. The first call starts round 1. `403` while the step is locked. A lap is a round, or its wrong cards once more; `results` has the ratings so far.
+
+```json
+{"status": "ready", "unit": {"id": "unit:abc", "title": "Junctions"}, "lap": 0, "round": 1, "redo": false,
+ "cards": [{"question": "...", "answer": "..."}], "results": [true],
+ "wrong": 1, "round_2": {"wrong": 1, "new": 6}, "finished": false}
+```
+
+`wrong`, `round_2` and `finished` say what can come next, once the lap is over. With no cards yet the answer is `{"status": "making" | "failed", "unit": ...}`.
+
+**`POST /courses/{course_code}/units/{unit_id}/flashcards/rate`**
+
+Body `{"lap": 0, "position": 1, "known": true, "latency_ms": 2300}`: rate the next card. Returns the same as the `GET`, plus `rewards`. A card that was already rated keeps its rating. The last card of round 2 opens the quiz.
+
+**`POST /courses/{course_code}/units/{unit_id}/flashcards/next`**
+
+Body `{"after": 0, "redo": false}`: after lap 0, start round 2 (the cards that were wrong in round 1 plus new ones), or with `redo` the wrong cards of that lap again.
+
+**`POST /courses/{course_code}/units/{unit_id}/quiz`**
+
+Students only: the quiz of the unit, in the format of `GET /quiz/open/{quiz_id}` plus `status`. Picks up the one left open, else starts an attempt. Answer and save it with `/quiz/answer` and `/quiz/save`; saving it with every question answered opens the next unit, whatever the score.
+
+**`GET` / `POST /courses/{course_code}/units/{unit_id}/content`**
+
+Faculty and admins: the unit's shared cards and questions with their answers and sources, and `status` (`none`, `making`, `ready`, `failed` with an `error`). `outdated` means the unit's topics or pages were changed since. `POST` makes everything again in the background and replaces it (`202`).
+
+**`PUT` / `DELETE /courses/{course_code}/units/{unit_id}/items/{item_id}`**, **`POST .../items/{item_id}/remake`**
+
+Change, remove or replace one card (`question`, `answer`) or question (`question`, `options`, `correct_index`, `explanation`). Returns the unit's content. Students who have already begun keep the version they had. `422` for something unusable, or the last card or question of a unit.
+
 **`GET /courses/{course_code}/units`**
 
 Faculty (own courses) and admins: all units per module, drafts included, with `started` (students who have finished a step), the topics in no unit (`topics_not_in_a_unit`), those the notes don't cover (`topics_without_notes`), and where each topic is in the notes (`topic_pages`). The calls below that change units return the same.
@@ -477,7 +509,7 @@ Replace a module's units, in the given order. `id: null` makes a new unit. Progr
 
 **`POST /courses/{course_code}/modules/{module_no}/publish`**
 
-Show a module's units to students. `422` if there are none or one has no pages to read.
+Show a module's units to students, and make cards and a quiz in the background for those that have none. `422` if there are none or one has no pages to read.
 
 **`GET /courses/{course_code}/exams`** and **`PUT /courses/{course_code}/exams/{name}`**
 
