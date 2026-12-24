@@ -24,6 +24,7 @@ yarn-error.log*
 # Environment
 .env
 .env.local
+.env.before-*
 .env.*.local
 *.pem
 !*.env.example

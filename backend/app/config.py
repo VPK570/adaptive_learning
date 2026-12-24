@@ -14,6 +14,9 @@ def get_settings() -> "Settings":
 
 class Settings:
     ENV: str = os.getenv("ENV", "development").lower()
+    # student/faculty/admin@test.com with the password from the README. Off unless asked for: a server
+    # whose ENV was never set must not get a public admin account.
+    CREATE_DEV_USERS: bool = os.getenv("CREATE_DEV_USERS", "false").lower() == "true"
     ALLOW_SELF_REGISTRATION: bool = os.getenv("ALLOW_SELF_REGISTRATION", "false").lower() == "true"
     # Collaboration features ported from VIT Collab Hub (projects, teams, notifications). Off by default.
     COLLAB_ENABLED: bool = os.getenv("COLLAB_ENABLED", "false").lower() == "true"
@@ -204,7 +207,7 @@ class Settings:
                     explicit or "same-origin requests",
                 )
         if self.ENV == "production" and self.SURREAL_PASS == "root":
-            logger.warning("SURREAL_PASS is the default 'root' in production — change it")
+            logger.error("SURREAL_PASS is the default 'root' in production. Run scripts/secure_host.sh")
         if not self.JWT_SECRET:
             logger.warning("JWT_SECRET is not set — auth tokens cannot be verified. Set it in .env")
         if self.LLM_PROVIDER == "self_hosted" and not self.SELF_HOSTED_BASE_URL:

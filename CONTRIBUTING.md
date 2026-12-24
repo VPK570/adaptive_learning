@@ -27,7 +27,7 @@ Optional, needed for PDF/syllabus ingestion:
 make dev-worker          # Celery worker (loads backend/.env)
 ```
 
-Log in with `student@test.com`, `faculty@test.com` or `admin@test.com` (password `password123`).
+Log in with `student@test.com`, `faculty@test.com` or `admin@test.com` (password `password123`). They are created when `backend/.env` has `CREATE_DEV_USERS=true`, as in `.env.example`.
 
 **Things that commonly go wrong**
 

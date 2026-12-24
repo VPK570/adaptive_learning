@@ -1,4 +1,4 @@
-.PHONY: help setup dev-infra dev-infra-down dev-backend dev-worker dev-frontend test test-backend test-backup lint check-config docker-up docker-down deploy migrate migrate-status backup restore restore-drill clean
+.PHONY: help setup dev-infra dev-infra-down dev-backend dev-worker dev-frontend test test-backend test-backup lint check-config docker-up docker-down deploy migrate migrate-status secure-host backup restore restore-drill clean
 
 .DEFAULT_GOAL := help
 
@@ -73,6 +73,10 @@ migrate:
 
 migrate-status:
 	docker compose run --rm migrate python -m app.migrate --status
+
+# On a server: ENV=production and no default passwords. See docs/HOSTING.md "Secrets".
+secure-host:
+	./scripts/secure_host.sh
 
 # Backups: see docs/HOSTING.md "Backups and restore".
 backup:

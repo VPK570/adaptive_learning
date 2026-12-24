@@ -134,6 +134,10 @@ async def authenticate(email: str, password: str) -> Optional[dict[str, Any]]:
     return user if user and ok else None
 
 
+# Of the development accounts, and printed in this public repository. In production nobody can sign in
+# with it or choose it.
+PUBLISHED_PASSWORD = "password123"
+
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_BYTES = 72  # bcrypt ignores everything past 72 bytes
 
@@ -146,6 +150,8 @@ def validate_new_password(password: str) -> None:
         raise ValueError(f"Password must be at most {MAX_PASSWORD_BYTES} bytes")
     if not password.strip():
         raise ValueError("Password can't be only whitespace")
+    if settings.ENV == "production" and password == PUBLISHED_PASSWORD:
+        raise ValueError("This password is publicly known. Choose another one")
 
 
 async def set_password(email: str, new_password: str) -> None:

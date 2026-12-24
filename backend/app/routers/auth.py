@@ -5,12 +5,15 @@ token before you log in.
 """
 
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, EmailStr
 from slowapi.util import get_remote_address
 
 from app.auth import (
+    PUBLISHED_PASSWORD,
     _create_user,
     ahash_password,
     authenticate,
@@ -20,6 +23,8 @@ from app.auth import (
 )
 from app.config import settings
 from app.login_throttle import login_throttle
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -92,6 +97,13 @@ async def login(request: Request, form: OAuth2PasswordRequestForm = Depends()):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+    if settings.ENV == "production" and form.password == PUBLISHED_PASSWORD:
+        login_throttle.record_failure(form.username, ip)
+        logger.error("Refused a sign-in with the published development password: %s", user["email"])
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account still has a publicly known password. Ask your administrator for a new one.",
         )
     if not user.get("is_active", True):
         raise HTTPException(

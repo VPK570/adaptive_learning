@@ -69,7 +69,7 @@ Last verified: 2026-12-12. Machine-specific; do not treat as deployment policy f
 - Local access: `ssh -L 8080:localhost:80 <user>@<gpu-host>` → `http://localhost:8080`.
 - Temporary external share: `cloudflared tunnel --url http://localhost:8080` (random trycloudflare.com URL;
   keep SSH session and cloudflared alive; no auth in front of the login page).
-- Dev accounts (host `ENV=development`): student/faculty/admin@test.com, password `password123`.
+- Development accounts exist only with `ENV=development` and `CREATE_DEV_USERS=true`. Never set those on a server.
 
 ## Ingestion (BAHUM111 example)
 - Corpus: 24 PDFs → 1,111 chunks (174 text + 937 image). PDFs in `backend/storage/pdfs/<course_code>/`.
@@ -161,6 +161,15 @@ curl -s http://localhost:8080/stats?course_code=BAHUM111 -H "Authorization: Bear
 - Compose itself reads `SURREAL_USER`, `SURREAL_PASS` and `REDIS_PASSWORD` from the root `.env` to configure
   the database and Redis containers. The Surreal values must match `backend/.env`.
 - This document intentionally contains no passwords or keys.
+- **Every server: run `make secure-host` once**, after the first start (and after updating an older one). It takes a
+  backup, sets `ENV=production`, replaces the default database, Redis and Grafana passwords, and gives every account
+  that still has the README's password a new one, written to `~/vbook-logins-<time>.txt`. About a minute of downtime.
+  `./scripts/secure_host.sh --rotate` replaces the three service passwords again later.
+- Don't change `SURREAL_PASS` by hand: SurrealDB reads it only when the database is created, so the app would be
+  locked out. The script changes it inside the database first.
+- With `ENV=production` nobody can sign in with the README's password, whoever's account it is.
+- First admin on a new server: `docker compose exec backend python -m app.accounts create-admin you@example.edu`.
+  Locked out: the same with `reset-password`.
 
 ## Backups and restore
 
