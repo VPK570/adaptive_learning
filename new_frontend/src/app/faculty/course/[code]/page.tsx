@@ -23,6 +23,7 @@ import { curriculumTopicOptions } from '@/lib/topics';
 import { usePageTitle } from '@/lib/usePageTitle';
 import CourseHeaderActions from './CourseHeaderActions';
 import GuardrailLogPanel from './GuardrailLogPanel';
+import RoadmapPanel from './RoadmapPanel';
 import styles from './UploadMaterials.module.css';
 
 type UploadKind = 'material' | 'curriculum';
@@ -30,6 +31,7 @@ type UploadStatus = 'uploading' | 'processing' | 'done' | 'error';
 const TABS = [
   { key: 'materials', label: 'Notes' },
   { key: 'curriculum', label: 'Syllabus' },
+  { key: 'roadmap', label: 'Roadmap' },
   { key: 'guardrails', label: 'Held-back questions' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
@@ -781,6 +783,12 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
               </section>
             )}
           </div>
+        </div>
+      )}
+
+      {activeTab === 'roadmap' && (
+        <div id="course-panel-roadmap" role="tabpanel" aria-labelledby="course-tab-roadmap">
+          <RoadmapPanel courseCode={courseCode} />
         </div>
       )}
 

@@ -376,7 +376,48 @@ export interface Unit {
   title: string;
   module_no: number;
   pages: { document: string; file_url: string; first: number; last: number }[];
+  /** The student has pressed "Done reading". */
+  read: boolean;
 }
+
+export interface PageRange { document: string; first: number; last: number }
+
+/** A unit as faculty save it; a new one has no id yet. */
+export interface UnitEdit { id: string | null; title: string; topics: string[]; pages: PageRange[] }
+
+export interface FacultyUnit extends UnitEdit {
+  id: string;
+  status: 'draft' | 'published';
+  /** How many students have finished a step of it. */
+  started: number;
+  /** `missing`: the document is no longer in the notes. */
+  pages: (PageRange & { missing: boolean })[];
+}
+
+export interface UnitModule {
+  module_no: number;
+  title: string;
+  units: FacultyUnit[];
+  topics_not_in_a_unit: string[];
+  topics_without_notes: string[];
+}
+
+export interface CourseUnits {
+  modules: UnitModule[];
+  /** Where each topic is in the notes. */
+  topic_pages: Record<string, PageRange[]>;
+  documents: { name: string; file_url: string }[];
+}
+
+export type ExamName = 'CAT1' | 'CAT2' | 'FAT';
+export interface Exam { name: ExamName; modules: number[]; confirmed: boolean }
+export interface Exams { modules: { module_no: number; title: string }[]; exams: Exam[] }
+
+export type Step = 'read' | 'flashcards' | 'quiz';
+export interface RoadmapUnit { id: string; title: string; topics: string[]; steps: Record<Step, 'done' | 'open' | 'locked'> }
+export interface RoadmapModule { module_no: number; title: string; percent: number; units: RoadmapUnit[] }
+/** The modules of an exam that isn't confirmed are empty. */
+export interface Roadmap { modules: RoadmapModule[]; exams: Exam[] }
 
 export interface ChatSession {
   session_id: string;

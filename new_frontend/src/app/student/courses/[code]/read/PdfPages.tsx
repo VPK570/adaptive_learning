@@ -39,9 +39,10 @@ export default function PdfPages({ ref, pages, firstSize, start, zoom, highlight
   onCurrent: (index: number) => void;
   /** The page being read has no text to select (or has some after all). */
   onScan: (isScan: boolean) => void;
-  onAsk: (marked: Marked) => void;
-  onSave: (marked: Marked) => void;
-  onDelete: (highlight: Highlight) => void;
+  /** Left out, the pages are only for looking at: selecting text offers nothing. */
+  onAsk?: (marked: Marked) => void;
+  onSave?: (marked: Marked) => void;
+  onDelete?: (highlight: Highlight) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -191,11 +192,11 @@ export default function PdfPages({ ref, pages, firstSize, start, zoom, highlight
     const { document, number } = pages[menu.index];
     return { document, page: number, text: menu.highlight?.text ?? menu.selection!.text, rects: menu.rects };
   };
-  const act = (action: (m: Marked) => void) => {
+  const act = (action?: (m: Marked) => void) => {
     const what = marked();
     window.getSelection()?.removeAllRanges();
     setMenu(null);
-    if (what) action(what);
+    if (what) action?.(what);
   };
 
   /** Under the last line, or above the first when that would be off the screen. */
@@ -246,7 +247,7 @@ export default function PdfPages({ ref, pages, firstSize, start, zoom, highlight
             />
           );
         })}
-        {menu && (
+        {menu && onAsk && (
           // eslint-disable-next-line react-hooks/refs -- placed by where the page is scrolled to when it opens
           <div className={styles.menu} style={menuPlace() ?? { display: 'none' }} role="toolbar" aria-label={menu.highlight ? 'Highlight' : 'Selected text'}
             onMouseDown={e => e.preventDefault() /* keeps the selection */}>
@@ -256,7 +257,7 @@ export default function PdfPages({ ref, pages, firstSize, start, zoom, highlight
               <>
                 <button type="button" autoFocus={!!menu.highlight} onClick={() => act(onAsk)}><MessageCircle size={17} aria-hidden="true" />Ask</button>
                 {menu.highlight
-                  ? <button type="button" onClick={() => { const h = menu.highlight!; act(() => onDelete(h)); }}><Trash2 size={17} aria-hidden="true" />Delete</button>
+                  ? <button type="button" onClick={() => { const h = menu.highlight!; act(() => onDelete?.(h)); }}><Trash2 size={17} aria-hidden="true" />Delete</button>
                   : <button type="button" onClick={() => act(onSave)}><Highlighter size={17} aria-hidden="true" />Highlight</button>}
               </>
             )}

@@ -51,6 +51,7 @@ from app.routers import (  # noqa: E402
     quiz,
     reader,
     rewards,
+    roadmap,
 )
 from app.routers import auth as auth_routes
 from app.routers import collab as collab_routes
@@ -408,6 +409,7 @@ app.include_router(images.router)
 app.include_router(auth_routes.router)
 app.include_router(analytics.router)
 app.include_router(reader.router)
+app.include_router(roadmap.router)
 app.include_router(users_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(tasks_routes.router)

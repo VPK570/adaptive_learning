@@ -2,7 +2,7 @@
 
 import React, { use, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronLeft, ChevronUp, MessageCircle, Minus, Plus } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
@@ -10,9 +10,10 @@ import { useToast } from '@/app/components/ToastContext';
 import { Button, ButtonLink, Empty, Loading, Notice } from '@/app/components/ui';
 import { coursesApi } from '@/lib/api/courses';
 import { readerApi } from '@/lib/api/reader';
+import { roadmapApi } from '@/lib/api/roadmap';
 import type { Highlight, Passage } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
-import { courseHref, rememberCourse, setUrlParams } from '@/lib/queries';
+import { courseHref, rememberCourse, roadmapHref, roadmapQuery, setUrlParams } from '@/lib/queries';
 import { usePageTitle } from '@/lib/usePageTitle';
 import { useStudyTime } from '@/lib/useStudyTime';
 import PdfPages, { type Marked, type PagesHandle } from './PdfPages';
@@ -37,10 +38,12 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
   const { code } = use(params);
   const { showToast } = useToast();
   const queryClient = useQueryClient();
+  const router = useRouter();
   const searchParams = useSearchParams();
   // What to open is read once: the URL then follows the reading.
   const [target] = useState(() => ({
     unit: searchParams.get('unit'),
+    exam: searchParams.get('exam'),
     doc: searchParams.get('doc'),
     page: pageParam(searchParams.get('page')),
     first: pageParam(searchParams.get('first')) ?? 1,
@@ -81,6 +84,21 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
     const timer = setTimeout(() => setUrlParams({ doc: current.document, page: String(current.number) }), 300);
     return () => clearTimeout(timer);
   }, [current]);
+
+  // A unit is read as a step of the roadmap; a document is opened from the course.
+  const back = target.unit
+    ? { href: roadmapHref(code, target.exam, target.unit), label: 'Back to the roadmap' }
+    : { href: courseHref(code), label: 'Back to the course' };
+  const doneReading = useMutation({
+    mutationFn: () => roadmapApi.doneReading(code, target.unit!),
+    onSuccess: roadmap => {
+      queryClient.setQueryData(roadmapQuery(code).queryKey, roadmap);
+      void queryClient.invalidateQueries({ queryKey: ['unit', code, target.unit] });
+      showToast('Reading done. The flashcards are open.', 'success');
+      router.push(back.href);
+    },
+    onError: err => showToast(getErrorMessage(err, 'Couldn’t save that you’re done reading'), 'error'),
+  });
 
   // ── Tutor ──
   const [chatOpen, setChatOpen] = useState(false);
@@ -159,7 +177,7 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
   } else if (parts?.length === 0 || pages?.length === 0) {
     body = (
       <div className={styles.message}>
-        <Empty title="Nothing to read here" action={<ButtonLink href={courseHref(code)}>Back to the course</ButtonLink>}>
+        <Empty title="Nothing to read here" action={<ButtonLink href={back.href}>{back.label}</ButtonLink>}>
           {target.unit ? 'This unit’s pages are no longer in the course notes.' : 'This document or page isn’t in the course notes.'}
         </Empty>
       </div>
@@ -189,7 +207,7 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
       <div className={`${styles.layout} ${chatOpen ? styles.withChat : ''}`}>
         <section className={styles.reader} aria-label="Reader" inert={covered}>
           <header className={styles.bar}>
-            <Link href={courseHref(code)} className={styles.iconBtn} aria-label="Back to the course" title="Back to the course">
+            <Link href={back.href} className={styles.iconBtn} aria-label={back.label} title={back.label}>
               <ChevronLeft size={20} aria-hidden="true" />
             </Link>
             <div className={styles.title}>
@@ -209,6 +227,9 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
                   <button type="button" className={styles.iconBtn} onClick={() => zoomBy(1)} disabled={zoom === ZOOMS.at(-1)} aria-label="Zoom in"><Plus size={18} aria-hidden="true" /></button>
                 </div>
               </div>
+            )}
+            {unit.data && !unit.data.read && !!pages?.length && (
+              <Button size="sm" variant="primary" busy={doneReading.isPending} disabled={doneReading.isPending} onClick={() => doneReading.mutate()}>Done reading</Button>
             )}
             <button ref={chatButton} type="button" className={`${styles.iconBtn} ${styles.chatBtn}`} onClick={chatOpen ? closeChat : openChat}
               aria-expanded={chatOpen} aria-controls="reader-chat" aria-label="Tutor" title={chatOpen ? 'Close the tutor' : 'Ask the tutor'}>

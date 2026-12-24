@@ -434,12 +434,54 @@ Get structured topics extracted for a course.
 
 **`GET /courses/{course_code}/units/{unit_id}`**
 
-A roadmap unit and the pages to read in it, in order. Students get published units only (`404` for a draft). A document that was uploaded again is found by its title; pages of a deleted document are left out.
+A roadmap unit and the pages to read in it, in order. Students get published units only (`404` for a draft, `403` while the unit is locked); `read` says whether they have finished reading it. A document that was uploaded again is found by its title; pages of a deleted document are left out.
 
 ```json
-{"id": "unit:abc", "title": "Diodes", "module_no": 1,
+{"id": "unit:abc", "title": "Diodes", "module_no": 1, "read": false,
  "pages": [{"document": "Notes.pdf", "file_url": "/pdfs/BAECE102/ab12.pdf", "first": 4, "last": 9}]}
 ```
+
+**`GET /courses/{course_code}/roadmap`**
+
+Students only: every module with its published units, and which modules each exam covers. A step is `done`, `open` or `locked`. The modules of an exam that isn't confirmed are left empty.
+
+```json
+{"modules": [{"module_no": 1, "title": "Diodes", "percent": 33, "units": [
+   {"id": "unit:abc", "title": "Junctions", "topics": ["Junctions"],
+    "steps": {"read": "done", "flashcards": "open", "quiz": "locked"}}]}],
+ "exams": [{"name": "CAT1", "modules": [1, 2], "confirmed": true}]}
+```
+
+**`POST /courses/{course_code}/units/{unit_id}/read`**
+
+Students only: "Done reading". Opens the unit's flashcards and returns the roadmap. `403` while the unit is locked. There is no such call for flashcards and quizzes: finishing them on the server does it.
+
+**`GET /courses/{course_code}/units`**
+
+Faculty (own courses) and admins: all units per module, drafts included, with `started` (students who have finished a step), the topics in no unit (`topics_not_in_a_unit`), those the notes don't cover (`topics_without_notes`), and where each topic is in the notes (`topic_pages`). The calls below that change units return the same.
+
+**`POST /courses/{course_code}/units/split`**
+
+Make draft units from the approved syllabus and the notes. Replaces earlier drafts; published units and their topics are left alone.
+
+**`PUT /courses/{course_code}/modules/{module_no}/units`**
+
+Replace a module's units, in the given order. `id: null` makes a new unit. Progress is kept: see `docs/ARCHITECTURE.md`.
+
+```json
+{"units": [{"id": "unit:abc", "title": "Junctions", "topics": ["Junctions"],
+            "pages": [{"document": "Notes.pdf", "first": 1, "last": 5}]}]}
+```
+
+`409` if a topic would end up in no unit or the units were changed by someone else, `422` for a topic that is in two units or not in the module, a document that is gone, or a published unit without pages.
+
+**`POST /courses/{course_code}/modules/{module_no}/publish`**
+
+Show a module's units to students. `422` if there are none or one has no pages to read.
+
+**`GET /courses/{course_code}/exams`** and **`PUT /courses/{course_code}/exams/{name}`**
+
+Faculty (own courses) and admins: the modules of `CAT1`, `CAT2` and `FAT`. Body: `{"modules": [1, 2], "confirmed": true}`. Confirming needs at least one module.
 
 **`GET /courses/{course_code}/coverage`**
 

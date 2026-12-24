@@ -1,0 +1,144 @@
+"use client";
+
+import React, { use, useEffect, useRef } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { useQuery } from '@tanstack/react-query';
+import { BookOpen, Check, ClipboardCheck, Layers, ListChecks, Lock } from 'lucide-react';
+import AppShell from '@/app/components/AppShell';
+import { Button, Empty, Loading, Notice, PageHead, Segmented } from '@/app/components/ui';
+import { coursesApi } from '@/lib/api/courses';
+import type { ExamName, RoadmapModule, RoadmapUnit, Step } from '@/lib/api/types';
+import { getErrorMessage } from '@/lib/errors';
+import { courseHref, moduleName, practiceHref, rememberCourse, roadmapQuery, setUrlParams, unitHref } from '@/lib/queries';
+import { MAX_TOPIC_LENGTH } from '@/lib/study';
+import { usePageTitle } from '@/lib/usePageTitle';
+import styles from './Roadmap.module.css';
+
+type View = ExamName | 'modules';
+const VIEWS: { value: View; label: string }[] = [
+  { value: 'CAT1', label: 'CAT1' }, { value: 'CAT2', label: 'CAT2' }, { value: 'FAT', label: 'FAT' }, { value: 'modules', label: 'By module' },
+];
+const STEPS: { key: Step; label: string; icon: typeof BookOpen }[] = [
+  { key: 'read', label: 'Read', icon: BookOpen },
+  { key: 'flashcards', label: 'Flashcards', icon: Layers },
+  { key: 'quiz', label: 'Quiz', icon: ListChecks },
+];
+
+function stepHref(code: string, unit: RoadmapUnit, step: Step, exam?: ExamName) {
+  if (step === 'read') return unitHref(code, unit.id, exam);
+  // Free practice on the unit's topics until units have their own cards and quiz (#203, #206).
+  const topic = unit.topics.join(', ').slice(0, MAX_TOPIC_LENGTH);
+  return step === 'quiz' ? practiceHref(code, topic) : `/student/flashcards?course=${encodeURIComponent(code)}&topic=${encodeURIComponent(topic)}`;
+}
+
+/** The path through a course for an exam, or module by module (#201). ?unit= brings a unit into view. */
+export default function RoadmapPage({ params }: { params: Promise<{ code: string }> }) {
+  const { code } = use(params);
+  const searchParams = useSearchParams();
+  const course = useQuery({ queryKey: ['course', code], queryFn: () => coursesApi.get(code), staleTime: 60_000 });
+  const { data, error, isFetching, refetch } = useQuery(roadmapQuery(code));
+  const wanted = searchParams.get('exam');
+  const view = VIEWS.find(v => v.value === wanted)?.value ?? 'modules';
+  const setView = (next: View) => setUrlParams({ exam: next === 'modules' ? null : next, unit: null });
+  const exam = data?.exams.find(e => e.name === view);
+  const modules = exam ? data!.modules.filter(m => exam.modules.includes(m.module_no)) : data?.modules ?? [];
+
+  usePageTitle(course.data ? `${course.data.course_name} roadmap` : 'Roadmap');
+  useEffect(() => { if (course.data) rememberCourse(code); }, [course.data, code]);
+
+  // The step to go on with: in the unit just worked on, else the first open one.
+  const target = searchParams.get('unit');
+  const units = modules.flatMap(m => m.units);
+  const openIn = (list: RoadmapUnit[]) => list.find(u => Object.values(u.steps).includes('open'));
+  const next = openIn(units.filter(u => u.id === target)) ?? openIn(units);
+  const nextStep = next && STEPS.find(s => next.steps[s.key] === 'open')!.key;
+
+  // Coming back from a unit puts the student at what it opened.
+  const nextRef = useRef<HTMLAnchorElement>(null);
+  const arrived = !!data && !!target;
+  useEffect(() => {
+    if (!arrived) return;
+    nextRef.current?.scrollIntoView({ block: 'center' });
+    nextRef.current?.focus({ preventScroll: true });
+  }, [arrived]);
+
+  return (
+    <AppShell role="student" nav="home" back={{ href: courseHref(code), label: course.data?.course_name ?? 'Back to the course' }}>
+      <PageHead title="Exam roadmap">Read each unit, go over it with flashcards, then take its quiz. That opens the next unit.</PageHead>
+      <div className={styles.views}><Segmented label="Roadmap" options={VIEWS} value={view} onChange={setView} /></div>
+
+      {error && !data ? (
+        <Notice onRetry={() => refetch()} retrying={isFetching}>{getErrorMessage(error, 'Couldn’t load the roadmap.')}</Notice>
+      ) : !data ? (
+        <Loading label="Loading the roadmap" lines={8} />
+      ) : exam && !exam.confirmed ? (
+        <div className={styles.modules}>
+          <Empty title={`The portions for ${exam.name} aren’t confirmed yet`} action={<Button variant="primary" onClick={() => setView('modules')}>See the roadmap by module</Button>}>
+            Your faculty hasn’t said which modules it covers. Go by module until then: everything you finish counts here too.
+          </Empty>
+        </div>
+      ) : units.length === 0 ? (
+        <div className={styles.modules}>
+          <Empty title="No units here yet">Your faculty is still preparing them. You can read the notes and ask the tutor in the meantime.</Empty>
+        </div>
+      ) : (
+        <div className={styles.modules}>
+          {modules.map(m => (
+            <section key={m.module_no} aria-labelledby={`module-${m.module_no}`}>
+              <header className={styles.moduleHead}>
+                <h2 id={`module-${m.module_no}`}>{moduleName(m)}</h2>
+                {m.units.length > 0 && <p>{m.percent}% done</p>}
+              </header>
+              {m.units.length === 0 ? <p className={styles.soon}>No units yet.</p> : (
+                <ol className={styles.path}>
+                  {m.units.map(unit => (
+                    <li key={unit.id} className={styles.unit}>
+                      <h3>{unit.title}</h3>
+                      <ol className={styles.steps}>
+                        {STEPS.map(({ key, label, icon: Icon }) => {
+                          const state = unit.steps[key];
+                          const current = unit === next && key === nextStep;
+                          const inside = (
+                            <>
+                              <span className={styles.dot}>
+                                {state === 'done' ? <Check size={24} aria-hidden="true" /> : state === 'locked' ? <Lock size={18} aria-hidden="true" /> : <Icon size={24} aria-hidden="true" />}
+                              </span>
+                              <span>{label}</span>
+                              {state === 'locked' && <span className="sr-only">, locked</span>}
+                            </>
+                          );
+                          return (
+                            <li key={key} className={styles[state]}>
+                              {state === 'locked'
+                                ? <span className={styles.step}>{inside}</span>
+                                : <Link ref={current ? nextRef : undefined} href={stepHref(code, unit, key, exam?.name)} className={styles.step} aria-label={state === 'done' ? `${label}, done` : undefined} aria-current={current ? 'step' : undefined}>{inside}</Link>}
+                            </li>
+                          );
+                        })}
+                      </ol>
+                    </li>
+                  ))}
+                  <ModuleTest module={m} />
+                </ol>
+              )}
+            </section>
+          ))}
+        </div>
+      )}
+    </AppShell>
+  );
+}
+
+/** The end of a module. The test itself comes with #212. */
+function ModuleTest({ module }: { module: RoadmapModule }) {
+  return (
+    <li className={styles.unit}>
+      <h3>Module test</h3>
+      <div className={`${styles.locked} ${styles.test}`}>
+        <span className={styles.dot}><ClipboardCheck size={22} aria-hidden="true" /></span>
+        <p>{module.percent === 100 ? 'Not ready yet. It opens here once your faculty publishes it.' : 'Locked. Finish every unit of this module first.'}</p>
+      </div>
+    </li>
+  );
+}

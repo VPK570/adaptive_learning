@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { analyticsApi } from './api/analytics';
 import { coursesApi } from './api/courses';
 import { quizApi } from './api/quiz';
+import { roadmapApi } from './api/roadmap';
 import type { PlanItem } from './api/types';
 
 export const useCourses = () => useQuery({
@@ -109,3 +110,23 @@ export const courseHref = (course: string) => `/student/courses/${encodeURICompo
 /** The PDF reader, at a page of a document of the course's notes. */
 export const readerHref = (course: string, document: string, page = 1) =>
   `${courseHref(course)}/read?doc=${encodeURIComponent(document)}&page=${page}`;
+
+/** A unit's pages in the reader, which goes back to the same roadmap afterwards. */
+export const unitHref = (course: string, unit: string, exam?: string) =>
+  `${courseHref(course)}/read?unit=${encodeURIComponent(unit)}${exam ? `&exam=${exam}` : ''}`;
+
+/** The roadmap of an exam (module-wise when left out), at a unit. */
+export function roadmapHref(course: string, exam?: string | null, unit?: string | null) {
+  const params = new URLSearchParams();
+  if (exam) params.set('exam', exam);
+  if (unit) params.set('unit', unit);
+  return `${courseHref(course)}/roadmap${params.size ? `?${params}` : ''}`;
+}
+
+export const roadmapQuery = (course: string) => ({
+  queryKey: ['roadmap', course],
+  queryFn: () => roadmapApi.get(course),
+  staleTime: 30_000,
+});
+
+export const moduleName = (m: { module_no: number; title: string }) => (m.module_no ? `Module ${m.module_no}: ${m.title}` : m.title);

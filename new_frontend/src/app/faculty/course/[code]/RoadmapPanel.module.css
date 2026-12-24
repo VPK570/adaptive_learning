@@ -1,0 +1,181 @@
+.panel {
+  display: grid;
+  gap: var(--s7);
+}
+
+.title {
+  font: var(--t-title);
+}
+
+.hint {
+  max-width: 72ch;
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.problem {
+  color: var(--bad);
+  font: var(--t-small);
+}
+
+.head,
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+
+/* ── Exams ── */
+.exams {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--s5);
+  margin-top: var(--s4);
+}
+
+.exam {
+  display: grid;
+  align-content: start;
+  gap: var(--s2);
+  min-width: 0;
+  border: none;
+}
+
+.exam legend {
+  font: var(--t-heading);
+}
+
+.exam .row {
+  margin-top: var(--s2);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+
+.check input {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+}
+
+/* ── Units ── */
+.module {
+  display: grid;
+  gap: var(--s3);
+  margin-top: var(--s6);
+}
+
+.module h3 {
+  font: var(--t-heading);
+}
+
+.units {
+  display: grid;
+  list-style: none;
+}
+
+.unit {
+  display: grid;
+  gap: var(--s3);
+  padding: var(--s4) 0;
+  border-top: 1px solid var(--rule);
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  font: var(--t-strong);
+}
+
+.topics {
+  display: grid;
+  gap: var(--s1);
+  list-style: none;
+}
+
+.topics li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s1) var(--s3);
+}
+
+.topics li > span {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.topics select {
+  width: 160px;
+}
+
+.pages {
+  display: grid;
+  justify-items: start;
+  gap: var(--s2);
+}
+
+.pages .row {
+  max-width: 100%;
+}
+
+.pages select {
+  width: 260px;
+  max-width: 100%;
+}
+
+.range {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.range input {
+  width: 76px;
+}
+
+.iconBtn {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--r-control);
+  color: var(--ink-3);
+}
+
+.iconBtn:hover:not(:disabled) {
+  background-color: var(--paper-press);
+  color: var(--ink);
+}
+
+.iconBtn:disabled {
+  opacity: 0.4;
+}
+
+.actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s2) var(--s3);
+  padding: var(--s3) 0;
+  border-top: 1px solid var(--rule);
+  background-color: var(--paper);
+}
+
+.preview {
+  height: 65vh;
+}

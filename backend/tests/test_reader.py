@@ -55,7 +55,7 @@ async def test_a_unit_lists_only_its_own_pages(api):
     ])
     res = await api("GET", "/courses/A101/units/unit:u1")
     assert res.status_code == 200
-    assert res.json() == {"id": "unit:u1", "title": "Diodes", "module_no": 1, "pages": [
+    assert res.json() == {"id": "unit:u1", "title": "Diodes", "module_no": 1, "read": False, "pages": [
         {"document": "Notes 1.pdf", "file_url": "/pdfs/A101/notes1.pdf", "first": 4, "last": 9},
         {"document": "Notes 2.pdf", "file_url": "/pdfs/A101/notes2.pdf", "first": 1, "last": 2},
     ]}

@@ -17,13 +17,13 @@ class HighlightLimitError(Exception):
     """The student has as many highlights in this course as we keep."""
 
 
-def _record_key(record_id: str, table: str) -> str | None:
+def record_key(record_id: str, table: str) -> str | None:
     """The part after "table:", or None when no such record can exist."""
     key = record_id.removeprefix(f"{table}:")
     return key if RECORD_ID_RE.fullmatch(key) else None
 
 
-async def _readable_documents(course_code: str) -> list[dict[str, Any]]:
+async def readable_documents(course_code: str) -> list[dict[str, Any]]:
     """The course's notes that have a PDF, newest first. Never the syllabus."""
     return await (await get_db()).query(
         "SELECT id, filename, file_url, created_at FROM document "
@@ -32,9 +32,14 @@ async def _readable_documents(course_code: str) -> list[dict[str, Any]]:
     ) or []
 
 
+def find_document(documents: list[dict[str, Any]], document_id: str, title: str) -> dict[str, Any] | None:
+    return (next((d for d in documents if str(d["id"]) == document_id), None)
+            or next((d for d in documents if d["filename"] == title), None))
+
+
 async def get_unit(course_code: str, unit_id: str, *, drafts: bool) -> dict[str, Any] | None:
     """A unit with what to read in it, in order. Pages of a deleted document are left out."""
-    key = _record_key(unit_id, "unit")
+    key = record_key(unit_id, "unit")
     rows = await (await get_db()).query(
         "SELECT * FROM type::record('unit', $key) WHERE course_code = $cc AND (status = 'published' OR $drafts)",
         {"key": key, "cc": course_code, "drafts": drafts},
@@ -42,11 +47,10 @@ async def get_unit(course_code: str, unit_id: str, *, drafts: bool) -> dict[str,
     if not rows:
         return None
     unit = rows[0]
-    documents = await _readable_documents(course_code)
+    documents = await readable_documents(course_code)
     pages = []
     for part in unit.get("pages") or []:
-        doc = (next((d for d in documents if str(d["id"]) == part["document_id"]), None)
-               or next((d for d in documents if d["filename"] == part["document"]), None))
+        doc = find_document(documents, part["document_id"], part["document"])
         if doc and part["first"] <= part["last"]:
             pages.append({"document": doc["filename"], "file_url": doc["file_url"],
                           "first": part["first"], "last": part["last"]})
@@ -69,7 +73,7 @@ async def list_highlights(user_email: str, course_code: str) -> list[dict[str, A
 async def add_highlight(user_email: str, course_code: str, document: str, page: int, text: str,
                         rects: list) -> dict[str, Any] | None:
     """Save a highlight; the same one twice is kept once. None when the course has no such document."""
-    doc = next((d for d in await _readable_documents(course_code) if d["filename"] == document), None)
+    doc = next((d for d in await readable_documents(course_code) if d["filename"] == document), None)
     if doc is None:
         return None
     db = await get_db()
@@ -91,7 +95,7 @@ async def add_highlight(user_email: str, course_code: str, document: str, page: 
 
 async def delete_highlight(user_email: str, highlight_id: str) -> bool:
     """False when the student has no such highlight, also when it is someone else's."""
-    key = _record_key(highlight_id, "highlight")
+    key = record_key(highlight_id, "highlight")
     if key is None:
         return False
     return bool(await (await get_db()).query(
