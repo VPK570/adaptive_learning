@@ -144,13 +144,20 @@ export default function QuizPage() {
   // When every level is weak there is nothing to focus on.
   const weakBloomLevels = belowTarget.length < BLOOM_LEVELS.length ? belowTarget : [];
   const bloomTouched = !!bloomChoice && bloomChoice.course === courseCode;
+  // A study plan link names the levels to practise.
+  const linkedLevels = searchParams.get('course') === courseCode
+    ? BLOOM_LEVELS.map(bl => bl.value).filter(v => searchParams.getAll('level').includes(String(v)))
+    : [];
+  const suggestedLevels = linkedLevels.length ? linkedLevels : weakBloomLevels;
   // Until the student picks levels themselves, suggest their weaker levels (topics carry no Bloom level, #105).
-  const bloomLevels = bloomTouched ? bloomChoice!.levels : weakBloomLevels;
+  const bloomLevels = bloomTouched ? bloomChoice!.levels : suggestedLevels;
   const bloomHint = bloomTouched
     ? (bloomLevels.length ? null : 'Questions can be at any level.')
-    : weakBloomLevels.length
-      ? 'Picked for you: the levels you’re weaker at.'
-      : 'Questions can be at any level. Pick some to focus on them.';
+    : linkedLevels.length
+      ? 'Picked for you: the levels to practise next.'
+      : weakBloomLevels.length
+        ? 'Picked for you: the levels you’re weaker at.'
+        : 'Questions can be at any level. Pick some to focus on them.';
 
   // The backend needs a topic; "Any topic" quizzes on the whole course.
   const requestTopic = (pickedTopic?.label || selectedTopic.trim() || course?.course_name || courseCode).slice(0, MAX_TOPIC_LENGTH);

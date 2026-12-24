@@ -79,6 +79,12 @@
   overflow-wrap: anywhere;
 }
 
+.reason {
+  display: block;
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
 .rows a {
   flex-shrink: 0;
 }

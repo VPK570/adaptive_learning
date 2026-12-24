@@ -7,38 +7,24 @@ import { ChevronRight, Flame } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import { ButtonLink, Empty, Loading, Mark, Notice, PageHead, Stroke } from '@/app/components/ui';
 import { rewardsApi } from '@/lib/api/rewards';
-import type { Course, ReviewQueue } from '@/lib/api/types';
+import type { Course, PlanItem, StudyPlan } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
-import { courseHref, lastCourse, practiceHref, reviewQueueQuery, useCourseChoice, useCourses, useMyStats } from '@/lib/queries';
+import { courseHref, lastCourse, planAction, studyPlanQuery, useCourseChoice, useCourses, useMyStats } from '@/lib/queries';
 import { useAuthStore } from '@/lib/store/authStore';
 import styles from './Dashboard.module.css';
 
 const REVIEW_COURSES = 6; // one request per course
 
-type Task = { course: Course; topic: string; why: string; overdue: number };
+type Task = PlanItem & { course: Course };
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
-/** Overdue reviews first (longest overdue on top), then what to learn next in each course. */
-function tasksFrom(queues: { course: Course; queue?: ReviewQueue }[]): Task[] {
-  const due: Task[] = [];
-  const next: Task[] = [];
-  for (const { course, queue } of queues) {
-    if (!queue) continue;
-    for (const d of queue.due) {
-      const days = Math.floor(d.overdue_days);
-      due.push({
-        course, topic: d.topic, overdue: d.overdue_days,
-        why: days >= 1 ? `You’re starting to forget this. Review was due ${plural(days, 'day')} ago.` : 'Review is due today.',
-      });
-    }
-    const topic = queue.recommended?.topic;
-    if (topic && !queue.due.some(d => d.topic === topic)) {
-      next.push({ course, topic, overdue: 0, why: queue.recommended.mastery > 0 ? 'Next to strengthen.' : 'New topic you’re ready for.' });
-    }
-  }
-  return [...due.sort((a, b) => b.overdue - a.overdue), ...next].slice(0, 3);
+/** Overdue reviews of every course first (longest overdue on top), then each course's next steps in turn. */
+function tasksFrom(plans: { course: Course; plan?: StudyPlan }[]): Task[] {
+  const all = plans.map(({ course, plan }) => (plan?.items ?? []).map(item => ({ ...item, course })));
+  const reviews = all.flat().filter(t => t.type === 'review').sort((a, b) => (b.overdue_days ?? 0) - (a.overdue_days ?? 0));
+  const rest = all.map(items => items.filter(t => t.type !== 'review'));
+  const inTurn = [0, 1, 2].flatMap(i => rest.map(items => items[i]).filter(t => !!t));
+  return [...reviews, ...inTurn].slice(0, 3);
 }
 
 export default function StudentDashboard() {
@@ -52,9 +38,9 @@ export default function StudentDashboard() {
   const courses = [...(coursesQuery.data ?? [])].sort((a, b) => rank(b) - rank(a));
 
   const watched = courses.slice(0, REVIEW_COURSES);
-  const queues = useQueries({ queries: watched.map(c => reviewQueueQuery(c.course_code)) });
-  const tasks = tasksFrom(watched.map((course, i) => ({ course, queue: queues[i].data })));
-  const tasksLoading = queues.some(q => q.isLoading);
+  const plans = useQueries({ queries: watched.map(c => studyPlanQuery(c.course_code)) });
+  const tasks = tasksFrom(watched.map((course, i) => ({ course, plan: plans[i].data })));
+  const tasksLoading = plans.some(q => q.isLoading);
 
   const firstName = user?.name?.split(' ')[0];
 
@@ -112,14 +98,14 @@ export default function StudentDashboard() {
                   {tasks.map(t => (
                     <li key={`${t.course.course_code}-${t.topic}`}>
                       <p className={styles.taskTopic}>{t.topic}</p>
-                      <p className={styles.taskWhy}>{t.why}</p>
+                      <p className={styles.taskWhy}>{t.reason}</p>
                       <ButtonLink
                         size="sm"
                         variant={t === tasks[0] ? 'primary' : 'secondary'}
-                        href={practiceHref(t.course.course_code, t.topic)}
-                        aria-label={`Practise ${t.topic}`}
+                        href={planAction(t.course.course_code, t).href}
+                        aria-label={`${planAction(t.course.course_code, t).label}: ${t.topic}`}
                       >
-                        Practise
+                        {planAction(t.course.course_code, t).label}
                       </ButtonLink>
                     </li>
                   ))}

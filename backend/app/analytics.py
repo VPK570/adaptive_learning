@@ -309,26 +309,9 @@ async def get_feedback_stats(course_code: str) -> dict:
     }
 
 
-def _bloom_mastery(states: list[dict], forget_scale: float = 1.0) -> dict[int, float]:
-    """Bloom level -> attempt-weighted current mastery over all of the course's topics."""
-    from app.knowledge_state import current_mastery
-
-    now = datetime.now(timezone.utc)
-    weighted: dict[int, float] = defaultdict(float)
-    attempts: dict[int, int] = defaultdict(int)
-    for s in states:
-        n = int(s.get("total_attempts") or 0)
-        level = s.get("bloom_level")
-        if not n or not level:
-            continue
-        weighted[level] += current_mastery(s, now, forget_scale) * n
-        attempts[level] += n
-    return {level: round(weighted[level] / n, 3) for level, n in sorted(attempts.items())}
-
-
 async def get_my_analytics(user_email: str, course_code: str):
     from app.adaptive import due_topics
-    from app.knowledge_state import KnowledgeStateManager, topic_mastery
+    from app.knowledge_state import KnowledgeStateManager, bloom_mastery, topic_mastery
 
     course_code = validate_course_code(course_code)
     db = await SurrealDBManager.get_db()
@@ -342,7 +325,7 @@ async def get_my_analytics(user_email: str, course_code: str):
     states = await ks.get_student_course_states(user_email, course_code)
     scale = await ks.get_forget_scale(user_email)
     agg = topic_mastery(states, forget_scale=scale)
-    summary["bloom_mastery"] = _bloom_mastery(states, scale)
+    summary["bloom_mastery"] = bloom_mastery(states, scale)
     summary["weak_topics"] = sorted(
         (t for t, v in agg.items() if v["attempts"] and v["mastery"] < settings.MASTERY_THRESHOLD),
         key=lambda t: agg[t]["mastery"])

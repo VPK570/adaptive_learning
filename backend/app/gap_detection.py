@@ -60,14 +60,11 @@ async def detect_gaps(student_id: str, course_code: str, topic_id: str | None = 
     return gaps
 
 
-async def should_trigger_diagnostic(student_id: str, course_code: str) -> bool:
-    gaps = await detect_gaps(student_id, course_code)
-    return len(gaps) >= 2
-
-
-def build_diagnostic_preamble(topic_id: str, gaps: list[dict]) -> str:
-    levels = ", ".join(g["bloom_label"] for g in gaps)
+def gap_note(topic: str, gaps: list[dict]) -> str:
+    """The widest gap as an instruction for the tutor."""
+    gap = gaps[0]
+    lower = BLOOM_LABELS.get(gap["bloom_level"] - 1, "the level below")
     return (
-        f"Your quiz performance shows a drop at the {levels} level(s). "
-        f"Let's check your understanding from a different angle..."
+        f"LEVEL GAP: on {topic} this student does well at {lower} but much worse at {gap['bloom_label']}. "
+        f"Where it fits the question, build a bridge from {lower} to {gap['bloom_label']}. Don't mention scores."
     )

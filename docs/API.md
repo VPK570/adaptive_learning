@@ -575,6 +575,22 @@ Detect cognitive-level (Bloom) gaps for the current student. Query params: `cour
 
 Get asked questions with metadata, newest first, at most 500. Query param: `course_code`. Requires `faculty` or `admin` role.
 
+**`GET /students/me/study-plan`**
+
+What the current student should do next in one course, most important first. Query param: `course_code` (required). Computed on request; each topic appears once.
+
+```json
+{
+  "course_code": "BAECE102",
+  "items": [
+    {"type": "review", "topic": "Zener diode", "reason": "Review is due today.", "action": "quiz",
+     "bloom_levels": [1, 2], "mastery": 0.61, "overdue_days": 0.4}
+  ]
+}
+```
+
+`type`: `review` (review date passed), `learn` (prerequisites mastered; before any practice, the first topics of the syllabus), `level` (weakest Bloom level), `mistakes` (recent wrong answers not yet put right). `action`: `quiz`, `flashcards` or `chat`. `overdue_days` is only on `review` items.
+
 **`GET /students/me/stats`**
 
 Get current student's stats across all courses. Requires auth.

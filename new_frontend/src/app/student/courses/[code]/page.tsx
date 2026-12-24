@@ -15,7 +15,7 @@ import { openAuthenticatedFile } from '@/lib/api/client';
 import { coursesApi } from '@/lib/api/courses';
 import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
-import { rememberCourse, setUrlParams, topicsQuery, useCourses } from '@/lib/queries';
+import { rememberCourse, setUrlParams, studyPlanQuery, topicsQuery, useCourses } from '@/lib/queries';
 import Composer from './Composer';
 import MessageList from './MessageList';
 import SessionList from './SessionList';
@@ -160,11 +160,12 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   const known = map?.overall_mastery ?? 0;
   const colour = markerFor(code, allCourses.map(c => c.course_code));
 
-  // First questions to offer: what the learner model says is next, else the first topics of the syllabus.
+  const { data: plan } = useQuery({ ...studyPlanQuery(code), enabled: !!course });
+
+  // First questions to offer: the next steps of the study plan, else the first topics of the syllabus.
   const starters = useMemo(() => {
-    const nextIds = map?.next?.map(n => n.topic_id) ?? [];
     const names = [
-      ...nextIds.map(id => map?.topics?.find(t => t.topic_id === id)?.topic_name),
+      ...(plan?.items ?? []).map(item => item.topic),
       ...structuredTopics.map(t => t.topic_name),
     ].filter((n, i, all): n is string => !!n && all.indexOf(n) === i);
     const [a, b, c] = names;
@@ -173,7 +174,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
       b && `Show me a worked example of ${b}`,
       c && `What do people usually get wrong about ${c}?`,
     ].filter((q): q is string => !!q);
-  }, [map, structuredTopics]);
+  }, [plan, structuredTopics]);
 
   if (chat.loadError) {
     return (

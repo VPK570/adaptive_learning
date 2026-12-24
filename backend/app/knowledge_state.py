@@ -211,6 +211,19 @@ def course_mastery(topics: dict[str, dict]) -> float:
     return round(sum(practised) / len(practised), 3) if practised else 0.0
 
 
+def bloom_mastery(states: list[dict[str, Any]], forget_scale: float = 1.0, min_attempts: int = 1) -> dict[int, float]:
+    """Bloom level -> attempt-weighted current mastery over all of the course's topics."""
+    now = datetime.now(timezone.utc)
+    weighted: dict[int, float] = defaultdict(float)
+    attempts: dict[int, int] = defaultdict(int)
+    for s in states:
+        n, level = int(s.get("total_attempts") or 0), int(s.get("bloom_level") or 0)
+        if n and level:
+            weighted[level] += current_mastery(s, now, forget_scale) * n
+            attempts[level] += n
+    return {level: round(weighted[level] / n, 3) for level, n in sorted(attempts.items()) if n >= min_attempts}
+
+
 def bloom_frontier(level_mastery: dict[int, float], threshold: float = 0.7,
                    correct: dict[int, int] | None = None) -> int:
     """Lowest Bloom level (1-6) the student has not yet mastered. Bloom levels are cumulative, so

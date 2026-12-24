@@ -13,6 +13,7 @@ from app import gatekeeper
 from app.citation import cited_chunks, resolve_document_urls, strip_invalid_citations
 from app.config import settings
 from app.courses import build_course_context
+from app.gap_detection import detect_gaps, gap_note
 from app.guardrail_log import count_off_subject, log_decision
 from app.guardrails import check_output, history_text, material_text, student_text
 from app.knowledge_state import BLOOM_LABELS, BLOOM_PROMPTS, KnowledgeStateManager, course_mastery, topic_mastery
@@ -22,6 +23,7 @@ from app.provider_router import router as client
 from app.rag import RAGPipeline
 from app.scope import OFF_SUBJECT, UNSUPPORTED, ScopeDecision, need_gatekeeper, refusal_text, unsupported_reason
 from app.scope import decide as decide_scope
+from app.study_plan import build_study_plan
 from app.subject_gate import SubjectVerdict, assess_answer, assess_question, get_profile, previous_user_text
 from app.tutor_policy import PolicyDecision, decide, strategy_prompt
 from app.validation import has_injection_signal
@@ -252,6 +254,18 @@ def _chunk_counts(chunks: list[dict]) -> dict[str, int]:
     }
 
 
+def learner_notes(topic: str, snap: dict) -> list[str]:
+    """What the tutor should know beyond the strategy: a gap between Bloom levels, and the next step
+    of the student's study plan."""
+    notes = [gap_note(topic, snap["gaps"])] if snap.get("gaps") else []
+    if focus := snap.get("focus"):
+        notes.append(
+            f"NEXT IN THE STUDY PLAN: {focus['topic']} ({focus['reason']}) Suggest it only if the student asks what to "
+            "study or is just greeting or thanking you. Otherwise answer the question and leave it out."
+        )
+    return notes
+
+
 class QueryEngine:
     def __init__(self, knowledge_state: KnowledgeStateManager | None = None):
         self._rag_pipeline: RAGPipeline | None = None
@@ -266,13 +280,12 @@ class QueryEngine:
     async def learner_snapshot(self, student_id: str | None, course_code: str, topic: str, course_ctx: dict) -> dict:
         """Current (forgetting-adjusted) mastery for the topic, evidence count, Bloom frontier,
         and weak prerequisites. Falls back to course-level when the topic has no data."""
-        snap = {"mastery": None, "evidence": 0, "frontier_bloom": 1, "weak_prereqs": [], "scope": "none"}
+        snap = {"mastery": None, "evidence": 0, "frontier_bloom": 1, "weak_prereqs": [], "scope": "none",
+                "gaps": [], "focus": None}
         if not student_id:
             return snap
         try:
             states = await self.ks.get_student_course_states(student_id, course_code)
-            if not states:
-                return snap
             scale = await self.ks.get_forget_scale(student_id)
             agg = topic_mastery(states, forget_scale=scale)
             t = agg.get(topic)
@@ -287,6 +300,15 @@ class QueryEngine:
             snap["weak_prereqs"] = [p for p in prereqs if p in agg and agg[p]["attempts"] and agg[p]["mastery"] < 0.5]
         except Exception as e:
             logger.warning("learner snapshot failed: %s", e)
+            return snap
+        try:  # extras: without them the mastery above still counts
+            plan = await build_study_plan(student_id, course_code, course_ctx.get("topic_names") or [], self.ks, states, scale)
+            if plan:
+                snap["focus"] = {k: plan[0][k] for k in ("type", "topic", "reason")}
+            if states and topic != "general":
+                snap["gaps"] = await detect_gaps(student_id, course_code, topic)
+        except Exception as e:
+            logger.warning("study plan for the tutor failed: %s", e)
         return snap
 
 
@@ -431,7 +453,7 @@ class QueryEngine:
 
         messages = build_tutor_prompt(
             query=query, course_code=course_code, course_name=course_name, chunks=chunks,
-            history=history or [], language=language, policy_prompt=strategy_prompt(decision),
+            history=history or [], language=language, policy_prompt="\n".join([strategy_prompt(decision), *learner_notes(plan.topic, snap)]),
             unsupported=unsupported and plan.intent != "meta", refusal=refusal,
         )
 
