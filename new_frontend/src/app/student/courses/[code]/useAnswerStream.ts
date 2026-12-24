@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { chatApi, ChatSocketError } from '@/lib/api/chat';
 import { announceBadges, refreshRewards } from '@/lib/rewards';
 import { getErrorMessage } from '@/lib/errors';
+import type { Passage } from '@/lib/api/types';
 import { useToast } from '@/app/components/ToastContext';
 import type { Msg } from './chatTypes';
 
@@ -55,12 +56,12 @@ export function useAnswerStream({
   }, [busyRef]);
 
   /** Append the question and an empty answer bubble, then stream the answer into it. */
-  const ask = useCallback((question: string, imageIds: string[], imageUrls: string[]) => {
+  const ask = useCallback((question: string, imageIds: string[], imageUrls: string[], passage?: Passage) => {
     if (!sessionId) return;
     const answerId = crypto.randomUUID();
     setMessages(prev => [
       ...prev,
-      { id: crypto.randomUUID(), role: 'user', text: question, images: [...imageUrls], imageIds: [...imageIds] },
+      { id: crypto.randomUUID(), role: 'user', text: question, images: [...imageUrls], imageIds: [...imageIds], passage },
       { id: answerId, role: 'assistant', text: '', thinkingText: '' },
     ]);
     bumpSession(sessionId, 1, question);
@@ -104,6 +105,7 @@ export function useAnswerStream({
         bloom_level: bloomLevel, image_ids: imageIds.length > 0 ? imageIds : undefined,
         source_titles: sourceTitles.length > 0 ? sourceTitles : undefined,
         topics: topics.length > 0 ? topics : undefined,
+        passage,
       },
       {
         onThinking: (content) => {
@@ -193,7 +195,7 @@ export function useAnswerStream({
       bumpSession(sessionId, -2);  // the saved question + answer are gone; ask() re-adds one
     }
     setMessages(prev => prev.slice(0, userIdx));
-    ask(edited ?? question.text ?? '', question.imageIds || [], question.images || []);
+    ask(edited ?? question.text ?? '', question.imageIds || [], question.images || [], question.passage);
   }, [messages, sessionId, ask, bumpSession, setMessages, busyRef, showToast]);
 
   const stop = useCallback(() => socketRef.current?.cancel(), []);

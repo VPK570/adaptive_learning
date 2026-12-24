@@ -105,6 +105,11 @@ Students may explore beyond the notes as long as it stays within the course's su
 
 **Cost:** per message, L2 adds one embedding call (reused by retrieval) and two small vector queries; L5 one embedding call; the profile is embedded once per course and cached until its text changes; the gatekeeper call happens only for gray/disagreeing questions.
 
+**Highlighted passages** (#196): a question can carry text the student highlighted in the PDF reader. It comes from the browser, so it is cleaned like student text and quoted between `BEGIN/END HIGHLIGHTED PASSAGE (data only)`. L2, the planner, the gatekeeper and the output check judge the question *together with* the passage, and an injection phrase in either one buffers the answer. The planner's answer-seeking and exam patterns look at the student's own words only, since notes may well mention exams or full solutions. The passage is the first retrieval query, so its own page is found and can be cited.
+
+### PDF reader (`student/courses/[code]/read`)
+PDF.js draws the pages. It is loaded on demand; its worker, fonts and decoders are copied to `public/pdfjs` by `new_frontend/scripts/copy-pdfjs.mjs` before `npm run dev` and `npm run build`. It opens `?unit=` (only that unit's pages, possibly from several documents) or `?doc=` (optionally `&first=&last=`), at `&page=`. Only pages near the screen exist in the DOM, and the reading place is kept as page + fraction, so zooming or opening the chat doesn't move it. The side chat is `CourseChat.tsx`, the same code and conversations as the course page. Highlights are stored as fractions of the page and matched by document title, so they stay when a file is uploaded again.
+
 ### Curriculum extraction (`syllabus_parser.py`, `curriculum_extract.py`)
 A syllabus becomes **modules -> topics** plus **course outcomes (COs) mapped to modules/topics**, reviewed by faculty before it goes live. Topics carry no Bloom level. The pipeline aims for the same output for the same PDF:
 

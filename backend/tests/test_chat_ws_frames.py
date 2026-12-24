@@ -122,3 +122,25 @@ def test_regenerate_rechecks_access_and_answers_without_a_question(chat):
         ws.send_json({"type": "regenerate"})
         assert "not enrolled" in ws.receive_json()["content"]
     assert chat.engine.questions == ["q"]
+
+
+def test_a_highlighted_passage_reaches_the_engine_and_is_checked(chat):
+    seen = []
+    engine_stream = chat.engine.query_stream
+
+    async def query_stream(query, **kw):
+        seen.append(kw.get("passage"))
+        async for chunk in engine_stream(query, **kw):
+            yield chunk
+
+    chat.engine.query_stream = query_stream
+    passage = {"text": "A diode conducts one way.", "document": "Notes 1.pdf", "page": 3}
+    with chat() as ws:
+        for bad in ({**passage, "text": "x" * 1001}, {**passage, "text": "\u200b"}, {**passage, "page": 0}, "text"):
+            _query(ws, "Explain this", passage=bad)
+            assert _last(ws)["type"] == "error"
+        _query(ws, "Explain this", passage=passage)
+        assert _last(ws)["type"] == "done"
+        _query(ws, "And without one")
+        assert _last(ws)["type"] == "done"
+    assert seen == [passage, None]

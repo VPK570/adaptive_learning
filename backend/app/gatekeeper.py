@@ -20,9 +20,12 @@ import logging
 from app.config import settings
 from app.llm_json import safe_json_parse
 from app.provider_router import router as client
+from app.validation import MAX_PASSAGE_LENGTH, MAX_QUESTION_LENGTH
 
 logger = logging.getLogger(__name__)
 
+# A whole question and the passage it is about: nothing the tutor will see may go unjudged.
+MAX_CLASSIFIED = MAX_QUESTION_LENGTH + MAX_PASSAGE_LENGTH + 100
 LABELS = ("in_scope", "on_subject_unsupported", "off_subject")
 
 
@@ -52,7 +55,7 @@ def build_messages(question: str, course_ctx: dict, previous_turn: str = "") -> 
         f"TOPICS: {topics[:800] or 'not stated'}\n"
         f"OUTCOMES: {outcomes[:600] or 'not stated'}\n"
         + (f"PREVIOUS STUDENT MESSAGE: {previous_turn[:300]}\n" if previous_turn else "")
-        + f"STUDENT MESSAGE: {question[:800]}"
+        + f"STUDENT MESSAGE: {question[:MAX_CLASSIFIED]}"
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 

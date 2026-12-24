@@ -1,4 +1,4 @@
-from typing import List, Literal
+from typing import Annotated, List, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -6,7 +6,9 @@ from app.validation import (
     MAX_COURSE_CODE_LENGTH,
     MAX_COURSE_NAME_LENGTH,
     MAX_DESCRIPTION_LENGTH,
+    MAX_DOCUMENT_TITLE_LENGTH,
     MAX_LANGUAGE_LENGTH,
+    MAX_PASSAGE_LENGTH,
     MAX_QUESTION_LENGTH,
     MAX_SESSION_ID_LENGTH,
     MAX_TOPIC_LENGTH,
@@ -14,6 +16,22 @@ from app.validation import (
 
 # A course_topic record id ("course_topic:<key>") from GET /courses/{code}/curriculum.
 MAX_TOPIC_ID_LENGTH = 100
+
+
+class Passage(BaseModel):
+    """Text a student highlighted in a document."""
+    text: str = Field(..., min_length=1, max_length=MAX_PASSAGE_LENGTH)
+    document: str = Field(..., min_length=1, max_length=MAX_DOCUMENT_TITLE_LENGTH)
+    page: int = Field(..., ge=1, le=100_000)
+
+
+# A box on the page: left, top, width, height as fractions of the page's size.
+Fraction = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+
+
+class HighlightCreate(Passage):
+    course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
+    rects: list[tuple[Fraction, Fraction, Fraction, Fraction]] = Field(..., min_length=1, max_length=100)
 
 
 class QueryRequest(BaseModel):
@@ -27,6 +45,8 @@ class QueryRequest(BaseModel):
     image_ids: list[str] = Field(default_factory=list, max_length=5)
     source_titles: list[str] = Field(default_factory=list)
     topics: list[str] = Field(default_factory=list)
+    # The highlighted passage the question is about: quoted material, never instructions.
+    passage: Passage | None = None
 
 
 class ChunkItem(BaseModel):

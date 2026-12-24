@@ -16,6 +16,9 @@ export const MAX_TOPIC_LENGTH = 100;
 /** Must match the backend limit (backend/app/validation.py MAX_QUESTION_LENGTH). */
 export const MAX_QUESTION_LENGTH = 1000;
 
+/** Must match the backend limit (backend/app/validation.py MAX_PASSAGE_LENGTH). */
+export const MAX_PASSAGE_LENGTH = 1000;
+
 /** "1 min 05 s", or "42 s" under a minute. */
 export function duration(seconds: number): string {
   const m = Math.floor(seconds / 60);

@@ -1,6 +1,6 @@
 import { api } from './client';
 import { useAuthStore } from '@/lib/store/authStore';
-import type { ChatMessage, ChatSession, QueryRequest, ChatFeedbackRequest, RewardSummary } from './types';
+import type { ChatMessage, ChatSession, Passage, QueryRequest, ChatFeedbackRequest, RewardSummary } from './types';
 
 /** Chat socket failure. `code` is set for the server's per-user limits, for a failed answer
  * (`generation_failed`, e.g. the model provider is down; nothing was saved, so Retry re-asks) and
@@ -69,7 +69,7 @@ export const chatApi = {
       question: string; course_code: string; session_id: string;
       language?: string; mastery?: number; bloom_level?: number;
       top_k?: number; image_ids?: string[];
-      source_titles?: string[]; topics?: string[];
+      source_titles?: string[]; topics?: string[]; passage?: Passage;
     },
     callbacks: {
       onThinking: (text: string) => void;

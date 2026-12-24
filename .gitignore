@@ -88,6 +88,9 @@ docs/CURRICULUM_FEATURES_PLAN.md
 docs/context-for-claude.md
 docs/superpowers/
 
+# Copied from pdfjs-dist by new_frontend/scripts/copy-pdfjs.mjs
+new_frontend/public/pdfjs/
+
 # Playwright test artifacts
 new_frontend/.auth/
 new_frontend/playwright-report/
