@@ -42,6 +42,8 @@ export interface Course {
   description: string;
   icon: string;
   owner_email?: string | null;
+  /** The faculty's name; null when the course has no faculty. */
+  owner_name?: string | null;
   doc_count?: number;
   chunk_count?: number;
   created_at?: string;

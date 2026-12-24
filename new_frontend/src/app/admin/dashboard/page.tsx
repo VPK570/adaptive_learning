@@ -20,6 +20,8 @@ import { copyText } from '@/lib/copyText';
 import { getErrorMessage } from '@/lib/errors';
 import { useAuthStore } from '@/lib/store/authStore';
 import AddCourseModal from '@/app/faculty/dashboard/AddCourseModal';
+import EditCourseModal from '@/app/faculty/dashboard/EditCourseModal';
+import { CourseIcon } from '@/app/components/CourseIcon';
 import BulkImportModal from './BulkImportModal';
 import { BulkEnrolModal, CourseStudentsModal } from './EnrolmentModals';
 import LockoutsPanel from './LockoutsPanel';
@@ -457,6 +459,7 @@ export default function AdminDashboard() {
   const [showAddCourse, setShowAddCourse] = useState(false);
   // undefined: closed; '': open with no course picked
   const [enrolCourse, setEnrolCourse] = useState<string | undefined>(undefined);
+  const [editCourse, setEditCourse] = useState<Course | null>(null);
   const [studentsCourse, setStudentsCourse] = useState<Course | null>(null);
   const [userQuery, setUserQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | Role>('all');
@@ -601,7 +604,7 @@ export default function AdminDashboard() {
       label: 'Course',
       render: (val: string, row: Course) => (
         <div className={styles.userInfo}>
-          <span className={styles.userName}>{val}</span>
+          <span className={styles.userName}><CourseIcon icon={row.icon} className={styles.courseIcon} />{val}</span>
           <span className={styles.userEmail}>{row.course_code}</span>
         </div>
       ),
@@ -640,6 +643,7 @@ export default function AdminDashboard() {
       actions: true,
       render: (_val: string, row: Course) => (
         <div className={styles.rowActions}>
+          <Button size="sm" variant="quiet" onClick={() => setEditCourse(row)} aria-label={`Edit ${row.course_code}`}>Edit</Button>
           <Button size="sm" onClick={() => setStudentsCourse(row)} aria-label={`Students in ${row.course_code}`}>Students</Button>
           <Button
             size="sm"
@@ -950,6 +954,13 @@ export default function AdminDashboard() {
           course={studentsCourse}
           onClose={() => setStudentsCourse(null)}
           onAddStudents={() => { setEnrolCourse(studentsCourse.course_code); setStudentsCourse(null); }}
+        />
+      )}
+      {editCourse && (
+        <EditCourseModal
+          course={editCourse}
+          onClose={() => setEditCourse(null)}
+          onSaved={() => queryClient.invalidateQueries({ queryKey: ['courses'] })}
         />
       )}
       <AddCourseModal

@@ -16,10 +16,11 @@ test.describe('Student Dashboard', () => {
   });
 
   test('the enrolled courses show how much is known, and one can be opened', async ({ page }) => {
-    const [first, second] = loadRun().courses;
+    const { courses: [first, second], faculty } = loadRun();
     const courses = page.getByRole('region', { name: 'Your courses' });
     await expect(courses.getByRole('link')).toHaveCount(2, { timeout: 10000 });
     await expect(courses.getByRole('link', { name: second.name })).toContainText('Not started');
+    await expect(courses.getByRole('link', { name: second.name })).toContainText(`Taught by ${faculty.name}`);
     await courses.getByRole('link', { name: first.name }).click();
     await expect(page).toHaveURL(`/student/courses/${first.code}`);
   });

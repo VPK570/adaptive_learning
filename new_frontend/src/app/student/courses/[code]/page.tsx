@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronLeft, PanelLeft, SquarePen, X } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
+import { CourseIcon } from '@/app/components/CourseIcon';
 import CurriculumView from '@/app/components/CurriculumView';
 import Modal from '@/app/components/Modal';
 import { useToast } from '@/app/components/ToastContext';
@@ -233,9 +234,13 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
           <header>
             <h1 id="course-title" className={styles.courseTitle}>
               {course
-                ? <Mark key={map ? 'known' : 'wait'} value={known} colour={colour}>{course.course_name}</Mark>
+                ? <>
+                    <CourseIcon icon={course.icon} className={styles.courseIcon} />
+                    <Mark key={map ? 'known' : 'wait'} value={known} colour={colour}>{course.course_name}</Mark>
+                  </>
                 : <span className={styles.waiting}>{code}</span>}
             </h1>
+            {course?.owner_name && <p className={styles.known}>Taught by {course.owner_name}</p>}
             <p className={styles.known}>
               {map && (known > 0 ? `${Math.round(known * 100)}% known. ` : 'Not started. ')}
               <Link href={`/student/progress?course=${encodeURIComponent(code)}`}>See your progress</Link>

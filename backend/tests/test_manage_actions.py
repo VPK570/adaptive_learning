@@ -130,6 +130,30 @@ async def test_course_edit_and_delete_owner_only(surreal_db, make_user):
 
 
 @pytest.mark.asyncio
+async def test_students_see_the_faculty_name_and_icon(surreal_db, make_user, monkeypatch):
+    """#191: also for a course whose faculty was removed, or whose owner has no account any more."""
+    from app.rag import RAGPipeline
+    from server import app
+    monkeypatch.setattr(app.state, "rag", RAGPipeline(), raising=False)
+    owner = await make_user("prof@test.com", "faculty", "Asha Rao")
+    stu = await make_user("kid@test.com", "student")
+    for code in ("OWN101", "NONE101", "GONE101"):
+        await create_course(code, code, "d", owner_email=owner["email"])
+    await set_enrollments(stu["email"], ["OWN101", "NONE101", "GONE101"], assigned_by="boss@test.com")
+    await surreal_db.query("UPDATE course SET owner_email = NONE WHERE course_code = 'NONE101'")
+    await surreal_db.query("UPDATE course SET owner_email = 'left@test.com' WHERE course_code = 'GONE101'")
+    async with _client() as ac:
+        saved = await ac.put("/courses/OWN101", json={"icon": "atom"}, headers=auth_headers(owner))
+        assert (saved.json()["icon"], saved.json()["owner_name"]) == ("atom", "Asha Rao")
+        listed = {c["course_code"]: c for c in (await ac.get("/courses", headers=auth_headers(stu))).json()}
+        assert {k: c["owner_name"] for k, c in listed.items()} == {"OWN101": "Asha Rao", "NONE101": None, "GONE101": None}
+        assert listed["OWN101"]["icon"] == "atom"
+        for code, name in (("OWN101", "Asha Rao"), ("NONE101", None)):
+            r = await ac.get(f"/courses/{code}", headers=auth_headers(stu))
+            assert r.status_code == 200 and r.json()["owner_name"] == name
+
+
+@pytest.mark.asyncio
 async def test_student_deletes_only_own_saved_items(surreal_db, make_user):
     me = await make_user("me@test.com", "student")
     them = await make_user("them@test.com", "student")

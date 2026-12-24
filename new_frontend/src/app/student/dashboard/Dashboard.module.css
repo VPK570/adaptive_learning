@@ -36,6 +36,18 @@
   text-underline-offset: 5px;
 }
 
+.courseIcon {
+  display: inline-block;
+  margin-right: 0.4em;
+  font-size: 0.85em;
+  vertical-align: -0.1em;
+}
+
+.faculty {
+  grid-column: 1;
+  font: var(--t-label);
+}
+
 .known {
   color: var(--ink-2);
   font: var(--t-label);

@@ -75,6 +75,12 @@
   overflow-wrap: anywhere;
 }
 
+.courseIcon {
+  display: inline-block;
+  margin-right: 0.4em;
+  vertical-align: -0.12em;
+}
+
 .known {
   margin-top: 6px;
   color: var(--ink-2);

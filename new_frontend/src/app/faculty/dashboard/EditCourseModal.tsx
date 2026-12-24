@@ -2,6 +2,7 @@
 
 import React, { useId, useRef, useState } from 'react';
 import Modal from '@/app/components/Modal';
+import { CourseIconPicker } from '@/app/components/CourseIcon';
 import FormField from '@/app/components/FormField';
 import { Button, Notice } from '@/app/components/ui';
 import { coursesApi } from '@/lib/api/courses';
@@ -15,9 +16,9 @@ import styles from './Faculty.module.css';
 const MAX_NAME = 100;
 const MAX_DESCRIPTION = 500;
 
-/** Edit a course's name and description. Mount it only while open so it starts from `course`. */
+/** Edit a course's name, description and icon. Mount it only while open so it starts from `course`. */
 export default function EditCourseModal({ course, onClose, onSaved }: {
-  course: Pick<Course, 'course_code' | 'course_name' | 'description'>;
+  course: Pick<Course, 'course_code' | 'course_name' | 'description' | 'icon'>;
   onClose: () => void;
   onSaved: (updated: Course) => void;
 }) {
@@ -27,6 +28,7 @@ export default function EditCourseModal({ course, onClose, onSaved }: {
   const descId = useId();
   const [courseName, setCourseName] = useState(course.course_name || '');
   const [description, setDescription] = useState(course.description || '');
+  const [icon, setIcon] = useState(course.icon);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [touched, setTouched] = useState(false);
@@ -51,6 +53,7 @@ export default function EditCourseModal({ course, onClose, onSaved }: {
       const updated = await coursesApi.update(course.course_code, {
         course_name: courseName.trim(),
         description: description.trim(),
+        icon,
       });
       showToast('Course saved', 'success');
       onSaved(updated);
@@ -100,6 +103,7 @@ export default function EditCourseModal({ course, onClose, onSaved }: {
             {showErr(descError) || `${description.length} of ${MAX_DESCRIPTION} characters`}
           </span>
         </div>
+        <CourseIconPicker value={icon} onChange={setIcon} />
       </form>
     </Modal>
   );

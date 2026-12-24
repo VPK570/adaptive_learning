@@ -7,6 +7,7 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { ArrowUp, ChevronRight, Flame } from 'lucide-react';
 import { WeekStrip } from '@/app/components/ActivityGrid';
 import AppShell from '@/app/components/AppShell';
+import { CourseIcon } from '@/app/components/CourseIcon';
 import { ButtonLink, Empty, Loading, Mark, Notice, PageHead, Stroke } from '@/app/components/ui';
 import { quizApi } from '@/lib/api/quiz';
 import { rewardsApi } from '@/lib/api/rewards';
@@ -89,6 +90,7 @@ export default function StudentDashboard() {
                   <li key={c.course_code}>
                     <Link href={courseHref(c.course_code)} className={styles.course}>
                       <span className={styles.courseName}>
+                        <CourseIcon icon={c.icon} className={styles.courseIcon} />
                         {/* Keyed on arrival of the numbers so the stroke is drawn once, to its real length. */}
                         <Mark key={statsQuery.isSuccess ? 'known' : 'wait'} value={known} colour={markerFor(c.course_code, codes)} delay={i * 90}>
                           {c.course_name}
@@ -97,6 +99,7 @@ export default function StudentDashboard() {
                       <span className={styles.known}>
                         {!statsQuery.data ? '' : known > 0 ? `${Math.round(known * 100)}% known` : 'Not started'}
                       </span>
+                      <span className={styles.faculty}>{c.owner_name ? `Taught by ${c.owner_name}` : 'No faculty yet'}</span>
                       {c.description && <span className={styles.courseText}>{c.description}</span>}
                     </Link>
                   </li>

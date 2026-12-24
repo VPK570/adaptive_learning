@@ -70,6 +70,17 @@ async def get_visible_courses(user: Dict[str, Any]) -> List[Dict[str, Any]]:
     return result if isinstance(result, list) else []
 
 
+async def add_owner_names(courses: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Set `owner_name` on each course: the faculty's name, or None when nobody (known) owns it."""
+    emails = sorted({c["owner_email"] for c in courses if c.get("owner_email")})
+    db = await get_db()
+    rows = await db.query("SELECT email, name FROM user WHERE email IN $emails", {"emails": emails}) if emails else []
+    names = {r["email"]: (r.get("name") or "").strip() or None for r in rows or []}
+    for course in courses:
+        course["owner_name"] = names.get(course.get("owner_email"))
+    return courses
+
+
 async def ensure_course_access(user: Dict[str, Any], course_code: str) -> None:
     role = user.get("role")
     if role == "admin":

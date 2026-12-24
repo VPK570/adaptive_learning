@@ -399,7 +399,7 @@ Courses have an `owner_email` (the faculty member who created it; admin-created 
 
 **`GET /courses`**
 
-List courses visible to the caller with stats (document count, chunk count, enrolled student count, total queries).
+List courses visible to the caller with stats (document count, chunk count, enrolled student count, total queries). `owner_name` is the faculty's name, or `null` when the course has no faculty (also on the single course, create and update).
 
 **`GET /courses/{course_code}`**
 
@@ -411,7 +411,9 @@ Response:
   "course_code": "BAECE102",
   "course_name": "Digital Logic Design",
   "description": "...",
-  "icon": "🔌",
+  "icon": "circuit",
+  "owner_email": "faculty@test.com",
+  "owner_name": "Asha Rao",
   "doc_count": 5,
   "chunk_count": 342,
   "documents": [
@@ -444,9 +446,11 @@ Request body:
   "course_code": "CSET101",
   "course_name": "Programming Fundamentals",
   "description": "Intro to programming using Python",
-  "icon": "🐍"
+  "icon": "code"
 }
 ```
+
+`icon` (up to 10 characters) is a name from the icon picker (`new_frontend/src/app/components/CourseIcon.tsx`). An emoji also works; anything else shows as a book.
 
 **`PUT /courses/{course_code}`**
 
@@ -457,7 +461,7 @@ Request body:
 {
   "course_name": "Updated Name",
   "description": null,
-  "icon": "📘"
+  "icon": "chart"
 }
 ```
 
