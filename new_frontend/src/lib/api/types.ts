@@ -127,6 +127,15 @@ export interface GuardrailLog {
   per_student: { student: string; off_subject: number }[];
 }
 
+export type StudyActivity = 'reading' | 'chat' | 'flashcards' | 'quiz';
+
+/** Active study time per course, most studied first. */
+export interface StudyTime {
+  /** First UTC day counted (YYYY-MM-DD). */
+  since: string;
+  courses: { course_code: string; seconds: number; activities: Record<StudyActivity, number> }[];
+}
+
 /** Where in the notes a card or question came from. */
 export interface NoteSource {
   /** Changes when the file is uploaded again; `document` (its title) doesn't. */

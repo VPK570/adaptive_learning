@@ -18,6 +18,7 @@ import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
 import { rememberCourse, setUrlParams, studyPlanQuery, topicsQuery, useCourses } from '@/lib/queries';
 import { usePageTitle } from '@/lib/usePageTitle';
+import { useStudyTime } from '@/lib/useStudyTime';
 import Composer from './Composer';
 import MessageList from './MessageList';
 import SessionList from './SessionList';
@@ -168,6 +169,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
   const colour = markerFor(code, allCourses.map(c => c.course_code));
 
   usePageTitle(course?.course_name);
+  useStudyTime(course && code, 'chat');
 
   /** The open conversation as a Markdown file: to print, or to keep with other notes. */
   const downloadConversation = () => {

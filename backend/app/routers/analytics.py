@@ -3,7 +3,7 @@ import io
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, Response
 
 from app.analytics import (
@@ -18,7 +18,9 @@ from app.analytics import (
 from app.auth import get_current_user_from_request, require_role
 from app.courses import build_course_context, ensure_course_access
 from app.gap_detection import detect_gaps
+from app.schemas import StudyTimeReport
 from app.study_plan import build_study_plan
+from app.study_time import add_study_time, get_study_time
 from app.topics import get_topic_coverage
 from app.validation import validate_course_code
 
@@ -36,6 +38,18 @@ async def my_study_plan(course_code: str, current_user: dict = Depends(get_curre
     await ensure_course_access(current_user, course_code)
     topics = (await build_course_context(course_code)).get("topic_names") or []
     return {"course_code": course_code, "items": await build_study_plan(current_user["email"], course_code, topics)}
+
+
+@router.post("/students/me/study-time")
+async def report_study_time(body: StudyTimeReport, user: dict = Depends(require_role("student"))):
+    course_code = validate_course_code(body.course_code)
+    await ensure_course_access(user, course_code)
+    return {"added": await add_study_time(user["email"], course_code, body.activity, body.seconds)}
+
+
+@router.get("/students/me/study-time")
+async def my_study_time(days: int = Query(7, ge=1, le=366), user: dict = Depends(require_role("student"))):
+    return await get_study_time(user["email"], days)
 
 
 @router.get("/analytics/me")

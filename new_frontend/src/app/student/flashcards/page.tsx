@@ -18,6 +18,7 @@ import { curriculumQuery, useCourseChoice, useCourses } from '@/lib/queries';
 import { announceBadges, announceRewards, mergeRewards, refreshRewards } from '@/lib/rewards';
 import { BLOOM_LEVELS, duration, friendlyDate, MAX_TOPIC_LENGTH } from '@/lib/study';
 import { curriculumTopicOptions, findTopicOption } from '@/lib/topics';
+import { useStudyTime } from '@/lib/useStudyTime';
 import styles from './Flashcards.module.css';
 
 // Topics carry no Bloom level (#105); decks default to Remember until the student picks a level.
@@ -124,6 +125,8 @@ export default function FlashcardsPage() {
 
   // The backend needs a topic; "Any topic" decks cover the whole course.
   const requestTopic = (pickedTopic?.label || selectedTopic.trim() || course?.course_name || courseCode).slice(0, MAX_TOPIC_LENGTH);
+
+  useStudyTime(phase === 'config' ? null : deckCourse, 'flashcards');
 
   useEffect(() => {
     if (phase === 'studying') {

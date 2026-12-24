@@ -20,6 +20,7 @@ import { curriculumQuery, reviewQueueQuery, setUrlParams, useCourseChoice, useCo
 import { refreshRewards, rewardsText } from '@/lib/rewards';
 import { askHref, BLOOM_LEVELS, bloomName, duration, friendlyDate, MAX_TOPIC_LENGTH } from '@/lib/study';
 import { curriculumTopicOptions, findTopicOption } from '@/lib/topics';
+import { useStudyTime } from '@/lib/useStudyTime';
 import styles from './Quiz.module.css';
 
 // Must match the backend limit (schemas.QuizRequest.count).
@@ -173,6 +174,9 @@ export default function QuizPage() {
   });
 
   const history = useMemo(() => groupHistory(savedQuizzes), [savedQuizzes]);
+
+  // The results count too: that is where the explanations are.
+  useStudyTime(questions.length > 0 ? quizCourse : null, 'quiz');
 
   const inProgress = questions.length > 0 && !showResults;
   // The clock stops while an explanation is being read.

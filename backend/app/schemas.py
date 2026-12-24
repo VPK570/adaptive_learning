@@ -135,6 +135,13 @@ class FlashcardReviewRequest(BaseModel):
     client_ts: str | None = Field(None, max_length=40)
 
 
+class StudyTimeReport(BaseModel):
+    """The student was active in one course for the last `seconds`; the server caps it."""
+    course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)
+    activity: Literal["reading", "chat", "flashcards", "quiz"]
+    seconds: int = Field(..., ge=1, le=86_400)
+
+
 class ChatFeedbackRequest(BaseModel):
     question: str = Field(..., max_length=MAX_QUESTION_LENGTH)
     course_code: str = Field(..., max_length=MAX_COURSE_CODE_LENGTH)

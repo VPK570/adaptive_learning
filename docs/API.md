@@ -621,6 +621,22 @@ Response:
 
 `activity`: the last 84 UTC days with any studying, oldest first (`asked` = questions to the tutor, `answered` = quiz and flashcard answers).
 
+**`POST /students/me/study-time`**
+
+Students only. The page reports active time: `{"course_code": "BAECE102", "activity": "chat", "seconds": 30}` (`activity`: `reading`, `chat`, `flashcards` or `quiz`). The seconds are taken to end now; at most 60 count per report, and time already counted for this student in any course is left out, so two open tabs count once. Returns `{"added": 30}`. `403` if not enrolled.
+
+**`GET /students/me/study-time?days=7`**
+
+Students only: your own active time over the last `days` UTC days (1–366, today included), most studied course first.
+
+```json
+{
+  "since": "2026-12-18",
+  "courses": [{"course_code": "BAECE102", "seconds": 5400,
+               "activities": {"reading": 0, "chat": 3600, "flashcards": 600, "quiz": 1200}}]
+}
+```
+
 ---
 
 ### User Management
