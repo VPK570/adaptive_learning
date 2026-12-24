@@ -22,6 +22,9 @@ os.environ["EMBEDDING_DIM"] = "1536"
 os.environ["RATE_LIMIT_STORAGE_URI"] = "memory://"
 # Apply pending migrations on first connect instead of needing `python -m app.migrate`
 os.environ["AUTO_MIGRATE"] = "true"
+# CI has no .env, and PyJWT refuses to sign with an empty key
+if not os.environ.get("JWT_SECRET"):
+    os.environ["JWT_SECRET"] = "tests-only-secret-0123456789-0123456789"
 
 import pytest
 import pytest_asyncio
