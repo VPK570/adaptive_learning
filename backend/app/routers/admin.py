@@ -405,6 +405,7 @@ USER_SCOPED_TABLES = (
     ("user_id", (
         "chat_message", "chat_image", "query_log", "quiz", "quiz_draft", "flashcard_set", "llm_call",
         "reward_event", "student_reward", "user_badge",
+        "unit_progress", "highlight", "study_time", "study_clock",
     )),
     ("student_id", (
         "enrollment", "knowledge_state", "question_log", "learner_profile", "learning_event",

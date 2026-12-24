@@ -25,6 +25,7 @@ COURSE_SCOPED_TABLES = (
     "llm_call", "reward_event", "student_reward", "user_badge",
     "project",  # its project_member rows go with it (project_cascade_delete)
     "question_paper",
+    "unit", "exam", "unit_progress", "highlight", "study_time",
 )
 
 
