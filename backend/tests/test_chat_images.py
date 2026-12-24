@@ -1,18 +1,27 @@
 """#116: chat images are owned (chat_image record) and served only through signed, expiring URLs."""
 
+import io
 import time
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
+from PIL import Image
 
 from app import chat_images
 from app.auth import create_access_token
 from app.chat_history import add_message
 from app.courses import create_course, set_enrollments
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+def _picture(size=(8, 8), fmt="PNG", **save) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", size, "teal").save(out, fmt, **save)
+    return out.getvalue()
+
+
+PNG = _picture()
 
 USERS = {
     "owner@test.com": {"email": "owner@test.com", "role": "student", "is_active": True},
@@ -160,7 +169,7 @@ async def test_query_only_loads_own_images(surreal_db, env):
     data = {"course_code": "IMG101", "session_id": "s1", "image_ids": [image_id]}
     paths = await _owned_image_paths(owner, data)
     loaded = _load_chat_images(paths)
-    assert loaded and loaded[0]["mime"] == "image/png"
+    assert loaded and loaded[0]["mime"] == "image/jpeg"  # re-encoded for the model
 
     with pytest.raises(ValueError):  # another user's image
         await _owned_image_paths(peer, data)
@@ -247,3 +256,58 @@ async def test_deleting_a_session_removes_only_its_own_images(surreal_db, env):
     assert (env / kept).is_file() and (env / peers).is_file()
     rows = await surreal_db.query("SELECT VALUE image_id FROM chat_image")
     assert sorted(rows) == sorted([kept, peers])
+
+
+@pytest.mark.asyncio
+async def test_unreadable_picture_is_refused_and_leaves_no_file(surreal_db, env):
+    await _setup_courses()
+    whole = _picture((600, 400), "JPEG")
+    with _user_lookup():
+        async with _client() as ac:
+            for broken in (b"\x89PNG" + b"\x00" * 40, whole[: len(whole) // 2]):
+                resp = await ac.post("/chat-images", headers=_auth("owner@test.com"),
+                                     data={"session_id": "s1", "course_code": "IMG101"},
+                                     files={"file": ("a.png", broken, "image/png")})
+                assert resp.status_code == 400 and "can't be read" in resp.json()["detail"]
+    assert [f for f in env.rglob("*") if f.is_file()] == []
+
+
+def test_pictures_are_shrunk_to_fit_the_models_context(tmp_path):
+    from app import pictures
+
+    (tmp_path / "phone.jpg").write_bytes(_picture((4000, 3000), "JPEG"))
+    for count in (1, 3, 5):
+        sent = [Image.open(io.BytesIO(pictures.shrink(tmp_path / "phone.jpg", count))) for _ in range(count)]
+        assert max(sent[0].size) <= 1280
+        assert abs(sent[0].width / sent[0].height - 4 / 3) < 0.01
+        # one token per 32x32 pixels: together well under the 8,192 the model has for everything
+        assert sum(i.width * i.height for i in sent) / 1024 < 2100
+
+    (tmp_path / "small.png").write_bytes(_picture((300, 200)))
+    assert Image.open(io.BytesIO(pictures.shrink(tmp_path / "small.png", 1))).size == (300, 200), "never enlarged"
+
+
+def test_pictures_are_turned_upright_and_transparency_becomes_white(tmp_path):
+    from app import pictures
+
+    im = Image.new("RGB", (1600, 1200), "black")
+    im.paste("white", (0, 0, 1600, 300))  # a white band along the stored top edge
+    exif = Image.Exif()
+    exif[0x0112] = 6  # turn 90 degrees clockwise to view
+    im.save(tmp_path / "turned.jpg", exif=exif)
+    out = Image.open(io.BytesIO(pictures.shrink(tmp_path / "turned.jpg", 1))).convert("L")
+    assert out.height > out.width
+    assert out.getpixel((out.width - 20, out.height // 2)) > 200 > 50 > out.getpixel((20, out.height // 2))
+
+    Image.new("RGBA", (40, 40), (0, 0, 0, 0)).save(tmp_path / "clear.png")
+    clear = Image.open(io.BytesIO(pictures.shrink(tmp_path / "clear.png", 1))).convert("L")
+    assert clear.getpixel((20, 20)) > 250
+
+
+def test_a_picture_claiming_huge_dimensions_is_refused(tmp_path, monkeypatch):
+    from app import pictures
+
+    monkeypatch.setattr(pictures, "MAX_SOURCE_PIXELS", 100 * 100)
+    (tmp_path / "bomb.png").write_bytes(_picture((200, 200)))
+    with pytest.raises(pictures.UnreadablePictureError, match="too many pixels"):
+        pictures.shrink(tmp_path / "bomb.png", 1)

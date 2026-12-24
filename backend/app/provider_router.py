@@ -52,7 +52,7 @@ def _no_key_error(keyring: "KeyRing", context: str) -> ValueError:
 REJECTED_KEY_COOLDOWN = 600.0
 # vLLM priority per call purpose, lower first. A student is waiting for the first two before anything
 # appears, then for the answer and its checks. Everything else (quizzes, papers, ingestion) comes after.
-CALL_PRIORITY = {"planner": 0, "gatekeeper": 0, "tutor": 1, "verifier": 1}
+CALL_PRIORITY = {"pictures": 0, "planner": 0, "gatekeeper": 0, "tutor": 1, "verifier": 1}
 BACKGROUND_PRIORITY = 2
 # Inputs per embeddings request; providers cap both the count and the total tokens.
 EMBED_BATCH_SIZE = 128

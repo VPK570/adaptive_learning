@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import json
 import logging
 import time
@@ -8,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
 from pydantic import ValidationError
 
-from app import chat_images, ws_limits
+from app import chat_images, pictures, ws_limits
 from app.auth import get_current_user_from_request
 from app.config import settings
 from app.courses import ensure_course_access
@@ -553,16 +552,15 @@ async def _owned_image_paths(user: dict, data: dict) -> list[str]:
 
 
 def _load_chat_images(paths: list[str]) -> list[dict] | None:
-    loaded = []
+    """The question's pictures, shrunk to what the model can take."""
+    allowed = []
     root = chat_images.UPLOAD_DIR.resolve()
     for p in paths:
         img_path = Path(p).resolve()
         if not img_path.is_relative_to(root) or not img_path.is_file():
             continue
-        ext = img_path.suffix.lower()
-        mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
-        loaded.append({"b64": base64.b64encode(img_path.read_bytes()).decode(), "mime": mime})
-    return loaded or None
+        allowed.append(img_path)
+    return pictures.for_model(allowed) or None
 
 
 _PUBLIC_META_KEYS = (

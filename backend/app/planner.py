@@ -185,21 +185,27 @@ def _build_messages(query: str, course_ctx: dict, history: list[dict], n_queries
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-async def plan_query(query: str, course_ctx: dict, history: list[dict] | None = None) -> QueryPlan:
+async def plan_query(query: str, course_ctx: dict, history: list[dict] | None = None,
+                     asked: str | None = None) -> QueryPlan:
+    """`asked`: the question with its pictures described, when it has any. The integrity patterns look
+    at `query` alone: a photographed worksheet that says "solve" is not the student asking for that."""
+    has_pictures, asked = asked is not None, asked or query
     topics = course_ctx.get("topic_names") or []
     h_intent, flag = heuristic_intent(query)
     plan = QueryPlan(
         intent=h_intent,
-        topic=heuristic_topic(query, topics),
+        topic=heuristic_topic(asked, topics),
         bloom_level=heuristic_bloom(query),
-        search_queries=[query],
+        search_queries=[asked],
         integrity_flag=flag,
     )
+    if has_pictures and plan.intent == "meta":
+        plan.intent = "concept"  # "explain this" is about the picture, not about the last answer
     n_queries = settings.QUERY_ENHANCER_NUM_QUERIES if settings.QUERY_ENHANCER_ENABLED else 1
     try:
         result = await asyncio.wait_for(
             client.chat_with_schema(
-                _build_messages(query, course_ctx, history or [], n_queries),
+                _build_messages(asked, course_ctx, history or [], n_queries),
                 response_schema=_SCHEMA,
                 model=settings.QUIZ_MODEL,
                 max_tokens=300,
@@ -218,7 +224,7 @@ async def plan_query(query: str, course_ctx: dict, history: list[dict] | None = 
     plan.relevant = relevant.strip().lower() != "false" if isinstance(relevant, str) else bool(relevant)
     intent = result.get("intent")
     if isinstance(intent, str) and intent in INTENTS:
-        plan.intent = intent
+        plan.intent = "concept" if has_pictures and intent == "meta" else intent
     # Scope follows the LLM's own label, before the integrity override below replaces it.
     if plan.intent == "off_topic":
         plan.relevant = False
@@ -240,9 +246,9 @@ async def plan_query(query: str, course_ctx: dict, history: list[dict] | None = 
         pass
     qs = result.get("search_queries")
     qs = [q.strip()[:300] for q in qs if isinstance(q, str) and q.strip()] if isinstance(qs, list) else []
-    if qs and is_pure_followup(query):
+    if qs and is_pure_followup(asked):
         plan.search_queries = list(dict.fromkeys(qs))[:n_queries]  # "why?" itself finds only noise
     elif qs:
         # Keep the raw question too: retrieval on the student's own words is a strong signal.
-        plan.search_queries = list(dict.fromkeys([query] + qs))[: n_queries + 1]
+        plan.search_queries = list(dict.fromkeys([asked] + qs))[: n_queries + 1]
     return plan
