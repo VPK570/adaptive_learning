@@ -34,6 +34,29 @@ class HighlightCreate(Passage):
     rects: list[tuple[Fraction, Fraction, Fraction, Fraction]] = Field(..., min_length=1, max_length=100)
 
 
+class UnitPages(BaseModel):
+    document: str = Field(..., min_length=1, max_length=MAX_DOCUMENT_TITLE_LENGTH)
+    first: int = Field(..., ge=1, le=100_000)
+    last: int = Field(..., ge=1, le=100_000)
+
+
+class UnitEdit(BaseModel):
+    # None makes a new unit.
+    id: str | None = Field(None, max_length=100)
+    title: str = Field(..., max_length=500)
+    topics: list[str] = Field(..., min_length=1, max_length=100)
+    pages: list[UnitPages] = Field(..., max_length=100)
+
+
+class ModuleUnits(BaseModel):
+    units: list[UnitEdit] = Field(..., max_length=100)
+
+
+class ExamPortions(BaseModel):
+    modules: list[int] = Field(..., max_length=100)
+    confirmed: bool
+
+
 class QueryRequest(BaseModel):
     question: str = Field(..., max_length=MAX_QUESTION_LENGTH)
     course_code: str = Field("BAECE102", max_length=MAX_COURSE_CODE_LENGTH)

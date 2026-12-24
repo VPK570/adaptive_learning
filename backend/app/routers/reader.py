@@ -10,6 +10,7 @@ from app.reader import (
     get_unit,
     list_highlights,
 )
+from app.roadmap import StepLockedError, require_step
 from app.schemas import HighlightCreate
 from app.validation import MAX_PASSAGE_LENGTH, sanitize_text, strip_invisible, validate_course_code
 
@@ -23,7 +24,15 @@ async def unit(course_code: str, unit_id: str, user: dict = Depends(get_current_
     found = await get_unit(course_code, unit_id, drafts=user.get("role") != "student")
     if not found:
         raise HTTPException(404, "Unit not found")
-    return found
+    if user.get("role") != "student":
+        return {**found, "read": False}
+    try:
+        state = await require_step(course_code, user["email"], found["id"], "read")
+    except StepLockedError as e:
+        raise HTTPException(403, str(e)) from e
+    except LookupError:
+        raise HTTPException(404, "Unit not found") from None
+    return {**found, "read": state == "done"}
 
 
 @router.get("/students/me/highlights")

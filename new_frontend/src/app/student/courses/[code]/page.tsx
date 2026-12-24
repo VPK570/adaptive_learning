@@ -12,7 +12,7 @@ import Modal from '@/app/components/Modal';
 import { Button, ButtonLink, Mark } from '@/app/components/ui';
 import { coursesApi } from '@/lib/api/courses';
 import { markerFor } from '@/lib/markers';
-import { readerHref, rememberCourse, setUrlParams, useCourses } from '@/lib/queries';
+import { readerHref, rememberCourse, roadmapHref, setUrlParams, useCourses } from '@/lib/queries';
 import { usePageTitle } from '@/lib/usePageTitle';
 import { useStudyTime } from '@/lib/useStudyTime';
 import { ChatPane, useCourseChat } from './CourseChat';
@@ -165,6 +165,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ code: s
               {map && (known > 0 ? `${Math.round(known * 100)}% known. ` : 'Not started. ')}
               <Link href={`/student/progress?course=${encodeURIComponent(code)}`}>See your progress</Link>
             </p>
+            <p className={styles.known}><Link href={roadmapHref(code)}>Exam roadmap</Link></p>
           </header>
           <SessionList
             sessions={chat.sessions}

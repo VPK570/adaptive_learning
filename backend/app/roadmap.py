@@ -1,0 +1,139 @@
+"""Exam portions (#199) and what a student can open in the roadmap (#200).
+
+Progress belongs to a unit, and a unit opens after the one before it in its own module, so a unit looks
+the same in every roadmap that contains it. The first unit of each module is always open: an exam may
+start at any module.
+"""
+import hashlib
+from typing import Any
+
+from app.courses import run_transaction
+from app.db import get_db
+from app.units import NO_MODULE, course_modules
+
+EXAMS = ("CAT1", "CAT2", "FAT")
+STEPS = ("read", "flashcards", "quiz")
+
+
+class StepLockedError(Exception):
+    """The student hasn't finished what comes before; the message says what."""
+
+
+# ── Exams ────────────────────────────────────────────────────────────────────
+
+async def _exams(course_code: str, module_nos: set[int]) -> list[dict[str, Any]]:
+    rows = await (await get_db()).query("SELECT * FROM exam WHERE course_code = $cc", {"cc": course_code}) or []
+    by_name = {r["name"]: r for r in rows}
+    out = []
+    for name in EXAMS:
+        row = by_name.get(name) or {}
+        # Modules that a newer syllabus dropped are no portion any more.
+        modules = sorted(set(row.get("modules") or []) & module_nos)
+        out.append({"name": name, "modules": modules, "confirmed": bool(row.get("confirmed") and modules)})
+    return out
+
+
+async def get_exams(course_code: str) -> dict[str, Any]:
+    modules = await course_modules(course_code)
+    return {
+        "modules": [{"module_no": m["module_no"], "title": m["title"]} for m in modules],
+        "exams": await _exams(course_code, {m["module_no"] for m in modules}),
+    }
+
+
+async def set_exam(course_code: str, name: str, modules: list[int], confirmed: bool) -> None:
+    """Raises ValueError, with a message for faculty, when the portions can't be right."""
+    known = {m["module_no"] for m in await course_modules(course_code)}
+    if set(modules) - known:
+        raise ValueError("One of these modules isn't in the syllabus. Reload the page and pick them again.")
+    if confirmed and not modules:
+        raise ValueError(f"Pick at least one module before confirming {name}")
+    await run_transaction(
+        await get_db(),
+        """BEGIN TRANSACTION;
+        UPSERT type::record('exam', [$cc, $name])
+            SET course_code = $cc, name = $name, modules = $modules, confirmed = $confirmed;
+        COMMIT TRANSACTION;""",
+        {"cc": course_code, "name": name, "modules": sorted(set(modules)), "confirmed": confirmed})
+
+
+# ── Progress ─────────────────────────────────────────────────────────────────
+
+async def _published(course_code: str) -> list[dict[str, Any]]:
+    return await (await get_db()).query(
+        "SELECT * FROM unit WHERE course_code = $cc AND status = 'published' ORDER BY module_no, position, created_at, id",
+        {"cc": course_code}) or []
+
+
+async def _with_states(course_code: str, user_email: str) -> list[dict[str, Any]]:
+    """The published units in order, each with `steps`: step -> done, open or locked."""
+    units = await _published(course_code)
+    rows = await (await get_db()).query(
+        "SELECT * FROM unit_progress WHERE course_code = $cc AND user_id = $uid",
+        {"cc": course_code, "uid": user_email}) or []
+    progress = {r["unit_id"]: r for r in rows}
+    before: dict[int, bool] = {}  # module -> are the flashcards and quiz of its previous unit finished
+    for u in units:
+        done = {s: bool(progress.get(str(u["id"]), {}).get(f"{s}_at")) for s in STEPS}
+        # A unit the student has begun stays open when faculty put another one in front of it.
+        is_open = before.get(u["module_no"], True) or any(done.values())
+        u["steps"] = {}
+        for step in STEPS:
+            u["steps"][step] = "done" if done[step] else "open" if is_open else "locked"
+            is_open = is_open and done[step]
+        before[u["module_no"]] = done["flashcards"] and done["quiz"]
+    return units
+
+
+async def step_state(course_code: str, user_email: str, unit_id: str, step: str) -> str | None:
+    """done, open or locked; None when students have no such unit."""
+    unit = next((u for u in await _with_states(course_code, user_email) if str(u["id"]) == unit_id), None)
+    return unit["steps"][step] if unit else None
+
+
+async def require_step(course_code: str, user_email: str, unit_id: str, step: str) -> str:
+    """The step's state. Raises LookupError for an unknown unit and StepLockedError for a locked step."""
+    state = await step_state(course_code, user_email, unit_id, step)
+    if state is None:
+        raise LookupError(unit_id)
+    if state == "locked":
+        first = STEPS.index(step)
+        raise StepLockedError("Finish the unit before this one first" if first == 0
+                              else f"Finish the {'reading' if first == 1 else 'flashcards'} of this unit first")
+    return state
+
+
+async def finish_step(course_code: str, user_email: str, unit_id: str, step: str) -> None:
+    """Mark a step as done; once done it stays so. Raises like ``require_step``. The flashcards and quiz
+    of a unit call this when the student finishes them: there is no way to just say so."""
+    if await require_step(course_code, user_email, unit_id, step) == "done":
+        return
+    key = hashlib.sha256(f"{user_email}|{unit_id}".encode()).hexdigest()  # as in units.save_module
+    await run_transaction(
+        await get_db(),
+        f"""BEGIN TRANSACTION;
+        UPSERT type::record('unit_progress', $key) SET user_id = $uid, course_code = $cc, unit_id = $unit,
+            {STEPS[STEPS.index(step)]}_at = {STEPS[STEPS.index(step)]}_at ?? time::now();
+        COMMIT TRANSACTION;""",
+        {"key": key, "uid": user_email, "cc": course_code, "unit": unit_id})
+
+
+async def get_roadmap(course_code: str, user_email: str) -> dict[str, Any]:
+    """Every module with the student's steps, and which modules each exam covers. The modules of an exam
+    that isn't confirmed are left out: they may still change."""
+    modules = await course_modules(course_code)
+    units = await _with_states(course_code, user_email)
+    exams = await _exams(course_code, {m["module_no"] for m in modules})
+    known = {m["module_no"] for m in modules}
+    for no in sorted({u["module_no"] for u in units} - known):
+        modules.append({"module_no": no, "title": "Topics" if no == NO_MODULE else f"Module {no}"})
+    out = []
+    for m in modules:
+        mine = [u for u in units if u["module_no"] == m["module_no"]]
+        done = sum(state == "done" for u in mine for state in u["steps"].values())
+        out.append({
+            "module_no": m["module_no"], "title": m["title"],
+            "percent": round(100 * done / (len(STEPS) * len(mine))) if mine else 0,
+            "units": [{"id": str(u["id"]), "title": u["title"], "topics": u["topics"], "steps": u["steps"]} for u in mine],
+        })
+    return {"modules": out, "exams": [e if e["confirmed"] else {**e, "modules": []} for e in exams]}

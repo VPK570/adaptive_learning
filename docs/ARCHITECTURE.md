@@ -107,6 +107,15 @@ Students may explore beyond the notes as long as it stays within the course's su
 
 **Highlighted passages** (#196): a question can carry text the student highlighted in the PDF reader. It comes from the browser, so it is cleaned like student text and quoted between `BEGIN/END HIGHLIGHTED PASSAGE (data only)`. L2, the planner, the gatekeeper and the output check judge the question *together with* the passage, and an injection phrase in either one buffers the answer. The planner's answer-seeking and exam patterns look at the student's own words only, since notes may well mention exams or full solutions. The passage is the first retrieval query, so its own page is found and can be cited.
 
+### Exam roadmap (`app/units.py`, `app/roadmap.py`)
+
+A module is cut into **units**, and each unit goes read, flashcards, quiz (#188).
+
+- **Split** (#197): topics in syllabus order, prerequisites first, are grouped so that each group comes close to a target amount of work (length of the notes, plus subtopics and prerequisites in place of a difficulty, which the syllabus doesn't have), with at most 4 topics. Page ranges come from the topic and page of the text chunks; one page without text doesn't break a range. No LLM, so the same input gives the same units. Topics are matched by name, and only in documents that can be opened.
+- **Editing** (#198): faculty save a module's units as a whole, in one transaction. A unit that is merged away hands its progress to the units that now have its topics, and a new unit starts with the progress of the units its topics came from, so a merged unit counts as done for whoever finished either part. A part of a published unit stays published.
+- **Exams** (#199): only confirmed portions are shown to students. Modules that a newer syllabus dropped are ignored.
+- **Locks** (#200): progress is stored per unit, and a unit opens when the flashcards and quiz of the unit before it *in the same module* are finished. The first unit of every module is open, because an exam can start at any module. This makes a unit's state the same in every roadmap. A unit that was begun stays open when another one is put before it. The server refuses locked steps (`require_step`); `finish_step` is what the flashcards and quiz of a unit call at their end.
+
 ### PDF reader (`student/courses/[code]/read`)
 PDF.js draws the pages. It is loaded on demand; its worker, fonts and decoders are copied to `public/pdfjs` by `new_frontend/scripts/copy-pdfjs.mjs` before `npm run dev` and `npm run build`. It opens `?unit=` (only that unit's pages, possibly from several documents) or `?doc=` (optionally `&first=&last=`), at `&page=`. Only pages near the screen exist in the DOM, and the reading place is kept as page + fraction, so zooming or opening the chat doesn't move it. The side chat is `CourseChat.tsx`, the same code and conversations as the course page. Highlights are stored as fractions of the page and matched by document title, so they stay when a file is uploaded again.
 

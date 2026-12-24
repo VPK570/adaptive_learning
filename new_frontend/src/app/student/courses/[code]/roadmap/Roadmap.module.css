@@ -1,0 +1,154 @@
+.views {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.modules {
+  display: grid;
+  gap: var(--s7);
+  margin-top: var(--s6);
+}
+
+.moduleHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s1) var(--s4);
+  padding-bottom: var(--s2);
+  border-bottom: 1px solid var(--rule);
+}
+
+.moduleHead h2 {
+  font: var(--t-title);
+}
+
+.moduleHead p,
+.soon {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.soon {
+  margin-top: var(--s3);
+}
+
+/* The path swings from side to side; every unit is a stop on it. */
+.path {
+  display: grid;
+  gap: var(--s6);
+  max-width: 560px;
+  margin: var(--s5) auto 0;
+  list-style: none;
+}
+
+.unit {
+  --swing: 0px;
+
+  width: 300px;
+  max-width: 100%;
+  margin-inline: auto;
+  transform: translateX(var(--swing));
+}
+
+.unit:nth-child(4n + 2) {
+  --swing: 100px;
+}
+
+.unit:nth-child(4n) {
+  --swing: -100px;
+}
+
+.unit h3 {
+  margin-bottom: var(--s3);
+  font: var(--t-heading);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  list-style: none;
+}
+
+.steps > li {
+  position: relative;
+}
+
+/* The line from the step before. */
+.steps > li + li::before {
+  content: '';
+  position: absolute;
+  top: 31px;
+  right: calc(50% + 34px);
+  left: calc(-50% + 34px);
+  height: 2px;
+  background-color: var(--edge);
+}
+
+.step {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  border-radius: var(--r-block);
+  color: var(--ink);
+  font: var(--t-label);
+}
+
+.dot {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border: 2px solid var(--edge);
+  border-radius: 50%;
+  background-color: var(--paper);
+  transition: background-color var(--quick);
+}
+
+.step:hover .dot {
+  background-color: var(--paper-press);
+}
+
+.done .dot {
+  border-color: var(--good);
+  background-color: var(--good-wash);
+  color: var(--good);
+}
+
+.locked,
+.locked .step {
+  color: var(--ink-3);
+}
+
+.locked .dot,
+.locked .step:hover .dot {
+  border-style: dashed;
+  background-color: var(--paper-sunk);
+}
+
+.step[aria-current] .dot,
+.step[aria-current]:hover .dot {
+  border-color: var(--action);
+  background-color: var(--action);
+  color: var(--on-action);
+}
+
+.test {
+  display: grid;
+  justify-items: center;
+  gap: var(--s2);
+  text-align: center;
+  font: var(--t-small);
+}
+
+@media (max-width: 620px) {
+  .unit:nth-child(4n + 2) {
+    --swing: 10px;
+  }
+
+  .unit:nth-child(4n) {
+    --swing: -10px;
+  }
+}
