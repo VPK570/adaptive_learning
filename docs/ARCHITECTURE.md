@@ -43,7 +43,7 @@ In local development (`make dev-*`) there is no Caddy: the Next dev server on :3
 | Retrieval and ingestion | `rag.py`, `chunker.py`, `pdf_extractor.py`, `citation.py`, `chat_images.py` | Hybrid BM25 + HNSW + RRF, optional reranker |
 | Curriculum | `syllabus_parser.py`, `curriculum_extract.py`, `curriculum.py`, `topics.py` | Syllabus → modules/topics/outcomes, faculty review |
 | Learner model | `knowledge_state.py`, `adaptive.py`, `learning_path.py`, `gap_detection.py`, `bloom_classifier.py`, `scheduler.py` | BKT + forgetting, due reviews, recommendations |
-| Assessment | `paper_generator.py`, `paper_export.py` | Exam papers, PDF/LaTeX export |
+| Assessment | `paper_generator.py`, `paper_export.py`, `note_sources.py` | Exam papers, PDF/LaTeX export; which document and page a card or question came from |
 | Engagement | `rewards.py`, `collab.py`, `events.py`, `llm_calls.py` | XP/badges, collab projects (flagged), learning events, LLM call log |
 | Platform | `db.py`, `migrate.py` + `migrations/`, `provider_router.py`, `llm_json.py`, `config.py`, `auth.py`, `courses.py`, `tasks.py`, `cache.py`, `observability.py`, `readiness.py` | DB pool, schema, model routing, settings, access control, Celery, metrics/probes |
 

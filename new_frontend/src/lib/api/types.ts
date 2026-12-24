@@ -125,6 +125,16 @@ export interface GuardrailLog {
   per_student: { student: string; off_subject: number }[];
 }
 
+/** Where in the notes a card or question came from. */
+export interface NoteSource {
+  /** Changes when the file is uploaded again; `document` (its title) doesn't. */
+  document_id: string;
+  document: string;
+  page: number;
+  /** Only when it was found word for word in the notes. */
+  quote?: string;
+}
+
 // Quiz
 export interface QuizQuestion {
   question: string;
@@ -136,6 +146,8 @@ export interface QuizQuestion {
   is_correct?: boolean;
   bloom_level?: number;
   q_index?: number;
+  /** Absent until the question is answered, and on quizzes made before it was recorded. */
+  source?: NoteSource | null;
   /** Time on the question in ms (from showing it to answering), as recorded by the server. */
   latency_ms?: number | null;
 }
@@ -156,6 +168,7 @@ export interface AnswerResult {
   is_correct: boolean;
   correct_index: number;
   explanation: string;
+  source: NoteSource | null;
 }
 
 export interface SaveQuizResponse {
@@ -243,6 +256,7 @@ export interface Flashcard {
   question: string;
   answer: string;
   bloom_level?: number;
+  source?: NoteSource;
 }
 
 export interface FlashcardRequest {

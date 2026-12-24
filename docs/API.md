@@ -206,7 +206,7 @@ Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answe
 
 **`POST /quiz/answer`**
 
-Body `{quiz_id, q_index, answer_index, latency_ms?}`. Grades one question and reveals its key and explanation. `quiz_id` must be a `quiz_draft:*` attempt (a saved `quiz:*` id gets `409`: start a retake first). The first answer to each question is locked (first attempts and retakes alike, so a revealed key can't be used to change it) and logged once as a `quiz_question_answered` learning event with its time (`latency_ms`: the client-measured time on the question, clamped to 0–600000, or the server-measured time since the previous answer when none was sent; `server_latency_ms`: the server's own measure). Earns no XP by itself: XP comes from the graded save.
+Body `{quiz_id, q_index, answer_index, latency_ms?}`. Grades one question and reveals its key, explanation and `source` (same shape as on flashcards; `null` when unknown). No response carries a question's source before it is answered. `quiz_id` must be a `quiz_draft:*` attempt (a saved `quiz:*` id gets `409`: start a retake first). The first answer to each question is locked (first attempts and retakes alike, so a revealed key can't be used to change it) and logged once as a `quiz_question_answered` learning event with its time (`latency_ms`: the client-measured time on the question, clamped to 0–600000, or the server-measured time since the previous answer when none was sent; `server_latency_ms`: the server's own measure). Earns no XP by itself: XP comes from the graded save.
 
 **`GET /quiz/saved`**
 
@@ -245,7 +245,7 @@ The student's latest unsaved quiz (`quiz_draft`) in a course from the last 24 ho
 
 **`GET /quiz/open/{quiz_id}`**
 
-Load an unsaved quiz to resume it (owner only, else 404). Same fields as above plus `questions`: answered ones carry `user_answer_index`, `is_correct`, `correct_index`, `explanation` and `latency_ms`; unanswered ones carry no key or explanation.
+Load an unsaved quiz to resume it (owner only, else 404). Same fields as above plus `questions`: answered ones carry `user_answer_index`, `is_correct`, `correct_index`, `explanation`, `source` and `latency_ms`; unanswered ones carry no key, explanation or source.
 
 **`DELETE /quiz/open/{quiz_id}`**
 
@@ -280,14 +280,17 @@ Response: JSON array (each includes `bloom_level`):
   {
     "question": "What is a K-map?",
     "answer": "A graphical method to simplify boolean expressions...",
-    "bloom_level": 2
+    "bloom_level": 2,
+    "source": {"document_id": "document:abc", "document": "DLD Notes.pdf", "page": 12, "quote": "a graphical method to simplify"}
   }
 ]
 ```
 
+`source` is where in the notes the card came from. `quote` is only there when it was found word for word in the passage the model named; `source` is missing when the model named no passage, and on decks made before it was recorded. `document_id` changes when a file is uploaded again; `document` (its title) doesn't.
+
 **`POST /flashcards/save`**
 
-Save a generated flashcard set for the current user.
+Save a generated flashcard set for the current user. Each card's `source` is checked against the course's notes again: an unknown document or page drops it, a quote that isn't on that page drops the quote.
 
 **`GET /flashcards/saved`**
 

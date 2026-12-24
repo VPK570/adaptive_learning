@@ -13,6 +13,7 @@ from app.events import log_event_once
 from app.knowledge_state import BLOOM_LABELS, KnowledgeStateManager
 from app.llm_calls import bind_llm_context
 from app.llm_json import safe_json_parse
+from app.note_sources import PROMPT_FIELDS, attach_sources, numbered, recheck_sources
 from app.planner import heuristic_topic
 from app.provider_router import router as client
 from app.rewards import FLASHCARD_XP, award, item_key, merge_summaries
@@ -36,8 +37,9 @@ def _card_bloom(card: dict) -> int:
     return min(6, max(1, bloom))
 
 
-def _clean_cards(cards) -> list[dict]:
-    """The cards that have both a question and an answer, reduced to the fields a card has."""
+def _clean_cards(cards, extra: tuple[str, ...] = ()) -> list[dict]:
+    """The cards that have both a question and an answer, reduced to the fields a card has. `extra`
+    fields are kept as they came, for the caller to check."""
     out = []
     for card in cards if isinstance(cards, list) else []:
         if not isinstance(card, dict):
@@ -47,7 +49,8 @@ def _clean_cards(cards) -> list[dict]:
             for k in ("question", "answer")
         )
         if question and answer:
-            out.append({"question": question, "answer": answer, "bloom_level": _card_bloom(card)})
+            out.append({"question": question, "answer": answer, "bloom_level": _card_bloom(card),
+                        **{k: card[k] for k in extra if k in card}})
     return out
 
 
@@ -83,7 +86,7 @@ async def generate_flashcards(
         raise HTTPException(404, "No materials found to generate flashcards.")
 
     chunks = all_chunks[:10]
-    context = "\n".join(c["text"] for c in chunks if c.get("text"))
+    context = numbered(chunks)
 
     bloom_instruction = ""
     if body.bloom_levels:
@@ -92,7 +95,10 @@ async def generate_flashcards(
 
     topic_text = f"{topic} ({module})" if module else topic
     prompt = f"""Based on the following course materials, generate {body.count} flashcards for the topic: {topic_text}.
-{bloom_instruction}Return ONLY a JSON array of objects, each with 'question', 'answer', and 'bloom_level' (integer 1-6) fields.
+{bloom_instruction}Return ONLY a JSON array of objects, each with:
+- 'question' and 'answer': the two sides of the card
+- 'bloom_level': an integer 1-6
+{PROMPT_FIELDS}
 Ensure the JSON is complete and valid. Do not truncate the output.
 
 MATERIALS:
@@ -113,10 +119,10 @@ MATERIALS:
     result = safe_json_parse(response)
     if isinstance(result, dict):
         result = result.get("flashcards") or result.get("cards")
-    cards = _clean_cards(result)[:body.count]
+    cards = _clean_cards(result, extra=("source", "quote"))[:body.count]
     if not cards:
         raise HTTPException(502, "Flashcard generation failed. Please try again.")
-    return cards
+    return await attach_sources(cards, chunks, course_code)
 
 
 @router.post("/flashcards/save")
@@ -126,11 +132,12 @@ async def save_flashcards(
 ):
     course_code = validate_course_code(body.course_code)
     await ensure_course_access(user, course_code)
-    cards = _clean_cards(body.cards)
+    cards = _clean_cards(body.cards, extra=("source",))
     if not cards or len(cards) != len(body.cards):
         raise HTTPException(400, "A flashcard set needs a topic, and every card a question and an answer.")
     if len(cards) > MAX_CARDS:
         raise HTTPException(400, f"A flashcard set can hold at most {MAX_CARDS} cards.")
+    cards = await recheck_sources(cards, course_code)
     user_email = user.get("email", "")
     if body.topic_id:
         topic = (await course_topic_by_id(course_code, body.topic_id))["topic_name"]
