@@ -194,6 +194,8 @@ export async function shots(page: Page, name: string) {
     await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), theme === 'dark');
     for (const width of [360, 1280]) {
       await page.setViewportSize({ width, height: 900 });
+      // A full-page picture of a scrolled page shows what is fixed above the window, such as the skip link.
+      await page.evaluate(() => window.scrollTo(0, 0));
       await page.waitForTimeout(400);
       await page.screenshot({ path: `${SHOTS}/${name}-${width}-${theme}.png`, fullPage: true });
     }

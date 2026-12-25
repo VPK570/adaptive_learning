@@ -107,6 +107,29 @@ class ScriptMarks(BaseModel):
     seen: int | None = None
 
 
+class RevisionStart(BaseModel):
+    """The questions to practise, by their `key` in the list. Left out: the most urgent ones."""
+    keys: list[Annotated[str, Field(max_length=100)]] | None = Field(None, min_length=1, max_length=200)
+
+
+class RevisionAnswer(BaseModel):
+    """An answer to one question of the round. `choice` for multiple choice, `text` for the others."""
+    round: int
+    position: int = Field(..., ge=0, le=200)
+    version: str = Field(..., max_length=20)
+    choice: int | None = None
+    text: str = Field("", max_length=4000)
+    latency_ms: int | None = Field(None, ge=0)
+
+
+class RevisionRating(BaseModel):
+    """What the student says of their own answer: `known` for a card, for a written question the marking points."""
+    round: int
+    position: int = Field(..., ge=0, le=200)
+    known: bool | None = None
+    points: list[bool] = Field(default_factory=list, max_length=12)
+
+
 class CardRating(BaseModel):
     lap: int = Field(..., ge=0)
     position: int = Field(..., ge=0)

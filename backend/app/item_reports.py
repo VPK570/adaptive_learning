@@ -19,7 +19,7 @@ MAX_NOTE = 300
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
-async def _anonymous(note: str, email: str) -> str:
+async def anonymous(note: str, email: str) -> str:
     """The note without e-mail addresses and the names of whoever wrote it."""
     note = _EMAIL.sub("[removed]", sanitize_text(strip_invisible(note), MAX_NOTE))
     user = await get_user_by_email(email) or {}
@@ -62,7 +62,7 @@ async def report_item(course_code: str, email: str, item_id: str, reason: str, n
             CREATE item_report CONTENT $report;
             COMMIT TRANSACTION;""",
             {"report": {"user_id": email, "course_code": course_code, "item_id": item_id, "reason": reason,
-                        **({"note": clean} if (clean := await _anonymous(note, email)) else {}),
+                        **({"note": clean} if (clean := await anonymous(note, email)) else {}),
                         **({"wording": copy["question"]} if copy.get("original") else {})}})
     except TransactionError as e:
         if "item_report_uniq" not in str(e):

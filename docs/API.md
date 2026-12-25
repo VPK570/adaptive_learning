@@ -598,6 +598,53 @@ For the course's own faculty and admins; the only endpoints that show what a nam
 
 Faculty's decision on a written answer: marks per marking point, each from 0 to the point's marks. The same marks as before keep them. It answers an open request, also works without one, and marks an answer whose marking failed. `seen` is the marks on screen (`null` when there were none); `422` when somebody has changed them meanwhile. Answers with the script. Wrong keys of multiple choice questions are corrected on the paper, for everyone.
 
+**`GET /students/me/revision`**
+
+Students only: every subject with the modules of its roadmap, for the revision page. `locked` says what is left to do, or is `null` once the module test is handed in; it never locks again after that. `to_correct` and `corrected` are 0 for a locked module.
+
+```json
+{"subjects": [{"course_code": "BAECE102", "course_name": "Devices", "icon": "circuit", "modules": [
+  {"module_no": 2, "title": "Rectifiers", "locked": "Finish “Filters”, then take the module test.", "unit_left": "unit:…", "test": "locked",
+   "to_correct": 0, "corrected": 0}]}]}
+```
+
+**`GET /courses/{course_code}/modules/{module_no}/revision`**
+
+Students only, like all routes below it: `403` with the reason while the module is locked, `404` when there is no such module. Every question that went wrong, was partly right or was slow, still open ones first:
+
+```json
+{"module_no": 1, "title": "Diodes", "unmarked": 0, "round": {"left": 2, "total": 5},
+ "items": [{"key": "3f…", "kind": "mcq", "question": "...", "topic": "...", "source": {"document": "Notes.pdf", "page": 4},
+   "why": "wrong", "corrected": false, "missed": [{"where": "quiz", "times": 2}], "said": "the student's wrong answer",
+   "marks": null, "slow_ms": null, "answer": null}]}
+```
+
+`kind` is `card`, `mcq` or `written`; `why` is `wrong`, `partly` or `slow`; `where` is `flashcards`, `quiz`, `test` or `revision`. `answer` is only there once the question is corrected. `unmarked` counts test answers without marks yet, which aren't in the list.
+
+**`GET .../revision/practice`**, **`POST .../revision/practice`** `{"keys": ["3f…"]}`
+
+The round of practice the student is in (`{"round": null}` when there is none), or start one: with the named questions, or without `keys` with up to 10 of the most urgent. An unfinished round is gone on with, so asking twice gives the same one. An item is `open`, `answered` (the student still has to rate it), `done` or `gone` (faculty removed it). An `open` one has only `question`, `options`, `marks`, `why` and `version`.
+
+**`POST .../revision/practice/answer`** `{"round": 1, "position": 0, "version": "9c…", "choice": 2, "text": "", "latency_ms": 8000}`
+
+`choice` for multiple choice, which is graded; `text` (may be empty) for cards and written questions. The reply is `{"round": {...}, "rewards": ...}` with the correct answer, explanation, marking points and source of this question, and `corrected`, which is false when it was right but slow again. The first answer stays. `409` when faculty changed the question meanwhile or another round was started.
+
+**`POST .../revision/practice/rate`** `{"round": 1, "position": 1, "known": true}` or `{"round": 1, "position": 2, "points": [true, false]}`
+
+How the student's own answer compares: `known` for a card, for a written question which marking points they made. `409` before it was answered.
+
+**`GET .../revision/notes`**, **`POST .../revision/notes`** (`202`)
+
+Short notes on what went wrong, or a summary of the module when nothing did. `GET` never makes any. `POST` has them written in the background, and again only when there are `new_mistakes` or the last try failed; otherwise it changes nothing.
+
+```json
+{"status": "ready", "error": null, "made_at": "...", "new_mistakes": 0,
+ "notes": {"summary": false, "sections": [{"title": "PN junction", "pages": [],
+   "paragraphs": [{"text": "...", "source": {"document": "Notes.pdf", "page": 4, "quote": "..."}}]}]}}
+```
+
+`status` is `none`, `making`, `ready` or `failed`. `notes` are the last ones that were made, also during an update or after a failure. A section without usable text has `pages` to read instead.
+
 **`GET /courses/{course_code}/exams`** and **`PUT /courses/{course_code}/exams/{name}`**
 
 Faculty (own courses) and admins: the modules of `CAT1`, `CAT2` and `FAT`. Body: `{"modules": [1, 2], "confirmed": true}`. Confirming needs at least one module.

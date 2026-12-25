@@ -11,7 +11,7 @@ from app.courses import run_transaction
 from app.db import get_db
 from app.practice_items import RESUME_WINDOW_HOURS
 from app.rewards import award_step, current_streak, get_rollup, today_utc
-from app.units import NO_MODULE, course_modules
+from app.units import NO_MODULE, course_modules, module_names
 
 EXAMS = ("CAT1", "CAT2", "FAT")
 STEPS = ("read", "flashcards", "quiz")
@@ -78,20 +78,30 @@ async def units_with_states(course_code: str, user_email: str) -> list[dict[str,
     step counts as finished, but the student can still do it, and it is done then.
 
     `skipped` is for the unit: it was skipped and not studied since. `skip` is the student's one try at
-    skipping it: open, started (its quiz can still be finished) or None."""
-    units = await published_units(course_code)
-    rows = await (await get_db()).query(
-        "SELECT * FROM unit_progress WHERE course_code = $cc AND user_id = $uid",
-        {"cc": course_code, "uid": user_email}) or []
+    skipping it: open, started (its quiz can still be finished) or None. `last_at` is when they last
+    finished something in it."""
+    return (await units_in_courses([course_code], user_email))[course_code]
+
+
+async def units_in_courses(course_codes: list[str], user_email: str) -> dict[str, list[dict[str, Any]]]:
+    """``units_with_states`` of several courses, in as many queries as for one."""
+    db, params = await get_db(), {"ccs": course_codes, "uid": user_email}
+    units = await db.query("SELECT * FROM unit WHERE course_code IN $ccs AND status = 'published' "
+                           "ORDER BY module_no, position, created_at, id", params) or []
+    rows = await db.query("SELECT * FROM unit_progress WHERE course_code IN $ccs AND user_id = $uid", params) or []
+    started = set(await db.query(
+        "SELECT VALUE unit_id FROM quiz_draft WHERE user_id = $uid AND course_code IN $ccs AND skip = true "
+        "AND created_at > time::now() - <duration>$window", {**params, "window": f"{RESUME_WINDOW_HOURS}h"}) or [])
     progress = {r["unit_id"]: r for r in rows}
-    started = set(await (await get_db()).query(
-        "SELECT VALUE unit_id FROM quiz_draft WHERE user_id = $uid AND course_code = $cc AND skip = true "
-        "AND created_at > time::now() - <duration>$window",
-        {"cc": course_code, "uid": user_email, "window": f"{RESUME_WINDOW_HOURS}h"}) or [])
+    return {code: _add_states([u for u in units if u["course_code"] == code], progress, started) for code in course_codes}
+
+
+def _add_states(units: list[dict[str, Any]], progress: dict[str, dict[str, Any]], started: set[str]) -> list[dict[str, Any]]:
     before: dict[int, bool] = {}  # module -> are the flashcards and quiz of its previous unit finished
     for u in units:
         mine = progress.get(str(u["id"]), {})
         skipped = bool(mine.get("skipped_at"))
+        u["last_at"] = max((mine[at] for at in ("skipped_at", *(f"{s}_at" for s in STEPS)) if mine.get(at)), default=None)
         done = {s: bool(mine.get(f"{s}_at")) for s in STEPS}
         over = {s: done[s] or skipped for s in STEPS}
         # A unit the student has begun stays open when faculty put another one in front of it.
@@ -174,25 +184,30 @@ async def skip_unit(course_code: str, user_email: str, unit_id: str) -> dict[str
     return reward
 
 
+async def module_progress(course_codes: list[str], user_email: str) -> dict[str, list[dict[str, Any]]]:
+    """Per course its modules in order, each with the student's units and how much of them is done. This is the
+    one place that works out the percentage: the roadmap and the home screen (#221) both show it."""
+    names, units = await module_names(course_codes), await units_in_courses(course_codes, user_email)
+    out = {}
+    for code in course_codes:
+        modules = names[code]
+        for no in sorted({u["module_no"] for u in units[code]} - {m["module_no"] for m in modules}):
+            modules.append({"module_no": no, "title": "Topics" if no == NO_MODULE else f"Module {no}"})
+        for m in modules:
+            m["units"] = [u for u in units[code] if u["module_no"] == m["module_no"]]
+            done = sum(state in ("done", "skipped") for u in m["units"] for state in u["steps"].values())
+            m["percent"] = round(100 * done / (len(STEPS) * len(m["units"]))) if m["units"] else 0
+        out[code] = modules
+    return out
+
+
 async def get_roadmap(course_code: str, user_email: str) -> dict[str, Any]:
     """Every module with the student's steps, which modules each exam covers, and the student's XP and streak
     in the course. The modules of an exam that isn't confirmed are left out: they may still change."""
-    modules = await course_modules(course_code)
-    units = await units_with_states(course_code, user_email)
-    exams = await _exams(course_code, {m["module_no"] for m in modules})
-    known = {m["module_no"] for m in modules}
-    for no in sorted({u["module_no"] for u in units} - known):
-        modules.append({"module_no": no, "title": "Topics" if no == NO_MODULE else f"Module {no}"})
-    out = []
-    for m in modules:
-        mine = [u for u in units if u["module_no"] == m["module_no"]]
-        done = sum(state in ("done", "skipped") for u in mine for state in u["steps"].values())
-        out.append({
-            "module_no": m["module_no"], "title": m["title"],
-            "percent": round(100 * done / (len(STEPS) * len(mine))) if mine else 0,
-            "units": [{"id": str(u["id"]), "title": u["title"], "topics": u["topics"], "steps": u["steps"],
-                       "skipped": u["skipped"], "skip": u["skip"]} for u in mine],
-        })
+    modules = (await module_progress([course_code], user_email))[course_code]
+    exams = await _exams(course_code, {m["module_no"] for m in (await module_names([course_code]))[course_code]})
+    out = [{**m, "units": [{"id": str(u["id"]), "title": u["title"], "topics": u["topics"], "steps": u["steps"],
+                            "skipped": u["skipped"], "skip": u["skip"]} for u in m["units"]]} for m in modules]
     row = await get_rollup(user_email, course_code) or {}
     return {"modules": out, "exams": [e if e["confirmed"] else {**e, "modules": []} for e in exams],
             "rewards": {"xp_total": int(row.get("xp_total") or 0), "streak_days": current_streak(row),

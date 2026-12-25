@@ -1,0 +1,117 @@
+/* A page out of a friend's spiral pad, clipped to your work. */
+.lent {
+  --hole: 26px;
+  position: relative;
+  display: grid;
+  gap: var(--s6);
+  width: 100%;
+  max-width: 780px;
+  margin-top: var(--s3);
+  padding: 60px clamp(18px, 5vw, 56px) var(--s6);
+  border-radius: 4px 4px 12px 4px;
+  background:
+    radial-gradient(circle at 50% 22px, var(--paper) 6px, var(--edge) 6px 7px, transparent 7.5px) 50% 0 / var(--hole) 44px repeat-x,
+    var(--paper-sunk);
+  overflow-wrap: anywhere;
+}
+
+/* The torn edge above the holes. */
+.lent::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 9px;
+  background: conic-gradient(from 135deg at 50% 0, var(--paper) 90deg, transparent 0) 0 0 / 13px 9px repeat-x;
+}
+
+.clip {
+  position: absolute;
+  top: -14px;
+  right: clamp(16px, 5vw, 48px);
+  width: 28px;
+  fill: none;
+  stroke: var(--ink-2);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  transform: rotate(5deg);
+}
+
+.date {
+  color: var(--ink-2);
+  font: italic 400 1rem/1.4 var(--font-read);
+}
+
+.lent h2 {
+  display: inline;
+  padding-bottom: 2px;
+  background: linear-gradient(var(--ink-2), var(--ink-2)) 0 100% / 100% 1.5px no-repeat;
+  font: italic 600 1.4375rem/1.45 var(--font-read);
+}
+
+.paragraph {
+  display: grid;
+  justify-items: start;
+  gap: var(--s3);
+  margin-top: var(--s4);
+}
+
+.paragraph p {
+  max-width: 64ch;
+  font: var(--t-read);
+}
+
+.pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.lent footer {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.update {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3) var(--s5);
+  max-width: 780px;
+}
+
+.making {
+  display: grid;
+  gap: var(--s2);
+  max-width: 56ch;
+}
+
+.making svg {
+  width: 240px;
+  margin-bottom: var(--s2);
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.making path {
+  stroke-dasharray: 1;
+  animation: write 4s linear infinite;
+}
+
+.making p:first-of-type {
+  font: var(--t-title);
+}
+
+@keyframes write {
+  0% { stroke-dashoffset: 1; }
+  30%, 92% { stroke-dashoffset: 0; opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .making path {
+    animation: none;
+  }
+}

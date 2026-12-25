@@ -51,6 +51,7 @@ from app.routers import (  # noqa: E402
     query,
     quiz,
     reader,
+    revision,
     rewards,
     roadmap,
 )
@@ -412,6 +413,7 @@ app.include_router(analytics.router)
 app.include_router(reader.router)
 app.include_router(roadmap.router)
 app.include_router(module_test.router)
+app.include_router(revision.router)
 app.include_router(users_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(tasks_routes.router)

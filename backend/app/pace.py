@@ -68,10 +68,16 @@ def timed(row: dict[str, Any]) -> Timed | None:
     return Timed(row["key"], kind, difficulty(row["bloom_level"]), ms if isinstance(ms, int) else None) if kind else None
 
 
-async def answer_times(user_email: str, course_code: str) -> list[Timed]:
-    """Every answer the student gave in the course: flashcards, quizzes and module tests. The key is that of
-    the answer's row in `question_log`; for a module test it is `test_learning.log_key`."""
-    rows = await (await get_db()).query(
-        "SELECT record::id(id) AS key, source, bloom_level, evidence FROM question_log "
+async def answer_log(user_email: str, course_code: str) -> list[dict[str, Any]]:
+    """The log rows behind ``answer_times``, for finding the key of a saved answer."""
+    return await (await get_db()).query(
+        "SELECT record::id(id) AS key, source, bloom_level, item_id, evidence FROM question_log "
         "WHERE student_id = $uid AND course_code = $cc", {"uid": user_email, "cc": course_code}) or []
+
+
+async def answer_times(user_email: str, course_code: str, log: list[dict[str, Any]] | None = None) -> list[Timed]:
+    """Every answer the student gave in the course: flashcards, quizzes and module tests. The key is that of
+    the answer's row in `question_log`; for a module test it is `test_learning.log_key`. `log` is the
+    ``answer_log``, for a caller who has it."""
+    rows = await answer_log(user_email, course_code) if log is None else log
     return [t for r in rows if (t := timed(r))]

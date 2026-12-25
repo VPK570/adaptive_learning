@@ -15,7 +15,7 @@ import styles from './CommandPalette.module.css';
 
 type Item = { id: string; group: string; label: string; hint?: string; icon: LucideIcon; run: () => void };
 
-const MAX_PER_GROUP = 6;
+const MAX_PER_GROUP = 8; // a student has up to eight pages
 const TOPIC_COURSES = 8; // one request per course
 
 /** Every typed word has to start a word of the label (or of the hint). */

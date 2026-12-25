@@ -50,3 +50,6 @@ export function friendlyDate(iso?: string | null): string {
 /** Open the course's tutor with a question already typed. */
 export const askHref = (course: string, question: string) =>
   `/student/courses/${encodeURIComponent(course)}?ask=${encodeURIComponent(question.slice(0, MAX_QUESTION_LENGTH))}`;
+
+/** "1 question", "3 questions". */
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;

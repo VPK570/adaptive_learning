@@ -943,6 +943,105 @@ export interface RewardSummary {
   capped: boolean;
 }
 
+// Revision (#219, #220)
+
+type RevisionKind = 'card' | 'mcq' | 'written';
+/** The worst that happened to a question. */
+export type RevisionWhy = 'wrong' | 'partly' | 'slow';
+
+export interface RevisionModule {
+  module_no: number;
+  title: string;
+  /** What is left to do before it opens, or null when it is open. */
+  locked: string | null;
+  /** The first unit that isn't finished. */
+  unit_left: string | null;
+  test: TestProgress;
+  to_correct: number;
+  corrected: number;
+}
+
+export interface RevisionSubject {
+  course_code: string;
+  course_name: string;
+  icon?: string | null;
+  modules: RevisionModule[];
+}
+
+export interface RevisionItem {
+  key: string;
+  kind: RevisionKind;
+  question: string;
+  topic: string;
+  source: NoteSource | null;
+  why: RevisionWhy;
+  corrected: boolean;
+  missed: { where: 'flashcards' | 'quiz' | 'test' | 'revision'; times: number }[];
+  /** What the student answered the last time it went wrong. */
+  said: string | null;
+  marks: { got: number; of: number } | null;
+  slow_ms: number | null;
+  /** Only once it is corrected. */
+  answer: string | null;
+}
+
+export interface ModuleRevision {
+  module_no: number;
+  title: string;
+  /** Answers of the test that have no marks yet. */
+  unmarked: number;
+  items: RevisionItem[];
+  /** A round of practice that can be gone on with. */
+  round: { left: number; total: number } | null;
+}
+
+export type PracticeItem =
+  | { position: number; state: 'gone'; result: 'right' | 'partly' | 'wrong' }
+  | ({
+    position: number;
+    key: string;
+    kind: RevisionKind;
+    question: string;
+    /** Sent back with the answer, so that a question faculty just changed isn't answered in its old version. */
+    version: string;
+    why: RevisionWhy;
+    options: string[] | null;
+    marks: number | null;
+  } & ({ state: 'open' } | {
+    /** answered: the student still has to say how it went. */
+    state: 'answered' | 'done';
+    choice: number | null;
+    text: string;
+    result: 'right' | 'partly' | 'wrong' | null;
+    /** Not when it was right but slow again. */
+    corrected: boolean;
+    topic: string;
+    source: NoteSource | null;
+    correct_index: number | null;
+    /** The explanation of a multiple-choice question, else the model answer. */
+    answer: string;
+    points: { text: string; marks: number; made: boolean | null }[] | null;
+  }));
+
+export interface PracticeRound {
+  round: number;
+  left: number;
+  items: PracticeItem[];
+}
+
+export interface RevisionNotes {
+  status: 'none' | 'making' | 'ready' | 'failed';
+  error: string | null;
+  made_at: string | null;
+  new_mistakes: number;
+  /** The last ones that were made, also while new ones are being written. */
+  notes: {
+    /** Nothing went wrong: a summary of the module, by unit. */
+    summary: boolean;
+    sections: { title: string; paragraphs: { text: string; source: NoteSource }[]; pages: NoteSource[] }[];
+  } | null;
+}
+
 /** What finishing a step of the roadmap earned (#210). Only in the answer that finished it. */
 export interface StepReward extends RewardSummary { step: Step | 'module_test' }
 

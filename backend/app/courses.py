@@ -27,6 +27,7 @@ COURSE_SCOPED_TABLES = (
     "question_paper",
     "unit", "exam", "unit_progress", "highlight", "study_time", "unit_content", "unit_item", "unit_cards",
     "item_report", "unit_personal", "module_test", "test_script", "test_mark",
+    "revision_run", "revision_answer", "revision_notes",
 )
 
 
