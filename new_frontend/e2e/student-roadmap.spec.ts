@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { apiPath, loadRun, makePdf } from './support';
+import { apiPath, loadRun, makePdf, shots } from './support';
 
 const notes = makePdf([['Diodes conduct one way.'], ['A second page.']]);
 type State = 'done' | 'open' | 'locked';
@@ -10,6 +10,7 @@ async function setUp(page: Page) {
   const { code } = loadRun().courses[0];
   let read = false;
   const roadmap = () => ({
+    rewards: { xp_total: read ? 1210 : 1200, streak_days: read ? 7 : 6, active_today: read },
     exams: [{ name: 'CAT1', modules: [1], confirmed: true }, { name: 'CAT2', modules: [], confirmed: false }, { name: 'FAT', modules: [], confirmed: false }],
     modules: [
       { module_no: 1, title: 'Diodes', percent: read ? 17 : 0, units: [
@@ -27,7 +28,7 @@ async function setUp(page: Page) {
   } }));
   await page.route(apiPath(`/courses/${code}/units/unit%3Au1/read`), route => {
     read = true;
-    return route.fulfill({ json: roadmap() });
+    return route.fulfill({ json: { ...roadmap(), step_reward: { step: 'read', xp_awarded: 10, xp_total: 1210, level: 4, streak_days: 7, new_badges: [], duplicate: false, capped: false } } });
   });
   await page.route(apiPath(`/pdfs/${code}/notes.pdf`), route => route.fulfill({ body: notes, contentType: 'application/pdf' }));
   return `/student/courses/${code}/roadmap`;
@@ -54,6 +55,11 @@ test.describe('Exam roadmap', () => {
     await expect(first.getByRole('link', { name: 'Flashcards' })).toBeFocused();
     await expect(first.getByRole('link', { name: 'Read, done' })).toBeVisible();
     await expect(page.getByText('17% done')).toBeVisible();
+    // What it earned, once.
+    await expect(first.getByText('10 XP for reading this unit')).toBeVisible();
+    await expect(page.getByText('1,210 XP earned')).toBeVisible();
+    await expect(page.getByText('7-day streak')).toBeVisible();
+    await shots(page, 'step-reward-roadmap');
 
     // Reading it again doesn't ask again, and goes back to the same roadmap.
     await first.getByRole('link', { name: 'Read, done' }).click();
@@ -61,6 +67,8 @@ test.describe('Exam roadmap', () => {
     await expect(page.getByRole('button', { name: 'Done reading' })).toHaveCount(0);
     await page.getByRole('link', { name: 'Back to the roadmap' }).click();
     await expect(page).toHaveURL(/\/roadmap\?exam=CAT1&unit=/);
+    await expect(page.getByText('7-day streak')).toBeVisible();
+    await expect(page.getByText('10 XP for reading')).toHaveCount(0);
   });
 
   test('an unconfirmed exam points to the roadmap by module', async ({ page }) => {

@@ -197,12 +197,13 @@ export interface SaveQuizResponse {
   rewards?: RewardSummary | null;
   /** Only for the quiz that can skip a unit (#207): did it, and how many right answers that takes. */
   skip?: SkipResult | null;
+  step_reward?: StepReward | null;
 }
 
 export interface SkipResult { passed: boolean; needed: number }
 
 /** A quiz that was handed in, to look at again. */
-export interface QuizResult extends Omit<SaveQuizResponse, 'status' | 'rewards'> {
+export interface QuizResult extends Omit<SaveQuizResponse, 'status' | 'rewards' | 'step_reward'> {
   id: string;
   course_code: string;
   topic: string;
@@ -454,6 +455,7 @@ export interface UnitCardsRun {
   round_2: { wrong: number; new: number } | null;
   /** Both rounds are over and the quiz is open. */
   finished: boolean;
+  step_reward?: StepReward | null;
   /** Once finished. A redo doesn't change it. */
   scoreboard: Scoreboard | null;
 }
@@ -514,7 +516,14 @@ export interface RoadmapUnit {
 }
 export interface RoadmapModule { module_no: number; title: string; percent: number; units: RoadmapUnit[] }
 /** The modules of an exam that isn't confirmed are empty. */
-export interface Roadmap { modules: RoadmapModule[]; exams: Exam[] }
+export interface Roadmap {
+  modules: RoadmapModule[];
+  exams: Exam[];
+  /** The student's XP and streak in this course. */
+  rewards?: { xp_total: number; streak_days: number; active_today: boolean };
+  /** Only right after "Done reading". */
+  step_reward?: StepReward | null;
+}
 
 export interface ChatSession {
   session_id: string;
@@ -792,6 +801,9 @@ export interface RewardSummary {
   duplicate: boolean;
   capped: boolean;
 }
+
+/** What finishing a step of the roadmap earned (#210). Only in the answer that finished it. */
+export interface StepReward extends RewardSummary { step: Step | 'module_test' }
 
 export interface BadgeInfo extends NewBadge {
   /** Only on badges earned step by step, and not earned yet. */

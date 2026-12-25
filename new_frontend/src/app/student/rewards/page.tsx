@@ -16,6 +16,7 @@ const KIND_LABELS: Record<string, string> = {
   quiz_correct: 'Correct quiz answer',
   flashcard_review: 'Flashcard review',
   chat_question: 'Question to the tutor',
+  step_finished: 'Finished a roadmap step',
   streak_bonus: 'Streak bonus',
 };
 

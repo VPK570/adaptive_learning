@@ -349,6 +349,8 @@ Daily cap: 200 XP per student per course per UTC day. Every award is one row in 
 
 Actions that earn XP return a summary: `{xp_awarded, xp_total, level, streak_days, new_badges, duplicate, capped}`.
 
+A step of the roadmap pays once per student when it is finished: reading 10 XP, flashcards 5, quiz 5, on top of what cards and answers earn by themselves. The response that finishes it has a `step_reward`: the same summary plus `step`. Skipping a unit earns the quiz step only.
+
 **`GET /rewards/me?course_code=`** (students) — `xp_total`, `level`, `xp_into_level`, `xp_for_next_level`, `progress`, `streak_days`, `best_streak`, `active_today`, `xp_today`, `daily_cap`, earned `badges`, `badges_total`, `recent_events`.
 
 **`GET /rewards/badges?course_code=`** (students) — the 10-badge catalog with `earned` / `earned_at`, and `progress` (`{current, target}`) on unearned badges that are reached step by step.
@@ -447,18 +449,19 @@ A roadmap unit and the pages to read in it, in order. Students get published uni
 
 **`GET /courses/{course_code}/roadmap`**
 
-Students only: every module with its published units, and which modules each exam covers. A step is `done`, `skipped`, `open` or `locked`; a skipped step counts as finished, but can still be done. `skipped` on the unit: it was skipped and not studied since. `skip` is the student's one try at skipping it: `open`, `started` (its quiz can be finished) or `null`. The modules of an exam that isn't confirmed are left empty.
+Students only: every module with its published units, which modules each exam covers, and the student's XP and streak in the course. A step is `done`, `skipped`, `open` or `locked`; a skipped step counts as finished, but can still be done. `skipped` on the unit: it was skipped and not studied since. `skip` is the student's one try at skipping it: `open`, `started` (its quiz can be finished) or `null`. The modules of an exam that isn't confirmed are left empty.
 
 ```json
 {"modules": [{"module_no": 1, "title": "Diodes", "percent": 33, "units": [
    {"id": "unit:abc", "title": "Junctions", "topics": ["Junctions"],
     "steps": {"read": "done", "flashcards": "open", "quiz": "locked"}, "skipped": false, "skip": "open"}]}],
- "exams": [{"name": "CAT1", "modules": [1, 2], "confirmed": true}]}
+ "exams": [{"name": "CAT1", "modules": [1, 2], "confirmed": true}],
+ "rewards": {"xp_total": 135, "streak_days": 4, "active_today": true}}
 ```
 
 **`POST /courses/{course_code}/units/{unit_id}/read`**
 
-Students only: "Done reading". Opens the unit's flashcards and returns the roadmap. `403` while the unit is locked. There is no such call for flashcards and quizzes: finishing them on the server does it.
+Students only: "Done reading". Opens the unit's flashcards and returns the roadmap, plus `step_reward`: what this earned, the first time. `403` while the unit is locked. There is no such call for flashcards and quizzes: finishing them on the server does it.
 
 **`GET /courses/{course_code}/units/{unit_id}/flashcards`**
 
@@ -474,7 +477,7 @@ Students only: where they are in the unit's flashcards. The first call starts ro
 
 **`POST /courses/{course_code}/units/{unit_id}/flashcards/rate`**
 
-Body `{"lap": 0, "position": 1, "known": true, "latency_ms": 2300, "item_id": "unit_item:x", "rev": 0}`: rate the next card. Returns the same as the `GET`, plus `rewards`. A card that was already rated keeps its rating. `item_id` and `rev` (optional) say which card the student was looking at: if faculty changed it or took it out meanwhile, nothing is rated and the answer has what is there now. The last card of round 2 opens the quiz.
+Body `{"lap": 0, "position": 1, "known": true, "latency_ms": 2300, "item_id": "unit_item:x", "rev": 0}`: rate the next card. Returns the same as the `GET`, plus `rewards`. The answer that finishes the step has its part of them in `step_reward` too. A card that was already rated keeps its rating. `item_id` and `rev` (optional) say which card the student was looking at: if faculty changed it or took it out meanwhile, nothing is rated and the answer has what is there now. The last card of round 2 opens the quiz.
 
 **`POST /courses/{course_code}/units/{unit_id}/flashcards/next`**
 

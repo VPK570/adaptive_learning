@@ -11,12 +11,13 @@ import { StudyText } from '@/app/components/Markdown';
 import Modal from '@/app/components/Modal';
 import ReportItem from '@/app/components/ReportItem';
 import SourceLink, { isReturning } from '@/app/components/SourceLink';
+import StepReward from '@/app/components/StepReward';
 import { useToast } from '@/app/components/ToastContext';
 import { Button, ButtonLink, CoursePicker, Empty, Loading, Mark, Notice, PageHead, Stepper, Tag, ToggleChips } from '@/app/components/ui';
 import { analyticsApi } from '@/lib/api/analytics';
 import { quizApi, type SavedQuizSummary } from '@/lib/api/quiz';
 import { roadmapApi } from '@/lib/api/roadmap';
-import type { GeneratedQuiz, QuizQuestion, SkipResult } from '@/lib/api/types';
+import type { GeneratedQuiz, QuizQuestion, SkipResult, StepReward as Reward } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
 import { curriculumQuery, reviewQueueQuery, roadmapHref, roadmapQuery, setUrlParams, unitCardsHref, unitHref, unitQuizHref, useCourseChoice, useCourses } from '@/lib/queries';
@@ -114,6 +115,7 @@ export default function QuizPage() {
   const [resultId] = useState(() => searchParams.get('result') || '');
   const [resuming, setResuming] = useState(!!interruptedId || !!resultId);
   const [skipResult, setSkipResult] = useState<SkipResult | null>(null);
+  const [stepReward, setStepReward] = useState<Reward | null>(null);
   /** These results have just come in, as opposed to being opened again. */
   const [fresh, setFresh] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -270,6 +272,7 @@ export default function QuizPage() {
     setSaved(false);
     setSaveFailed(false);
     setSkipResult(null);
+    setStepReward(null);
     setTimer(Math.floor(elapsedRef.current / 1000));
     setUrlParams({ quiz: data.quiz_id, result: null });
     if (next < 0) {
@@ -391,6 +394,7 @@ export default function QuizPage() {
         // show the server's grading, not anything computed locally
         if (res.questions?.length) setQuestions(res.questions);
         setSkipResult(res.skip ?? null);
+        setStepReward(res.step_reward ?? null);
         setFresh(true);
         setSaved(true);
         setUrlParams({ quiz: null, result: res.id });
@@ -860,6 +864,8 @@ export default function QuizPage() {
               {skipping ? '' : scorePct >= 80 ? 'You know this well.' : scorePct >= 60 ? 'Nearly there. Look over the ones you missed.' : 'Read the explanations, ask the tutor, then try again.'}
             </p>
           </header>}
+
+          {stepReward && <StepReward reward={stepReward} />}
 
           {!skipping && <div className={styles.actions}>
             {roadmap && <ButtonLink variant="primary" href={roadmap}>Back to the roadmap</ButtonLink>}

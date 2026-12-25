@@ -17,6 +17,7 @@ from app.db import get_db
 from app.item_updates import copy_item, current_items, follow_cards
 from app.old_mistakes import old_mistakes
 from app.practice_items import MAX_LATENCY_MS, shared_text
+from app.rewards import merge_summaries
 from app.roadmap import finish_step, require_step
 from app.routers.flashcards import _review_card
 from app.unit_content import load_unit, unit_items, waiting
@@ -115,7 +116,7 @@ async def _shown(run: dict[str, Any], unit: dict[str, Any]) -> dict[str, Any]:
     after the last rating, so that a request that was cut short is made up for by the next one."""
     laps = run["laps"]
     lap = laps[-1]
-    second = None
+    second = reward = None
     over = False
     if _finished(_round(laps, 1)) and not _round(laps, 2):
         second = {"wrong": len(_wrong(run, _round(laps, 1))), "new": len(await _new_cards(run))}
@@ -124,7 +125,7 @@ async def _shown(run: dict[str, Any], unit: dict[str, Any]) -> dict[str, Any]:
     elif _round(laps, 2):
         over = _finished(_round(laps, 2))
     if over:
-        await finish_step(run["course_code"], run["user_id"], run["unit_id"], "flashcards")
+        reward = await finish_step(run["course_code"], run["user_id"], run["unit_id"], "flashcards")
     return {
         "status": "ready", "unit": {"id": run["unit_id"], "title": unit["title"]},
         "lap": len(laps) - 1, "round": lap["round"], "redo": lap["redo"],
@@ -137,6 +138,8 @@ async def _shown(run: dict[str, Any], unit: dict[str, Any]) -> dict[str, Any]:
         # What can come after this lap, once it is finished.
         "wrong": len(_wrong(run, lap)) if _finished(lap) else 0,
         "round_2": second, "finished": over, "scoreboard": _scoreboard(run) if over else None,
+        # What finishing the step earned, in the one answer that finished it (#210).
+        "step_reward": reward,
     }
 
 
@@ -198,7 +201,8 @@ async def rate_card(course_code: str, user: dict[str, Any], unit_id: str, lap_no
             rewards = (await _review_card(deck, index, known, user, f"{run['id']}|{lap_no}", latency_ms=latency_ms))["rewards"]
             break
         run = await _load(user["email"], unit_id)
-    return {**await _shown(run, unit), "rewards": rewards}
+    shown = await _shown(run, unit)
+    return {**shown, "rewards": merge_summaries(rewards, shown["step_reward"])}
 
 
 async def next_lap(course_code: str, user_email: str, unit_id: str, after: int, redo: bool) -> dict[str, Any]:

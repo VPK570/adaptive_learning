@@ -384,8 +384,8 @@ async def answer_question(
 
 
 async def _saved_result(draft_id: str, user_email: str, course_code: str) -> dict | None:
-    """The /quiz/save response for a draft that was already saved, or None. `rewards` is empty: the
-    XP was paid by the save that stored the quiz."""
+    """The /quiz/save response for a draft that was already saved, or None. The XP for the answers was
+    paid by the save that stored the quiz."""
     db = await get_db()
     rows = await db.query(
         "SELECT * FROM quiz WHERE user_id = $uid AND course_code = $cc AND draft_id = $did LIMIT 1",
@@ -394,8 +394,9 @@ async def _saved_result(draft_id: str, user_email: str, course_code: str) -> dic
     if not rows:
         return None
     quiz = rows[0]
-    await _finish_unit_quiz(user_email, course_code, quiz)
-    return {"status": "saved", **_result(quiz), "rewards": None}
+    # Nothing, unless the request that saved it was cut short before it got here.
+    step_reward = await _finish_unit_quiz(user_email, course_code, quiz)
+    return {"status": "saved", **_result(quiz), "rewards": step_reward, "step_reward": step_reward}
 
 
 def _result(quiz: dict) -> dict:
@@ -408,22 +409,22 @@ def _result(quiz: dict) -> dict:
             "skip": {"passed": quiz["score"] >= needed, "needed": needed} if quiz.get("skip") else None}
 
 
-async def _finish_unit_quiz(user_email: str, course_code: str, quiz: dict) -> None:
+async def _finish_unit_quiz(user_email: str, course_code: str, quiz: dict) -> dict | None:
     """Any score finishes the quiz of a unit, as long as every question was answered (#206). A skip quiz
-    needs a good one, and changes nothing otherwise (#207)."""
+    needs a good one, and changes nothing otherwise (#207). Returns what the step earned, if anything."""
     unit_id, graded = quiz.get("unit_id"), quiz.get("questions") or []
     if not unit_id:
-        return
+        return None
     if quiz.get("skip"):
-        if graded and quiz["score"] >= skip_needs(quiz["total"]):
-            await skip_unit(course_code, user_email, unit_id)
-        return
+        passed = graded and quiz["score"] >= skip_needs(quiz["total"])
+        return await skip_unit(course_code, user_email, unit_id) if passed else None
     if any(q.get("user_answer_index", -1) < 0 for q in graded):
-        return
+        return None
     try:
-        await finish_step(course_code, user_email, unit_id, "quiz")
+        return await finish_step(course_code, user_email, unit_id, "quiz")
     except (LookupError, StepLockedError):
         logger.info("quiz of %s finished, but the unit was changed meanwhile", unit_id)
+        return None
 
 
 async def _claim_and_store(draft_id: str, user_email: str, quiz: dict) -> str | None:
@@ -522,7 +523,7 @@ async def save_quiz(
         if saved:
             return saved
         raise HTTPException(404, "Quiz not found")
-    await _finish_unit_quiz(user_email, course_code, quiz)
+    step_reward = await _finish_unit_quiz(user_email, course_code, quiz)
     now = datetime.now(timezone.utc)
     answered = await evidence.quiz_answers(user_email, body.quiz_id)
     times = {i: _as_dt(a.get("timestamp")) or now for i, a in answered.items()}
@@ -551,8 +552,8 @@ async def save_quiz(
                    "answer": q.get("user_answer_index"), "correct": bool(q.get("is_correct")),
                    "latency_ms": q.get("latency_ms")} for q in graded],
     })
-    rewards = await _award_quiz(user, course_code, graded, saved_id, retake)
-    return {"status": "saved", **_result({**quiz, "id": saved_id}), "rewards": rewards}
+    rewards = merge_summaries(step_reward, await _award_quiz(user, course_code, graded, saved_id, retake))
+    return {"status": "saved", **_result({**quiz, "id": saved_id}), "rewards": rewards, "step_reward": step_reward}
 
 
 async def _award_quiz(user: dict, course_code: str, graded: list[dict], quiz_id: str, retake: bool) -> dict | None:

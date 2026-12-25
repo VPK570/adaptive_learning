@@ -58,7 +58,8 @@ async def test_each_step_opens_the_next(api):
     # d = done, o = open, l = locked; read, flashcards, quiz.
     assert await api.states() == {"a1": "oll", "a2": "lll", "a3": "lll", "b1": "oll"}
     res = await api("POST", "/courses/A101/units/unit:a1/read")
-    assert res.status_code == 200 and res.json() == (await api("GET", ROADMAP)).json()
+    assert res.status_code == 200
+    assert {k: v for k, v in res.json().items() if k != "step_reward"} == (await api("GET", ROADMAP)).json()
     assert (await api.states())["a1"] == "dol"
     await api.finish("a1", "flashcards")
     assert await api.states() == {"a1": "ddo", "a2": "lll", "a3": "lll", "b1": "oll"}

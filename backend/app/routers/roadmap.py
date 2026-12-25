@@ -202,8 +202,8 @@ async def _step(work):
 @router.post("/courses/{course_code}/units/{unit_id}/read")
 async def done_reading(course_code: str, unit_id: str, user: dict = Depends(student)):
     course_code = await _course(course_code, user)
-    await _step(finish_step(course_code, user["email"], unit_id, "read"))
-    return await get_roadmap(course_code, user["email"])
+    reward = await _step(finish_step(course_code, user["email"], unit_id, "read"))
+    return {**await get_roadmap(course_code, user["email"]), "step_reward": reward}
 
 
 @router.get("/courses/{course_code}/units/{unit_id}/flashcards")

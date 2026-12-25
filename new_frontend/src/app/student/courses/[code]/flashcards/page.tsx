@@ -7,6 +7,7 @@ import AppShell from '@/app/components/AppShell';
 import { StudyText } from '@/app/components/Markdown';
 import ReportItem from '@/app/components/ReportItem';
 import SourceLink, { isReturning } from '@/app/components/SourceLink';
+import StepReward from '@/app/components/StepReward';
 import { useToast } from '@/app/components/ToastContext';
 import { Button, ButtonLink, Empty, Loading, Mark, Notice, Stroke } from '@/app/components/ui';
 import StudyCard from '@/app/student/flashcards/StudyCard';
@@ -76,7 +77,8 @@ export default function UnitFlashcardsPage({ params }: { params: Promise<{ code:
 
   const show = (next: UnitCards) => {
     queryClient.setQueryData(queryKey, next);
-    if (next.status === 'ready' && next.finished) void queryClient.invalidateQueries({ queryKey: roadmapQuery(code).queryKey });
+    // Its steps, and the XP that every card adds.
+    void queryClient.invalidateQueries({ queryKey: roadmapQuery(code).queryKey });
   };
   const rate = useMutation({
     mutationFn: (rating: { known: boolean; latency_ms: number }) => roadmapApi.rateCard(code, unitId, { lap: run!.lap, position, item_id: card!.item_id, rev: card!.rev, ...rating }),
@@ -153,6 +155,7 @@ export default function UnitFlashcardsPage({ params }: { params: Promise<{ code:
             {run.wrong > 0 && <Button disabled={next.isPending} onClick={() => next.mutate(true)}>Redo the {cards(run.wrong)} you got wrong</Button>}
             {!lapDone && <Button onClick={() => setRedoing(true)}>Go on with your wrong cards</Button>}
           </div>
+          {run.step_reward && <StepReward reward={run.step_reward} />}
           {board && <Scoreboard board={board} course={code} colour={colour} fresh={fresh} />}
           {!board && missed.length > 0 && (
             <section aria-labelledby="missed-title">
