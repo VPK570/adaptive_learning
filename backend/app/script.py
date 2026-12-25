@@ -18,7 +18,7 @@ from typing import Any
 from app.courses import TransactionError, run_transaction
 from app.db import get_db
 from app.marking import new_marks, queue_marking, score
-from app.module_test import course_tests, is_open, live, load_test, module_title, total_marks
+from app.module_test import is_open, live, load_test, module_title, tests_in_courses, total_marks
 from app.rewards import award_step
 from app.roadmap import STEPS, StepLockedError, published_units, units_with_states
 
@@ -102,19 +102,25 @@ def _state(script: dict[str, Any] | None, test: dict[str, Any] | None, units: li
 async def module_tests(course_code: str, user_email: str) -> dict[int, dict[str, Any]]:
     """The student's test per module, for the roadmap. Modules without published units have none."""
     units = await units_with_states(course_code, user_email)
-    tests = await course_tests(course_code)
-    scripts = {s["test_id"]: s for s in await (await get_db()).query(
-        "SELECT * FROM test_script WHERE course_code = $cc AND user_id = $uid", {"cc": course_code, "uid": user_email}) or []}
+    return (await student_tests({course_code: units}, user_email))[course_code]
+
+
+async def student_tests(units: dict[str, list[dict[str, Any]]], user_email: str) -> dict[str, dict[int, dict[str, Any]]]:
+    """``module_tests`` for several courses at once. `units`: course code -> its ``units_with_states``."""
+    db, params = await get_db(), {"ccs": list(units), "uid": user_email}
+    tests = await tests_in_courses(list(units))
+    scripts = {s["test_id"]: s for s in await db.query(
+        "SELECT * FROM test_script WHERE course_code IN $ccs AND user_id = $uid", params) or []}
     marks: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
-    for m in await (await get_db()).query(
-            "SELECT script_id, question_id, status, marks FROM test_mark WHERE course_code = $cc AND user_id = $uid",
-            {"cc": course_code, "uid": user_email}) or []:
+    for m in await db.query("SELECT script_id, question_id, status, marks FROM test_mark "
+                            "WHERE course_code IN $ccs AND user_id = $uid", params) or []:
         marks[m["script_id"]][m["question_id"]] = m
-    out = {}
-    for no in sorted({u["module_no"] for u in units} | {s["module_no"] for s in scripts.values()}):
-        mine, test = [u for u in units if u["module_no"] == no], tests.get(no)
-        script = scripts.get(str(test["id"])) if test else None
-        out[no] = _shown(script, test, mine, marks[str(script["id"])] if script else {})
+    out: dict[str, dict[int, dict[str, Any]]] = {code: {} for code in units}
+    for code, all_units in units.items():
+        for no in sorted({u["module_no"] for u in all_units} | {s["module_no"] for s in scripts.values() if s["course_code"] == code}):
+            mine, test = [u for u in all_units if u["module_no"] == no], tests[code].get(no)
+            script = scripts.get(str(test["id"])) if test else None
+            out[code][no] = _shown(script, test, mine, marks[str(script["id"])] if script else {})
     return out
 
 

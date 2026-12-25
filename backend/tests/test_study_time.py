@@ -31,8 +31,8 @@ async def test_time_adds_up_per_course_and_activity(surreal_db):
     assert await add_study_time(ME, "B101", "flashcards", 10) == 10
     got = await get_study_time(ME, 7)
     assert got["courses"] == [
-        {"course_code": "A101", "seconds": 80, "activities": {"reading": 0, "chat": 60, "flashcards": 0, "quiz": 20}},
-        {"course_code": "B101", "seconds": 10, "activities": {"reading": 0, "chat": 0, "flashcards": 10, "quiz": 0}},
+        {"course_code": "A101", "course_name": "A101", "seconds": 80, "activities": {"reading": 0, "chat": 60, "flashcards": 0, "quiz": 20}},
+        {"course_code": "B101", "course_name": "B101", "seconds": 10, "activities": {"reading": 0, "chat": 0, "flashcards": 10, "quiz": 0}},
     ]
     assert await _total(OTHER) == {}
 
@@ -60,6 +60,18 @@ async def test_only_the_asked_days_are_returned(surreal_db):
                            "day: time::format(time::now() - 7d, '%Y-%m-%d'), seconds: 100 }", {"u": ME})
     assert await _total(ME, 7) == {"A101": 30}
     assert await _total(ME, 8) == {"A101": 130}
+
+
+@pytest.mark.asyncio
+async def test_all_the_time_there_is(surreal_db):
+    """For the ring on the home screen (#222): also of a course the student has left, with its name."""
+    assert await get_study_time(ME, 0) == {"since": None, "courses": []}
+    await create_course("A101", "Circuits", "d")
+    await add_study_time(ME, "A101", "chat", 30)
+    await surreal_db.query("CREATE study_time CONTENT { user_id: $u, course_code: 'A101', activity: 'quiz', day: '2026-01-05', seconds: 100 }", {"u": ME})
+    got = await get_study_time(ME, 0)
+    assert got["since"] == "2026-01-05"
+    assert [(c["course_name"], c["seconds"]) for c in got["courses"]] == [("Circuits", 130)]
 
 
 @pytest.mark.asyncio

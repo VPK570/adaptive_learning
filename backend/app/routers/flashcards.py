@@ -212,7 +212,7 @@ async def _review_card(flashcard_set: dict, card_index: int, known: bool, user: 
         return {"card_index": card_index, "recorded": False, "rewards": None}
     await KnowledgeStateManager().update_state(user_email, course_code, topic, bloom, known, source="flashcard", item_id=iid, evidence={
         **evidence.help_before(await evidence.recent_help(user_email, course_code), topic, datetime.now(timezone.utc)),
-        "client_latency_ms": latency_ms, "session_id": session_id,
+        "client_latency_ms": latency_ms, "session_id": session_id, "card_index": card_index,
     })
     reward = await award(user, course_code, "flashcard_review", FLASHCARD_XP, "flashcard_card",
                          f"{iid}:{rewards.today_utc().isoformat()}")

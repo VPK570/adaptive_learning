@@ -595,6 +595,30 @@ def make_module_test_task(self, course_code: str, module_no: int, run: str, owne
         raise
 
 
+# The same for one student's revision notes. A failure is told to the student, who can ask again.
+@celery_app.task(bind=True, max_retries=INGEST_MAX_RETRIES)
+def make_revision_notes_task(self, course_code: str, module_no: int, user_email: str, run: str) -> dict:
+    from app.llm_calls import llm_context
+    from app.revision_notes import AI_DOWN, fail_notes, make_notes
+    from app.unit_content import ContentError
+
+    async def work() -> int:
+        async with asyncio.timeout(CONTENT_TIME_LIMIT_S):
+            return await make_notes(course_code, module_no, user_email, run)
+
+    try:
+        with llm_context(user_email, course_code):
+            return {"sections": _worker_loop.run_until_complete(work())}
+    except Exception as exc:
+        _schedule_retry(self, exc)  # raises when it will run again
+        message = str(exc) if isinstance(exc, ContentError) else AI_DOWN
+        try:
+            _worker_loop.run_until_complete(fail_notes(course_code, module_no, user_email, run, message))
+        except Exception:
+            logger.exception("Could not record that revision notes for module %s of %s failed", module_no, course_code)
+        raise
+
+
 # A script has a handful of written answers, each at most two short calls. Failures aren't retried here: every
 # question has its own time to be tried again, and the sweep below comes by for it.
 MARKING_TIME_LIMIT_S = 40 * 60

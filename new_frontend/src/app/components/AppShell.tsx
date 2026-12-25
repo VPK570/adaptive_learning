@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   BarChart2, ChevronLeft, FileText, FolderKanban, House, KeyRound, Layers, Library, ListChecks, LogOut, Medal,
-  Highlighter, Search, UserRound, Users, type LucideIcon,
+  Highlighter, NotebookPen, Search, UserRound, Users, type LucideIcon,
 } from 'lucide-react';
 import AvatarOrInitials from './AvatarOrInitials';
 import CommandPalette from './CommandPalette';
@@ -23,6 +23,7 @@ const NAV: Record<Role, NavItem[]> = {
     { key: 'home', label: 'Home', icon: House, href: '/student/dashboard' },
     { key: 'quiz', label: 'Quiz', icon: ListChecks, href: '/student/quiz' },
     { key: 'flashcards', label: 'Flashcards', short: 'Cards', icon: Layers, href: '/student/flashcards' },
+    { key: 'revision', label: 'Revision', icon: NotebookPen, href: '/student/revision' },
     { key: 'progress', label: 'Progress', icon: Highlighter, href: '/student/progress' },
     { key: 'rewards', label: 'Rewards', icon: Medal, href: '/student/rewards' },
   ],

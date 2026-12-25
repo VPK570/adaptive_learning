@@ -5,6 +5,7 @@ import { analyticsApi } from './api/analytics';
 import { coursesApi } from './api/courses';
 import { quizApi } from './api/quiz';
 import { moduleTestApi } from '@/lib/api/moduleTest';
+import { revisionApi } from './api/revision';
 import { roadmapApi } from './api/roadmap';
 import type { NoteSource, PlanItem } from './api/types';
 
@@ -165,5 +166,18 @@ export const scriptsQuery = (course: string, moduleNo: number) => ({
 /** A student's script, for its faculty (#217). */
 export const scriptHref = (course: string, moduleNo: number, script: string, question?: number) =>
   `${testPaperHref(course, moduleNo)}/scripts/${encodeURIComponent(script)}${question ? `#question-${question}` : ''}`;
+
+export const revisionQuery = { queryKey: ['revision'], queryFn: () => revisionApi.overview(), staleTime: 0 };
+
+/** Under 'revision', so what is practised refreshes the overview as well. */
+export const moduleRevisionQuery = (course: string, moduleNo: number) => ({
+  queryKey: ['revision', course, moduleNo],
+  queryFn: () => revisionApi.module(course, moduleNo),
+  staleTime: 0,
+});
+
+/** What went wrong in a module, or a page under it. */
+export const revisionHref = (course: string, moduleNo: number, page?: 'practise' | 'notes') =>
+  `/student/revision/${encodeURIComponent(course)}/${moduleNo}${page ? `/${page}` : ''}`;
 
 export const moduleName = (m: { module_no: number; title: string }) => (m.module_no ? `Module ${m.module_no}: ${m.title}` : m.title);

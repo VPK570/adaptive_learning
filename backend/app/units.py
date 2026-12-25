@@ -43,6 +43,23 @@ async def course_modules(course_code: str) -> list[dict[str, Any]]:
     ]
 
 
+async def module_names(course_codes: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Number and title of the modules in ``course_modules``, in the same order, for several courses at once."""
+    db, params = await get_db(), {"ccs": course_codes}
+    rows = await db.query("SELECT course_code, module_no, title, assessable FROM course_module WHERE course_code IN $ccs "
+                          "ORDER BY module_no", params) or []
+    placed = await db.query("SELECT course_code, module_no FROM course_topic WHERE course_code IN $ccs "
+                            "GROUP BY course_code, module_no", params) or []
+    out: dict[str, list[dict[str, Any]]] = {}
+    for code in course_codes:
+        mine = [r for r in rows if r["course_code"] == code]
+        known = {r["module_no"] for r in mine}
+        out[code] = [{"module_no": r["module_no"], "title": r["title"]} for r in mine if r.get("assessable", True)]
+        if any(t["course_code"] == code and t.get("module_no") not in known for t in placed):
+            out[code].append({"module_no": NO_MODULE, "title": "Topics"})
+    return out
+
+
 # ── Working out the units ────────────────────────────────────────────────────
 
 def _in_study_order(topics: list[dict[str, Any]]) -> list[dict[str, Any]]:

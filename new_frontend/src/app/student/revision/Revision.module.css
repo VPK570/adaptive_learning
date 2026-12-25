@@ -1,0 +1,255 @@
+/* A corrections notebook. The red line down the left is the one in every exercise book. */
+
+/* ── The contents page ── */
+.contents {
+  display: grid;
+  gap: var(--s7);
+}
+
+.contents h2 {
+  margin-bottom: var(--s3);
+  font: var(--t-title);
+}
+
+.index {
+  --no: 64px;
+  position: relative;
+  border-top: 2px solid var(--ink);
+}
+
+.index::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 var(--no);
+  width: 1.5px;
+  background: color-mix(in srgb, var(--bad) 55%, transparent);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: var(--no) minmax(0, 1fr) auto;
+  align-items: center;
+  min-height: 84px;
+  padding: var(--s3) var(--s3) var(--s3) 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.row > div {
+  padding-left: var(--s4);
+  overflow-wrap: anywhere;
+}
+
+.no {
+  text-align: center;
+  color: var(--ink-2);
+  font: 500 1.5rem/1 var(--font-read);
+}
+
+.row h3 {
+  font: var(--t-title);
+  font-size: 1.1875rem;
+}
+
+.row p {
+  margin-top: 2px;
+  color: var(--ink-2);
+}
+
+.row p svg {
+  display: inline;
+  vertical-align: -2px;
+}
+
+a.row:hover {
+  background-color: var(--paper-sunk);
+}
+
+a.row:hover h3 {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.locked h3,
+.locked .no {
+  color: var(--ink-3);
+}
+
+.go {
+  color: var(--ink-2);
+}
+
+/* What a teacher writes next to a finished page. */
+.signed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--good);
+  font: italic 500 1.125rem/1 var(--font-read);
+  transform: rotate(-4deg);
+}
+
+.signed svg {
+  width: 24px;
+}
+
+/* ── A module ── */
+.start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.start p {
+  flex-basis: 100%;
+  color: var(--ink-2);
+}
+
+.lists {
+  display: grid;
+  gap: var(--s7);
+  max-width: 860px;
+}
+
+.lists h2 {
+  font: var(--t-title);
+}
+
+.entries {
+  margin-top: var(--s3);
+  border-top: 2px solid var(--ink);
+}
+
+.entry {
+  position: relative;
+  display: grid;
+  gap: var(--s3);
+  padding: var(--s5) 0 var(--s5) 56px;
+  border-bottom: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+
+.entry::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 40px;
+  width: 1.5px;
+  background: color-mix(in srgb, var(--bad) 55%, transparent);
+}
+
+/* In the margin, where the teacher puts it. */
+.sign {
+  position: absolute;
+  top: calc(var(--s5) + 4px);
+  left: 6px;
+  width: 24px;
+  color: var(--ink-2);
+}
+
+/* Partly right: not a cross, and green is kept for what is right as a whole. */
+.sign .partly {
+  stroke: var(--ink-2);
+}
+
+.entry h3 {
+  font: var(--t-question);
+  font-size: 1.1875rem;
+}
+
+.why {
+  color: var(--ink-2);
+}
+
+.why strong {
+  color: var(--ink);
+}
+
+.said {
+  color: var(--ink-2);
+}
+
+.said q {
+  color: var(--ink);
+}
+
+/* A chosen option is wrong as a whole; a written answer may be half right. */
+.struck q {
+  text-decoration: line-through 1.5px var(--bad);
+}
+
+/* The line under a mistake where the correction goes. It stays empty until the student has got it right. */
+.correction {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  min-height: 2.4rem;
+  border-bottom: 1.5px dotted var(--edge);
+}
+
+.correction > :first-child {
+  flex-shrink: 0;
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.fixed {
+  border-bottom-style: solid;
+  border-color: var(--good);
+}
+
+.fixed .label {
+  color: var(--good);
+}
+
+.pen {
+  min-width: 0;
+  padding: 4px 0;
+  font: italic 400 1.125rem/1.6 var(--font-read);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+@media (max-width: 640px) {
+  .index {
+    --no: 40px;
+  }
+
+  .row {
+    padding-right: 0;
+  }
+
+  .row > div {
+    padding-left: var(--s3);
+  }
+
+  .locked {
+    grid-template-columns: var(--no) minmax(0, 1fr);
+  }
+
+  .locked > a {
+    grid-column: 2;
+    justify-self: start;
+    margin: var(--s3) 0 0 var(--s3);
+  }
+
+  .entry {
+    padding-left: 44px;
+  }
+
+  .entry::before {
+    left: 32px;
+  }
+
+  .sign {
+    left: 2px;
+  }
+
+  .start > a,
+  .start > button {
+    width: 100%;
+  }
+}

@@ -7,9 +7,9 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { ArrowUp, ChevronRight, Flame } from 'lucide-react';
 import { WeekStrip } from '@/app/components/ActivityGrid';
 import AppShell from '@/app/components/AppShell';
-import { CourseIcon } from '@/app/components/CourseIcon';
-import { ButtonLink, Empty, Loading, Mark, Notice, PageHead, Stroke } from '@/app/components/ui';
+import { ButtonLink, Empty, Loading, Notice, PageHead, Stroke } from '@/app/components/ui';
 import { quizApi } from '@/lib/api/quiz';
+import { revisionApi } from '@/lib/api/revision';
 import { rewardsApi } from '@/lib/api/rewards';
 import type { Course, PlanItem, StudentStats, StudyPlan } from '@/lib/api/types';
 import { utcDay } from '@/lib/days';
@@ -18,6 +18,8 @@ import { markerFor } from '@/lib/markers';
 import { courseHref, lastCourse, planAction, studyPlanQuery, useCourseChoice, useCourses, useMyStats } from '@/lib/queries';
 import { useAuthStore } from '@/lib/store/authStore';
 import { askHref, MAX_QUESTION_LENGTH } from '@/lib/study';
+import StudyRing from './StudyRing';
+import SubjectBook from './SubjectBook';
 import styles from './Dashboard.module.css';
 
 const REVIEW_COURSES = 6; // one request per course
@@ -39,6 +41,9 @@ export default function StudentDashboard() {
   const coursesQuery = useCourses();
   const codes = (coursesQuery.data ?? []).map(c => c.course_code);
   const statsQuery = useMyStats();
+  // One request for the roadmap progress of every subject (#221).
+  const goalsQuery = useQuery({ queryKey: ['goals'], queryFn: revisionApi.goals, staleTime: 0 });
+  const goals = new Map(goalsQuery.data?.map(s => [s.course_code, s.goal]));
   const mastery = new Map(statsQuery.data?.courses.map(c => [c.course_code, c.overall_mastery]));
   // The course used last on top, then the ones already started.
   const rank = (c: Course) => (c.course_code === lastCourse() ? 2 : (mastery.get(c.course_code) ?? 0) > 0 ? 1 : 0);
@@ -62,7 +67,7 @@ export default function StudentDashboard() {
     <AppShell role="student" nav="home">
       <PageHead title={firstName ? `Welcome back, ${firstName}` : 'Welcome back'} />
 
-      {coursesQuery.isLoading || statsQuery.isLoading ? (
+      {coursesQuery.isLoading || statsQuery.isLoading || goalsQuery.isLoading ? (
         <Loading label="Loading courses" lines={6} />
       ) : coursesQuery.isError ? (
         <Notice onRetry={() => coursesQuery.refetch()} retrying={coursesQuery.isFetching}>
@@ -76,6 +81,7 @@ export default function StudentDashboard() {
         <>
         <QuickAsk courses={courses} />
         <div className={styles.layout}>
+          <div className={styles.main}>
           <section aria-labelledby="courses-title">
             <h2 id="courses-title" className={styles.sectionTitle}>Your courses</h2>
             {statsQuery.isError && (
@@ -83,30 +89,26 @@ export default function StudentDashboard() {
                 {getErrorMessage(statsQuery.error, 'Couldn’t load how much of each course you know.')}
               </Notice>
             )}
+            {goalsQuery.isError && (
+              <Notice onRetry={() => goalsQuery.refetch()} retrying={goalsQuery.isFetching}>
+                {getErrorMessage(goalsQuery.error, 'Couldn’t load how far your roadmaps are.')}
+              </Notice>
+            )}
             <ul className={styles.courseList}>
-              {courses.map((c, i) => {
-                const known = mastery.get(c.course_code) ?? 0;
-                return (
-                  <li key={c.course_code}>
-                    <Link href={courseHref(c.course_code)} className={styles.course}>
-                      <span className={styles.courseName}>
-                        <CourseIcon icon={c.icon} className={styles.courseIcon} />
-                        {/* Keyed on arrival of the numbers so the stroke is drawn once, to its real length. */}
-                        <Mark key={statsQuery.isSuccess ? 'known' : 'wait'} value={known} colour={markerFor(c.course_code, codes)} delay={i * 90}>
-                          {c.course_name}
-                        </Mark>
-                      </span>
-                      <span className={styles.known}>
-                        {!statsQuery.data ? '' : known > 0 ? `${Math.round(known * 100)}% known` : 'Not started'}
-                      </span>
-                      <span className={styles.faculty}>{c.owner_name ? `Taught by ${c.owner_name}` : 'No faculty yet'}</span>
-                      {c.description && <span className={styles.courseText}>{c.description}</span>}
-                    </Link>
-                  </li>
-                );
-              })}
+              {courses.map(c => (
+                <li key={c.course_code}>
+                  <SubjectBook
+                    course={c}
+                    goal={goals.get(c.course_code) ?? null}
+                    known={statsQuery.data ? mastery.get(c.course_code) ?? 0 : null}
+                    colour={markerFor(c.course_code, codes)}
+                  />
+                </li>
+              ))}
             </ul>
           </section>
+          <StudyRing codes={codes} />
+          </div>
 
           <div className={styles.aside}>
             <section aria-labelledby="next-title" className={styles.next}>

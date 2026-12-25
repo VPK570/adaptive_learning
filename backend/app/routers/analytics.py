@@ -48,7 +48,7 @@ async def report_study_time(body: StudyTimeReport, user: dict = Depends(require_
 
 
 @router.get("/students/me/study-time")
-async def my_study_time(days: int = Query(7, ge=1, le=366), user: dict = Depends(require_role("student"))):
+async def my_study_time(days: int = Query(7, ge=0, le=366), user: dict = Depends(require_role("student"))):
     return await get_study_time(user["email"], days)
 
 

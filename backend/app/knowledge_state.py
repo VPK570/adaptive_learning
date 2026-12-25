@@ -54,6 +54,7 @@ EVIDENCE = {           # source -> (slip, guess)
     "quiz_retake": (0.15, 0.65), # same questions seen before: answers may be memorised
     "module_test": (0.12, 0.45), # its multiple-choice questions, like an assessment
     "module_test_written": (0.15, 0.35),  # harder to guess, but 60 % of the marks counts as right
+    "self_check": (0.20, 0.65),  # revision: a written answer the student compares with the model answer, seen before
 }
 DEFAULT_EVIDENCE = (0.20, 0.60)
 S_INIT = 1.0           # days

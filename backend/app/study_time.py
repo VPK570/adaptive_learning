@@ -45,17 +45,28 @@ async def add_study_time(user_email: str, course_code: str, activity: str, secon
 
 
 async def get_study_time(user_email: str, days: int) -> dict[str, Any]:
-    """Seconds per course over the last `days` UTC days, today included, most studied first."""
-    since = (datetime.now(timezone.utc).date() - timedelta(days=days - 1)).isoformat()
-    rows = await (await get_db()).query(
+    """Seconds per course over the last `days` UTC days, today included, most studied first. With 0 days it is all
+    the time there is, and `since` the first day with any (None: there is none)."""
+    db = await get_db()
+    if days:
+        since = (datetime.now(timezone.utc).date() - timedelta(days=days - 1)).isoformat()
+    else:
+        first = await db.query("SELECT VALUE day FROM study_time WHERE user_id = $uid ORDER BY day LIMIT 1", {"uid": user_email})
+        if not first:
+            return {"since": None, "courses": []}
+        since = first[0]
+    rows = await db.query(
         "SELECT course_code, activity, math::sum(seconds) AS seconds FROM study_time "
         "WHERE user_id = $uid AND day >= $since GROUP BY course_code, activity",
         {"uid": user_email, "since": since},
     ) or []
+    # Also for a course the student has left: the time was spent.
+    names = {c["course_code"]: c["course_name"] for c in await db.query(
+        "SELECT course_code, course_name FROM course WHERE course_code IN $ccs", {"ccs": [r["course_code"] for r in rows]}) or []}
     courses: dict[str, dict[str, Any]] = {}
     for r in rows:
         course = courses.setdefault(r["course_code"], {
-            "course_code": r["course_code"], "seconds": 0, "activities": dict.fromkeys(ACTIVITIES, 0)})
+            "course_code": r["course_code"], "course_name": names.get(r["course_code"], r["course_code"]), "seconds": 0, "activities": dict.fromkeys(ACTIVITIES, 0)})
         course["activities"][r["activity"]] = int(r["seconds"])
         course["seconds"] += int(r["seconds"])
     return {"since": since, "courses": sorted(courses.values(), key=lambda c: (-c["seconds"], c["course_code"]))}

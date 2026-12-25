@@ -1,5 +1,7 @@
-import { test, expect } from '@playwright/test';
-import { apiPath, loadRun } from './support';
+import { test, expect, type Page } from '@playwright/test';
+import type { SubjectGoal } from '../src/lib/api/types';
+import { ringArcs, studyTimes } from '../src/lib/studyTimes';
+import { apiPath, loadRun, shots } from './support';
 
 test.describe('Student Dashboard', () => {
   test.beforeEach(async ({ page }) => {
@@ -10,7 +12,7 @@ test.describe('Student Dashboard', () => {
     await expect(page.getByText(/welcome back/i)).toBeVisible({ timeout: 10000 });
     await expect(page.getByText('Vbook LM')).toBeVisible();
     const nav = page.getByRole('navigation', { name: 'Primary' });
-    for (const name of ['Home', 'Quiz', 'Flashcards', 'Progress', 'Rewards']) {
+    for (const name of ['Home', 'Quiz', 'Flashcards', 'Revision', 'Progress', 'Rewards']) {
       await expect(nav.getByRole('link', { name })).toBeVisible();
     }
   });
@@ -123,5 +125,129 @@ test.describe('Student Dashboard', () => {
     await courses.getByRole('button', { name: 'Try again' }).click();
     await expect(courses.getByRole('alert')).toBeHidden();
     await expect(courses.getByText('Not started')).toHaveCount(2);
+  });
+});
+
+/** Subjects with their goals, as GET /courses and GET /students/me/goals send them. */
+async function subjects(page: Page, goals: (SubjectGoal['goal'])[]) {
+  const list = goals.map((goal, i) => ({
+    course_code: `S${i + 1}`, course_name: ['Electronic devices', 'Physics', 'Engineering mathematics', 'Data structures', 'Chemistry', 'English', 'Economics', 'Machine drawing'][i],
+    icon: ['circuit', 'atom', 'sigma', 'code', 'flask', 'languages', 'coins', 'cog'][i], owner_name: i === 1 ? null : `Dr. Rao ${i}`, goal,
+  }));
+  await page.route(apiPath('/courses'), route => route.fulfill({ json: list.map(({ goal: _goal, ...c }) => ({ ...c, description: '' })) }));
+  await page.route(apiPath('/students/me/goals'), route => route.fulfill({ json: { subjects: list } }));
+  return list;
+}
+const goal = (over: Partial<NonNullable<SubjectGoal['goal']>>) => ({ module_no: 2, title: 'Diodes', percent: 60, state: 'units' as const, next_unit: 'Rectifiers', modules: 4, modules_done: 1, ...over });
+
+test.describe('Subject boxes', () => {
+  test('a box has the progress of the current module and opens the roadmap', async ({ page }) => {
+    let requests = 0;
+    page.on('request', r => { if (new URL(r.url()).pathname === '/students/me/goals') requests += 1; });
+    await subjects(page, [goal({}), null, goal({ module_no: 1, title: 'Matrices', percent: 100, state: 'test', next_unit: null }),
+      goal({ percent: 100, state: 'done', next_unit: null }), goal({ module_no: 0, title: 'Topics', percent: 100, state: 'waiting', next_unit: null })]);
+    await page.goto('/student/dashboard');
+    const list = page.getByRole('region', { name: 'Your courses' });
+    const box = list.getByRole('link', { name: /Electronic devices.*60% of Module 2: Diodes/ });
+    await expect(box).toContainText('Taught by Dr. Rao 0', { timeout: 10000 });
+    await expect(box).toContainText('Next: Rectifiers');
+    await expect(list.getByRole('link', { name: /Engineering mathematics.*100%/ })).toContainText('The module test is next.');
+    await expect(list.getByRole('link', { name: /Data structures.*100%/ })).toContainText('All 4 modules finished');
+    await expect(list.getByRole('link', { name: /Chemistry.*100%/ })).toContainText('isn’t published yet');
+    const plain = list.getByRole('link', { name: /Physics/ });
+    await expect(plain).toHaveCount(1);
+    await expect(plain).toContainText('No faculty yet');
+    await expect(plain).toHaveAttribute('href', '/student/courses/S2');
+    await expect(list.getByRole('link', { name: 'Notes and tutor for Electronic devices' })).toHaveAttribute('href', '/student/courses/S1');
+    expect(requests).toBe(1);
+    await shots(page, 'home-subjects');
+    await page.setViewportSize({ width: 360, height: 780 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    await box.click();
+    await expect(page).toHaveURL('/student/courses/S1/roadmap');
+  });
+
+  test('one subject, and courses still open when the progress can’t be loaded', async ({ page }) => {
+    await subjects(page, [goal({ percent: 0 })]);
+    await page.goto('/student/dashboard');
+    const list = page.getByRole('region', { name: 'Your courses' });
+    await expect(list.getByRole('link', { name: /0% of Module 2/ })).toBeVisible({ timeout: 10000 });
+    await shots(page, 'home-one');
+    await page.route(apiPath('/students/me/goals'), route => route.fulfill({ status: 500, json: { detail: 'Internal server error' } }));
+    await page.reload();
+    await expect(list.getByRole('alert')).toContainText('Couldn’t load how far your roadmaps are.', { timeout: 20000 });
+    await expect(list.getByRole('link', { name: /Electronic devices/ })).toHaveAttribute('href', '/student/courses/S1');
+  });
+});
+
+test.describe('Study time', () => {
+  /** Minutes in the words of the page. */
+  const minutes = (text: string) => {
+    const [, h, m] = /(?:(\d+) h)?\s*(?:(\d+) min)?/.exec(text.replace('under 1 min', ''))!;
+    return Number(h ?? 0) * 60 + Number(m ?? 0);
+  };
+
+  test('times always add up to the total', () => {
+    expect(studyTimes([65, 5])).toEqual({ total: '1 min 10 s', parts: ['1 min 05 s', '5 s'] });
+    expect(studyTimes([7200])).toEqual({ total: '2 h', parts: ['2 h'] });
+    expect(studyTimes([100_000, 20]).parts[1]).toBe('under 1 min');
+    for (const parts of [[1859, 1859, 59, 59, 59], [40_000, 30, 30, 1], [3659, 59, 59], [90, 3600, 45, 45]]) {
+      const words = studyTimes(parts);
+      expect(words.parts.map(minutes).reduce((a, b) => a + b, 0)).toBe(minutes(words.total));
+    }
+  });
+
+  test('every part of the ring can be seen, and together they are the whole ring', () => {
+    for (const parts of [[100], [50, 50], [100_000, 1, 1, 1], [9, 8, 7, 6, 5, 4, 3, 2, 1]]) {
+      const { arcs } = ringArcs(parts);
+      expect(arcs.length).toBeLessThanOrEqual(6);
+      expect(arcs[0].from).toBe(0);
+      expect(arcs.at(-1)!.to).toBeCloseTo(1);
+      for (const a of arcs) expect(a.to - a.from).toBeGreaterThanOrEqual(0.0499);
+    }
+    expect(ringArcs([]).arcs).toEqual([]);
+    expect(ringArcs([3, 1]).arcs[0].to).toBeCloseTo(0.75); // true to size when all are big enough
+  });
+
+  const time = (page: Page, seconds: number[]) => page.route(apiPath('/students/me/study-time'), route => route.fulfill({ json: {
+    since: '2026-11-03', courses: seconds.map((s, i) => ({ course_code: `S${i + 1}`, seconds: s, activities: {},
+      course_name: ['Electronic devices', 'Physics', 'Engineering mathematics', 'Data structures', 'Chemistry', 'English', 'Economics', 'Machine drawing'][i] })) } }));
+
+  test('the list has every subject with its time, and the total', async ({ page }) => {
+    await subjects(page, [goal({}), goal({}), null, null, null, null, null, null]);
+    await time(page, [18_000, 9_000, 7_230, 3_600, 1_800, 900, 600, 20]);
+    await page.goto('/student/dashboard');
+    const region = page.getByRole('region', { name: 'Study time' });
+    await expect(region.getByRole('listitem')).toHaveCount(8, { timeout: 10000 });
+    await expect(region.getByRole('listitem').first()).toContainText('Electronic devices5 h');
+    await expect(region.getByRole('listitem').last()).toContainText('under 1 min');
+    const shown = await region.getByRole('listitem').locator('span:last-child').allInnerTexts();
+    const total = (await region.getByText(/^Total/).locator('..').innerText()).replace(/^Total\s*/, '');
+    expect(shown.map(minutes).reduce((a, b) => a + b, 0)).toBe(minutes(total));
+    await expect(region.getByText(/Counted since (3 Nov|Nov 3)/)).toBeVisible();
+    await expect(region.locator('svg text')).toHaveText(['1', '2', '3', '4', '5', '6+']); // numbered, not only coloured
+    await shots(page, 'home-time-many');
+  });
+
+  test('a few subjects, one with very little time', async ({ page }) => {
+    await subjects(page, [goal({}), goal({ percent: 20 }), null]);
+    await time(page, [18_000, 9_000, 60]);
+    await page.goto('/student/dashboard');
+    const region = page.getByRole('region', { name: 'Study time' });
+    await expect(region.getByText(/drawn a little wider/)).toBeVisible({ timeout: 10000 });
+    await region.getByRole('listitem').nth(1).hover();
+    await expect(region.locator('p[aria-hidden]')).toContainText('2 h 30 min');
+    await page.mouse.move(0, 0);
+    await shots(page, 'home-time-few');
+    await time(page, [1505]);
+    await page.reload();
+    await expect(region.getByRole('listitem')).toHaveText(/Electronic devices25 min 05 s/);
+    await shots(page, 'home-time-one');
+  });
+
+  test('without study time it says how to get some', async ({ page }) => {
+    await time(page, []);
+    await page.goto('/student/dashboard');
+    await expect(page.getByRole('region', { name: 'Study time' })).toContainText('the minutes add up here for each subject', { timeout: 10000 });
   });
 });

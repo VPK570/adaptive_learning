@@ -1,0 +1,230 @@
+/* Calm: one question, room to think. */
+.question {
+  display: grid;
+  gap: var(--s5);
+  width: 100%;
+  max-width: 760px;
+  overflow-wrap: anywhere;
+}
+
+.question h1 {
+  font: var(--t-question);
+}
+
+.question h1:focus,
+.reply:focus {
+  outline: none;
+}
+
+.count {
+  margin-bottom: calc(-1 * var(--s3));
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.options {
+  display: grid;
+  gap: 10px;
+}
+
+.options button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--s3);
+  width: 100%;
+  min-height: 60px;
+  padding: 10px var(--s4) 10px 10px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-block);
+  text-align: left;
+}
+
+.options button[aria-disabled='false']:hover {
+  border-color: var(--ink);
+  background-color: var(--paper-sunk);
+}
+
+.options button[aria-disabled='true'] {
+  cursor: default;
+}
+
+.options .picked {
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+.options .key {
+  border-color: var(--good);
+  box-shadow: inset 0 0 0 1px var(--good);
+}
+
+.letter {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 7px;
+  background-color: var(--paper-press);
+  font: var(--t-strong);
+}
+
+.optionText {
+  flex: 1 1 0;
+  min-width: 0;
+  font: var(--t-read);
+  line-height: 1.5;
+}
+
+.verdict {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: var(--t-label);
+}
+
+.verdict svg {
+  width: 18px;
+}
+
+.write,
+.points {
+  display: grid;
+  justify-items: start;
+  gap: var(--s3);
+}
+
+.write label {
+  color: var(--ink-2);
+}
+
+.write textarea {
+  width: 100%;
+  font: var(--t-read);
+}
+
+.mine h2,
+.model h2 {
+  margin-bottom: 4px;
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.mine p {
+  font: italic 400 1.0625rem/1.68 var(--font-read);
+  white-space: pre-wrap;
+}
+
+.reply {
+  display: grid;
+  gap: var(--s5);
+  /* It takes focus: stop above the tab bar of a phone. */
+  scroll-margin-bottom: 96px;
+}
+
+.model p {
+  font: var(--t-read);
+  white-space: pre-wrap;
+}
+
+.result {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  font: var(--t-title);
+}
+
+.result svg {
+  width: 28px;
+}
+
+.result .partly,
+.summary .partly {
+  stroke: var(--ink-2);
+}
+
+.right {
+  color: var(--good);
+}
+
+.judge,
+.points fieldset {
+  border: none;
+}
+
+.judge {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3);
+}
+
+.judge legend,
+.points legend {
+  margin-bottom: var(--s2);
+  font: var(--t-heading);
+}
+
+.points fieldset {
+  width: 100%;
+}
+
+.points label {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: 48px;
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--rule);
+  cursor: pointer;
+}
+
+.points input {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  accent-color: var(--action);
+}
+
+.made,
+.summary {
+  display: grid;
+  gap: var(--s3);
+}
+
+.made li,
+.summary li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: var(--s3);
+}
+
+.summary small {
+  display: block;
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+}
+
+@media (max-width: 640px) {
+  .judge > button {
+    flex: 1;
+  }
+
+  .verdict {
+    flex-basis: 100%;
+    padding-left: 50px;
+  }
+
+  .next > button,
+  .write > button,
+  .points > button {
+    width: 100%;
+  }
+}

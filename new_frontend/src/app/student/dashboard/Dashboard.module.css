@@ -9,56 +9,21 @@
   font: var(--t-heading);
 }
 
-.courseList {
-  margin-top: var(--s2);
-}
-
-.courseList > li + li {
-  border-top: 1px solid var(--rule);
-}
-
-.course {
+.main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--s1) var(--s5);
-  align-items: baseline;
-  padding: var(--s5) 0;
+  gap: var(--s7);
+  min-width: 0;
 }
 
-.courseName {
-  font: 700 clamp(1.5rem, 1rem + 1.8vw, 2.125rem)/1.28 var(--font-ui);
-  letter-spacing: -0.022em;
+.courseList {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: var(--s5);
+  margin-top: var(--s4);
 }
 
-.course:hover .courseName {
-  text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 5px;
-}
-
-.courseIcon {
-  display: inline-block;
-  margin-right: 0.4em;
-  font-size: 0.85em;
-  vertical-align: -0.1em;
-}
-
-.faculty {
-  grid-column: 1;
-  font: var(--t-label);
-}
-
-.known {
-  color: var(--ink-2);
-  font: var(--t-label);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.courseText {
-  grid-column: 1;
-  max-width: 54ch;
-  color: var(--ink-2);
+.courseList > li {
+  display: grid;
 }
 
 .aside {
@@ -161,10 +126,6 @@
 }
 
 @media (max-width: 640px) {
-  .course {
-    padding: var(--s4) 0;
-  }
-
   .tasks {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s4);

@@ -243,8 +243,12 @@ async def load_test(course_code: str, module_no: int) -> dict[str, Any] | None:
 
 
 async def course_tests(course_code: str) -> dict[int, dict[str, Any]]:
-    rows = await (await get_db()).query("SELECT * FROM module_test WHERE course_code = $cc", {"cc": course_code}) or []
-    return {r["module_no"]: r for r in rows}
+    return (await tests_in_courses([course_code]))[course_code]
+
+
+async def tests_in_courses(course_codes: list[str]) -> dict[str, dict[int, dict[str, Any]]]:
+    rows = await (await get_db()).query("SELECT * FROM module_test WHERE course_code IN $ccs", {"ccs": course_codes}) or []
+    return {code: {r["module_no"]: r for r in rows if r["course_code"] == code} for code in course_codes}
 
 
 async def queue_test(course_code: str, module_no: int, owner_email: str) -> None:
