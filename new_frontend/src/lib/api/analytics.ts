@@ -7,6 +7,7 @@ export type QuestionLogRow = NonNullable<Analytics['recent_questions']>[number];
 export const analyticsApi = {
   getMyStats: (signal?: AbortSignal) => api.get<StudentStats>('/students/me/stats', { signal }).then(r => r.data),
   getStudyPlan: (courseCode: string) => api.get<StudyPlan>('/students/me/study-plan', { params: { course_code: courseCode } }).then(r => r.data),
+  /** With 0 days: all the time there is. */
   getStudyTime: (days: number) => api.get<StudyTime>('/students/me/study-time', { params: { days } }).then(r => r.data),
   /** Sent while a page closes too, which needs fetch with keepalive. A lost report is not worth an error. */
   reportStudyTime: (courseCode: string, activity: StudyActivity, seconds: number) => {

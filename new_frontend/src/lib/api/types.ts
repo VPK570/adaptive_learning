@@ -131,9 +131,9 @@ export type StudyActivity = 'reading' | 'chat' | 'flashcards' | 'quiz';
 
 /** Active study time per course, most studied first. */
 export interface StudyTime {
-  /** First UTC day counted (YYYY-MM-DD). */
-  since: string;
-  courses: { course_code: string; seconds: number; activities: Record<StudyActivity, number> }[];
+  /** First UTC day counted (YYYY-MM-DD); null when all time was asked for and there is none. */
+  since: string | null;
+  courses: { course_code: string; course_name: string; seconds: number; activities: Record<StudyActivity, number> }[];
 }
 
 /** Where in the notes a card or question came from. */

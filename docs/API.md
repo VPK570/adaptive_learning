@@ -853,12 +853,12 @@ Students only. The page reports active time: `{"course_code": "BAECE102", "activ
 
 **`GET /students/me/study-time?days=7`**
 
-Students only: your own active time over the last `days` UTC days (1–366, today included), most studied course first.
+Students only: your own active time over the last `days` UTC days (1–366, today included), most studied course first. `days=0` gives all time; `since` is then the first day with any, or `null`. Courses the student has left are included.
 
 ```json
 {
   "since": "2026-12-18",
-  "courses": [{"course_code": "BAECE102", "seconds": 5400,
+  "courses": [{"course_code": "BAECE102", "course_name": "Devices", "seconds": 5400,
                "activities": {"reading": 0, "chat": 3600, "flashcards": 600, "quiz": 1200}}]
 }
 ```

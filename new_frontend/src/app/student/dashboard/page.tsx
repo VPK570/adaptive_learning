@@ -18,6 +18,7 @@ import { markerFor } from '@/lib/markers';
 import { courseHref, lastCourse, planAction, studyPlanQuery, useCourseChoice, useCourses, useMyStats } from '@/lib/queries';
 import { useAuthStore } from '@/lib/store/authStore';
 import { askHref, MAX_QUESTION_LENGTH } from '@/lib/study';
+import StudyRing from './StudyRing';
 import SubjectBook from './SubjectBook';
 import styles from './Dashboard.module.css';
 
@@ -106,6 +107,7 @@ export default function StudentDashboard() {
               ))}
             </ul>
           </section>
+          <StudyRing codes={codes} />
           </div>
 
           <div className={styles.aside}>

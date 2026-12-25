@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import type { SubjectGoal } from '../src/lib/api/types';
+import { ringArcs, studyTimes } from '../src/lib/studyTimes';
 import { apiPath, loadRun, shots } from './support';
 
 test.describe('Student Dashboard', () => {
@@ -176,5 +177,77 @@ test.describe('Subject boxes', () => {
     await page.reload();
     await expect(list.getByRole('alert')).toContainText('Couldn’t load how far your roadmaps are.', { timeout: 20000 });
     await expect(list.getByRole('link', { name: /Electronic devices/ })).toHaveAttribute('href', '/student/courses/S1');
+  });
+});
+
+test.describe('Study time', () => {
+  /** Minutes in the words of the page. */
+  const minutes = (text: string) => {
+    const [, h, m] = /(?:(\d+) h)?\s*(?:(\d+) min)?/.exec(text.replace('under 1 min', ''))!;
+    return Number(h ?? 0) * 60 + Number(m ?? 0);
+  };
+
+  test('times always add up to the total', () => {
+    expect(studyTimes([65, 5])).toEqual({ total: '1 min 10 s', parts: ['1 min 05 s', '5 s'] });
+    expect(studyTimes([7200])).toEqual({ total: '2 h', parts: ['2 h'] });
+    expect(studyTimes([100_000, 20]).parts[1]).toBe('under 1 min');
+    for (const parts of [[1859, 1859, 59, 59, 59], [40_000, 30, 30, 1], [3659, 59, 59], [90, 3600, 45, 45]]) {
+      const words = studyTimes(parts);
+      expect(words.parts.map(minutes).reduce((a, b) => a + b, 0)).toBe(minutes(words.total));
+    }
+  });
+
+  test('every part of the ring can be seen, and together they are the whole ring', () => {
+    for (const parts of [[100], [50, 50], [100_000, 1, 1, 1], [9, 8, 7, 6, 5, 4, 3, 2, 1]]) {
+      const { arcs } = ringArcs(parts);
+      expect(arcs.length).toBeLessThanOrEqual(6);
+      expect(arcs[0].from).toBe(0);
+      expect(arcs.at(-1)!.to).toBeCloseTo(1);
+      for (const a of arcs) expect(a.to - a.from).toBeGreaterThanOrEqual(0.0499);
+    }
+    expect(ringArcs([]).arcs).toEqual([]);
+    expect(ringArcs([3, 1]).arcs[0].to).toBeCloseTo(0.75); // true to size when all are big enough
+  });
+
+  const time = (page: Page, seconds: number[]) => page.route(apiPath('/students/me/study-time'), route => route.fulfill({ json: {
+    since: '2026-11-03', courses: seconds.map((s, i) => ({ course_code: `S${i + 1}`, seconds: s, activities: {},
+      course_name: ['Electronic devices', 'Physics', 'Engineering mathematics', 'Data structures', 'Chemistry', 'English', 'Economics', 'Machine drawing'][i] })) } }));
+
+  test('the list has every subject with its time, and the total', async ({ page }) => {
+    await subjects(page, [goal({}), goal({}), null, null, null, null, null, null]);
+    await time(page, [18_000, 9_000, 7_230, 3_600, 1_800, 900, 600, 20]);
+    await page.goto('/student/dashboard');
+    const region = page.getByRole('region', { name: 'Study time' });
+    await expect(region.getByRole('listitem')).toHaveCount(8, { timeout: 10000 });
+    await expect(region.getByRole('listitem').first()).toContainText('Electronic devices5 h');
+    await expect(region.getByRole('listitem').last()).toContainText('under 1 min');
+    const shown = await region.getByRole('listitem').locator('span:last-child').allInnerTexts();
+    const total = (await region.getByText(/^Total/).locator('..').innerText()).replace(/^Total\s*/, '');
+    expect(shown.map(minutes).reduce((a, b) => a + b, 0)).toBe(minutes(total));
+    await expect(region.getByText(/Counted since (3 Nov|Nov 3)/)).toBeVisible();
+    await expect(region.locator('svg text')).toHaveText(['1', '2', '3', '4', '5', '6+']); // numbered, not only coloured
+    await shots(page, 'home-time-many');
+  });
+
+  test('a few subjects, one with very little time', async ({ page }) => {
+    await subjects(page, [goal({}), goal({ percent: 20 }), null]);
+    await time(page, [18_000, 9_000, 60]);
+    await page.goto('/student/dashboard');
+    const region = page.getByRole('region', { name: 'Study time' });
+    await expect(region.getByText(/drawn a little wider/)).toBeVisible({ timeout: 10000 });
+    await region.getByRole('listitem').nth(1).hover();
+    await expect(region.locator('p[aria-hidden]')).toContainText('2 h 30 min');
+    await page.mouse.move(0, 0);
+    await shots(page, 'home-time-few');
+    await time(page, [1505]);
+    await page.reload();
+    await expect(region.getByRole('listitem')).toHaveText(/Electronic devices25 min 05 s/);
+    await shots(page, 'home-time-one');
+  });
+
+  test('without study time it says how to get some', async ({ page }) => {
+    await time(page, []);
+    await page.goto('/student/dashboard');
+    await expect(page.getByRole('region', { name: 'Study time' })).toContainText('the minutes add up here for each subject', { timeout: 10000 });
   });
 });
