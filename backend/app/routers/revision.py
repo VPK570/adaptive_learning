@@ -1,10 +1,12 @@
-"""Revision for students: what went wrong in a module (#219), practising it again, and the notes on it (#220).
+"""Revision for students: what went wrong in a module (#219), practising it again, the notes on it (#220), and
+how far each subject is (#221).
 
 Every route on a module checks its lock on the server, in the function it calls (`revision.open_module`)."""
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.auth import require_role
 from app.courses import ensure_course_access, get_visible_courses
+from app.goals import subject_goals
 from app.revision import module_revision, revision_overview
 from app.revision_notes import ask_for_notes, get_notes
 from app.revision_practice import RoundChangedError, answer, current_round, open_round, rate, start_round
@@ -32,6 +34,11 @@ async def _open(work):
         raise HTTPException(403, str(e)) from e
     except RoundChangedError as e:
         raise HTTPException(409, str(e)) from e
+
+
+@router.get("/students/me/goals")
+async def my_goals(user: dict = Depends(student)):
+    return {"subjects": await subject_goals(user)}
 
 
 @router.get("/students/me/revision")

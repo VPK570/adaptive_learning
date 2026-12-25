@@ -1042,6 +1042,25 @@ export interface RevisionNotes {
   } | null;
 }
 
+/** A subject on the home screen (#221). */
+export interface SubjectGoal {
+  course_code: string;
+  course_name: string;
+  icon?: string | null;
+  owner_name: string | null;
+  /** The module the student is in. Null: no roadmap yet. `percent` is the one on the roadmap. */
+  goal: {
+    module_no: number;
+    title: string;
+    percent: number;
+    /** waiting: the test isn't published yet. done: every module is finished. */
+    state: 'units' | 'test' | 'waiting' | 'done';
+    next_unit: string | null;
+    modules: number;
+    modules_done: number;
+  } | null;
+}
+
 /** What finishing a step of the roadmap earned (#210). Only in the answer that finished it. */
 export interface StepReward extends RewardSummary { step: Step | 'module_test' }
 

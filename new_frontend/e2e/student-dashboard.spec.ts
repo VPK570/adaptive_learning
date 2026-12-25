@@ -1,5 +1,6 @@
-import { test, expect } from '@playwright/test';
-import { apiPath, loadRun } from './support';
+import { test, expect, type Page } from '@playwright/test';
+import type { SubjectGoal } from '../src/lib/api/types';
+import { apiPath, loadRun, shots } from './support';
 
 test.describe('Student Dashboard', () => {
   test.beforeEach(async ({ page }) => {
@@ -10,7 +11,7 @@ test.describe('Student Dashboard', () => {
     await expect(page.getByText(/welcome back/i)).toBeVisible({ timeout: 10000 });
     await expect(page.getByText('Vbook LM')).toBeVisible();
     const nav = page.getByRole('navigation', { name: 'Primary' });
-    for (const name of ['Home', 'Quiz', 'Flashcards', 'Progress', 'Rewards']) {
+    for (const name of ['Home', 'Quiz', 'Flashcards', 'Revision', 'Progress', 'Rewards']) {
       await expect(nav.getByRole('link', { name })).toBeVisible();
     }
   });
@@ -123,5 +124,57 @@ test.describe('Student Dashboard', () => {
     await courses.getByRole('button', { name: 'Try again' }).click();
     await expect(courses.getByRole('alert')).toBeHidden();
     await expect(courses.getByText('Not started')).toHaveCount(2);
+  });
+});
+
+/** Subjects with their goals, as GET /courses and GET /students/me/goals send them. */
+async function subjects(page: Page, goals: (SubjectGoal['goal'])[]) {
+  const list = goals.map((goal, i) => ({
+    course_code: `S${i + 1}`, course_name: ['Electronic devices', 'Physics', 'Engineering mathematics', 'Data structures', 'Chemistry', 'English', 'Economics', 'Machine drawing'][i],
+    icon: ['circuit', 'atom', 'sigma', 'code', 'flask', 'languages', 'coins', 'cog'][i], owner_name: i === 1 ? null : `Dr. Rao ${i}`, goal,
+  }));
+  await page.route(apiPath('/courses'), route => route.fulfill({ json: list.map(({ goal: _goal, ...c }) => ({ ...c, description: '' })) }));
+  await page.route(apiPath('/students/me/goals'), route => route.fulfill({ json: { subjects: list } }));
+  return list;
+}
+const goal = (over: Partial<NonNullable<SubjectGoal['goal']>>) => ({ module_no: 2, title: 'Diodes', percent: 60, state: 'units' as const, next_unit: 'Rectifiers', modules: 4, modules_done: 1, ...over });
+
+test.describe('Subject boxes', () => {
+  test('a box has the progress of the current module and opens the roadmap', async ({ page }) => {
+    let requests = 0;
+    page.on('request', r => { if (new URL(r.url()).pathname === '/students/me/goals') requests += 1; });
+    await subjects(page, [goal({}), null, goal({ module_no: 1, title: 'Matrices', percent: 100, state: 'test', next_unit: null }),
+      goal({ percent: 100, state: 'done', next_unit: null }), goal({ module_no: 0, title: 'Topics', percent: 100, state: 'waiting', next_unit: null })]);
+    await page.goto('/student/dashboard');
+    const list = page.getByRole('region', { name: 'Your courses' });
+    const box = list.getByRole('link', { name: /Electronic devices.*60% of Module 2: Diodes/ });
+    await expect(box).toContainText('Taught by Dr. Rao 0', { timeout: 10000 });
+    await expect(box).toContainText('Next: Rectifiers');
+    await expect(list.getByRole('link', { name: /Engineering mathematics.*100%/ })).toContainText('The module test is next.');
+    await expect(list.getByRole('link', { name: /Data structures.*100%/ })).toContainText('All 4 modules finished');
+    await expect(list.getByRole('link', { name: /Chemistry.*100%/ })).toContainText('isn’t published yet');
+    const plain = list.getByRole('link', { name: /Physics/ });
+    await expect(plain).toHaveCount(1);
+    await expect(plain).toContainText('No faculty yet');
+    await expect(plain).toHaveAttribute('href', '/student/courses/S2');
+    await expect(list.getByRole('link', { name: 'Notes and tutor for Electronic devices' })).toHaveAttribute('href', '/student/courses/S1');
+    expect(requests).toBe(1);
+    await shots(page, 'home-subjects');
+    await page.setViewportSize({ width: 360, height: 780 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    await box.click();
+    await expect(page).toHaveURL('/student/courses/S1/roadmap');
+  });
+
+  test('one subject, and courses still open when the progress can’t be loaded', async ({ page }) => {
+    await subjects(page, [goal({ percent: 0 })]);
+    await page.goto('/student/dashboard');
+    const list = page.getByRole('region', { name: 'Your courses' });
+    await expect(list.getByRole('link', { name: /0% of Module 2/ })).toBeVisible({ timeout: 10000 });
+    await shots(page, 'home-one');
+    await page.route(apiPath('/students/me/goals'), route => route.fulfill({ status: 500, json: { detail: 'Internal server error' } }));
+    await page.reload();
+    await expect(list.getByRole('alert')).toContainText('Couldn’t load how far your roadmaps are.', { timeout: 20000 });
+    await expect(list.getByRole('link', { name: /Electronic devices/ })).toHaveAttribute('href', '/student/courses/S1');
   });
 });

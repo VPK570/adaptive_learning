@@ -1,10 +1,11 @@
 import { api } from './client';
-import type { ModuleRevision, PracticeRound, RevisionNotes, RevisionSubject, RewardSummary } from './types';
+import type { ModuleRevision, PracticeRound, RevisionNotes, RevisionSubject, RewardSummary, SubjectGoal } from './types';
 
 const revision = (code: string, no: number) => `/courses/${encodeURIComponent(code)}/modules/${no}/revision`;
 type Practised = { round: PracticeRound; rewards: RewardSummary | null };
 
 export const revisionApi = {
+  goals: () => api.get<{ subjects: SubjectGoal[] }>('/students/me/goals').then(r => r.data.subjects),
   overview: () => api.get<{ subjects: RevisionSubject[] }>('/students/me/revision').then(r => r.data.subjects),
   module: (code: string, no: number) => api.get<ModuleRevision>(revision(code, no)).then(r => r.data),
   /** The round the student is in, or null. */

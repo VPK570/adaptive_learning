@@ -645,6 +645,15 @@ Short notes on what went wrong, or a summary of the module when nothing did. `GE
 
 `status` is `none`, `making`, `ready` or `failed`. `notes` are the last ones that were made, also during an update or after a failure. A section without usable text has `pages` to read instead.
 
+**`GET /students/me/goals`**
+
+Students only: every subject with its faculty (`owner_name`, or `null`) and the module the student is in, for the home screen. `goal` is `null` for a course without a roadmap. `percent` is the module's number on the roadmap. `state` is `units`, `test` (only the module test is left), `waiting` (its test isn't published) or `done` (every module is finished).
+
+```json
+{"subjects": [{"course_code": "BAECE102", "course_name": "Devices", "icon": "circuit", "owner_name": "Dr. Rao",
+  "goal": {"module_no": 2, "title": "Rectifiers", "percent": 60, "state": "units", "next_unit": "Filters", "modules": 4, "modules_done": 1}}]}
+```
+
 **`GET /courses/{course_code}/exams`** and **`PUT /courses/{course_code}/exams/{name}`**
 
 Faculty (own courses) and admins: the modules of `CAT1`, `CAT2` and `FAT`. Body: `{"modules": [1, 2], "confirmed": true}`. Confirming needs at least one module.

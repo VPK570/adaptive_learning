@@ -1,0 +1,133 @@
+/* An exercise book on the desk: a covered book with a cloth spine in the subject's colour and a paper label. */
+.book {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 2px;
+}
+
+.cover {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-height: 232px;
+  padding: var(--s4) var(--s4) var(--s4) 38px;
+  border-radius: 4px 12px 12px 4px;
+  background:
+    linear-gradient(90deg, var(--cover) 20px, color-mix(in srgb, var(--chalk) 30%, transparent) 20px 21.5px, transparent 21.5px),
+    var(--board);
+  color: var(--chalk);
+  /* The pages under the cover. */
+  box-shadow: 2px 2px 0 0 var(--paper), 3px 3px 0 0 var(--edge), 5px 5px 0 0 var(--paper), 6px 6px 0 0 var(--edge);
+  transition: transform var(--quick);
+}
+
+.cover:hover {
+  transform: translate(-2px, -2px);
+}
+
+.cover:hover .name {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+.label {
+  display: grid;
+  padding: 10px 14px 12px;
+  border-radius: 3px;
+  background-color: var(--paper);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.name {
+  margin-bottom: var(--s2);
+  font: 700 1.3125rem/1.35 var(--font-ui);
+  letter-spacing: -0.015em;
+}
+
+.icon {
+  display: inline-block;
+  margin-right: 0.35em;
+}
+
+.line {
+  padding: 5px 0 3px;
+  border-top: 1px solid var(--rule);
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.goal {
+  display: grid;
+  gap: 6px;
+  margin-top: auto;
+  overflow-wrap: anywhere;
+}
+
+.module {
+  font: var(--t-label);
+}
+
+.module strong {
+  font: 700 1.375rem/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ten marks, as on a ruler; what is done is filled in with chalk. */
+.ruler {
+  position: relative;
+  display: block;
+  height: 18px;
+  border: 1.5px solid var(--chalk-dim);
+  border-radius: 2px;
+}
+
+.ruler > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background-color: var(--chalk);
+}
+
+.ruler::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 1.5px), var(--chalk-dim) calc(10% - 1.5px) 10%) 0 100% / 100% 45% no-repeat;
+}
+
+.next {
+  color: var(--chalk-dim);
+  font: var(--t-small);
+}
+
+.tutor {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: var(--s2);
+  color: var(--link);
+  font: var(--t-label);
+}
+
+.tutor:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 640px) {
+  .cover {
+    min-height: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cover {
+    transition: none;
+  }
+
+  .cover:hover {
+    transform: none;
+  }
+}
