@@ -568,6 +568,22 @@ Students only: save answers, or hand the test in with those that weren't saved y
 
 `base_rev` is the version (`rev`) the answer is based on; `writer` names the browser tab, `seq` counts its changes and `ms` is the time this tab has spent on the question so far. Both return `saved`: per question its `rev`, and `newer`, the stored answer, if this one was older and wasn't taken. With such a conflict `submit` doesn't hand in (`"submitted": false`). Handing in twice is harmless; `step_reward` is what it earned, once. `403` before starting, `409` for saving after it was handed in.
 
+**`GET .../test/report`**
+
+Students only, their own report card: `403` before handing in. While written answers are being marked it is `{"state": "marking", "written": 3, "marked": 1}`, then `"state": "ready"` with everything below. `marks` is the sum of the questions' marks. An answer that couldn't be marked yet is `unmarked`, with `marks: null`; `unmarked_marks` says how much of `total` that is.
+
+```json
+{"state": "ready", "module_no": 1, "title": "Diodes", "script_id": "test_script:…", "submitted_at": "...",
+ "marks": 14, "total": 20, "unmarked": 0, "unmarked_marks": 0, "counts": {"right": 5, "partly": 2, "wrong": 2},
+ "topics": [{"topic": "PN junction", "marks": 6, "of": 7, "level": "strong"}],
+ "items": [{"id": "4f…", "number": 7, "type": "short_answer", "question": "...", "topic": "...", "difficulty": "medium",
+   "result": "partly", "marks": 2, "of": 3, "blank": false, "text": "the student's answer", "choice": null, "options": null, "correct_index": null,
+   "points": [{"text": "...", "marks": 1, "given": 1, "evidence": "words from the answer"}],
+   "answer": "the model answer", "source": {"document": "Notes.pdf", "page": 4}, "ms": 93000, "pace": "slow"}]}
+```
+
+`result` is `right`, `partly`, `wrong`, `unmarked` or `cancelled`; a topic's `level` is `strong` (70% or more), `fair` or `weak` (under 50%); `pace` is `slow`, `quick` or `null`.
+
 **`GET /courses/{course_code}/exams`** and **`PUT /courses/{course_code}/exams/{name}`**
 
 Faculty (own courses) and admins: the modules of `CAT1`, `CAT2` and `FAT`. Body: `{"modules": [1, 2], "confirmed": true}`. Confirming needs at least one module.

@@ -7,6 +7,20 @@ const items = [
   { id: 'q3', type: 'short_answer', marks: 3, question: 'Explain why a diode blocks current under reverse bias.', options: null },
   { id: 'q4', type: 'long_answer', marks: 8, question: 'Compare a half-wave and a bridge rectifier. Say what each needs, what comes out, and when you would pick it.', options: null },
 ];
+const source = { document_id: 'document:d1', document: 'Diodes.pdf', page: 4, quote: 'A diode conducts in one direction' };
+const base = { topic: 'Junctions', difficulty: 'easy', source, blank: false, text: '', choice: null, options: null, correct_index: null, points: null, pace: null };
+/** What came back: one right, one wrong, one partly right, and one that couldn't be marked yet. */
+const reportItems = [
+  { ...base, ...items[0], number: 1, result: 'right', marks: 1, of: 1, choice: 1, correct_index: 1, answer: 'Forward bias narrows the depletion layer.', ms: 21_000, pace: 'quick' },
+  { ...base, ...items[1], number: 2, topic: 'Zener diodes', result: 'wrong', marks: 0, of: 1, choice: 2, correct_index: 1, answer: 'In breakdown the voltage hardly changes with the current.', ms: 64_000 },
+  { ...base, ...items[2], number: 3, result: 'partly', marks: 2, of: 3, ms: 258_000, pace: 'slow',
+    text: 'The outside voltage pulls the carriers away from the junction.\nThe depletion   layer grows, so almost nothing flows.', answer: 'Reverse bias pulls the carriers away, the depletion layer widens, and only a tiny leakage current is left.',
+    points: [{ text: 'Carriers are pulled away from the junction', marks: 1, given: 1, evidence: 'pulls the carriers away from the junction' }, { text: 'The depletion layer gets wider', marks: 1, given: 1, evidence: 'The depletion layer grows' }, { text: 'A small leakage current stays', marks: 1, given: 0, evidence: null }] },
+  { ...base, ...items[3], number: 4, topic: 'Rectifiers', result: 'unmarked', marks: null, of: 8, ms: 600_000, text: 'A bridge uses four diodes and passes both halves.', answer: 'A half-wave rectifier uses one diode, a bridge uses four.',
+    points: [{ text: 'Number of diodes in each', marks: 4, given: null, evidence: null }, { text: 'Which halves of the cycle pass', marks: 4, given: null, evidence: null }] },
+];
+const card = { state: 'ready', script_id: 'test_script:s1', submitted_at: new Date().toISOString(), marks: 3, total: 13, unmarked: 1, unmarked_marks: 8, counts: { right: 1, partly: 1, wrong: 1 },
+  topics: [{ topic: 'Junctions', marks: 3, of: 4, level: 'strong' }, { topic: 'Zener diodes', marks: 0, of: 1, level: 'weak' }], items: reportItems };
 type Edit = { question_id: string; text: string; choice: number | null; flagged: boolean; base_rev: number; writer: string; seq: number; ms: number };
 
 /** A server with the rules of app/script.py, for as long as the context lives. */
@@ -15,6 +29,7 @@ class Server {
   answers: Record<string, any> = {};
   down = false;
   submits = 0;
+  report: Record<string, unknown> = { state: 'marking', marked: 1, written: 2 };
   constructor(readonly code: string) {}
 
   test() {
@@ -42,6 +57,7 @@ class Server {
     await context.route(apiPath(base), route => (this.down ? route.abort() : route.fulfill({ json: this.test() })));
     await context.route(apiPath(`${base}/start`), route => { this.state = 'in_progress'; return route.fulfill({ json: this.test() }); });
     await context.route(apiPath(`${base}/answers`), route => (this.down ? route.abort() : route.fulfill({ json: { saved: this.save(route.request().postDataJSON().answers) } })));
+    await context.route(apiPath(`${base}/report`), route => route.fulfill({ json: { module_no: 1, title: 'Diodes', ...this.report } }));
     await context.route(apiPath(`${base}/submit`), route => {
       if (this.down) return route.abort();
       this.submits += 1;
@@ -98,6 +114,8 @@ test.describe('Module test', () => {
     await answer(page).fill('A bridge uses four diodes and passes both halves.');
     await handIn(page);
     await expect(page.getByRole('heading', { name: 'Handed in' })).toBeVisible();
+    await expect(page.getByText('1 of 2 written answers marked.')).toBeVisible();
+    await shots(page, 'report-waiting');
     await expect(page.getByText('20 XP for finishing the module test')).toBeVisible();
     expect(server.answers).toMatchObject({ q1: { choice: 1 }, q2: { flagged: true, choice: null }, q4: { text: 'A bridge uses four diodes and passes both halves.' } });
     expect(server.submits).toBe(1);
@@ -143,6 +161,43 @@ test.describe('Module test', () => {
     await expect.poll(() => server.answers.q3.text).toBe('Written in the first tab');
     await handIn(page);
     await expect(page.getByRole('heading', { name: 'Handed in' })).toBeVisible();
+  });
+
+  test('the report card, and back from the PDF', async ({ page }) => {
+    const { server, url } = await open(page, 'marking');
+    await expect(page.getByText('1 of 2 written answers marked.')).toBeVisible({ timeout: 15000 });
+    // It turns into the report card by itself.
+    server.report = card;
+    await expect(page.getByRole('heading', { name: 'Report card' })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('out of 13').first()).toBeVisible();
+    await expect(page.getByText('One answer, worth 8 marks, couldn’t be marked yet.', { exact: false })).toBeVisible();
+    const marks = await page.getByRole('region', { name: 'Marks', exact: true }).getByRole('listitem').locator('strong').allTextContents();
+    expect(marks).toEqual(['1', '0', '2', '?', '3']);                         // the total is their sum
+    await expect(page.getByText('You took your time on question 3: 4 min 18 s.')).toBeVisible();
+    const third = page.getByRole('article', { name: 'Question 3, partly right' });
+    await expect(third).toContainText('1 of 1');
+    await expect(third.getByText('layer grows', { exact: false }).first()).toBeVisible();
+    await expect(third).toContainText('slower than usual for you');
+    await expect(page.getByRole('article', { name: 'Question 4, not marked yet' })).toContainText('it isn’t a zero');
+    await page.waitForTimeout(2200);
+    await shots(page, 'report-card');
+    await third.getByRole('link', { name: /Go to PDF, page 4/ }).click();
+    await expect(page).toHaveURL(/\/read\?/);
+    await page.goBack();
+    await expect(page.getByRole('article', { name: 'Question 3, partly right' }).getByRole('link', { name: /Go to PDF/ })).toBeFocused();
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto(url);
+    await expect(page.getByRole('heading', { name: 'Report card' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  });
+
+  test('a low score is met kindly', async ({ page }) => {
+    const { server, url } = await open(page, 'ready');
+    server.report = { ...card, unmarked: 0, unmarked_marks: 0, marks: 3, items: reportItems.map(i => (i.id === 'q4' ? { ...i, result: 'wrong', marks: 0, points: i.points.map(p => ({ ...p, given: 0 })) } : i)),
+      topics: [...card.topics, { topic: 'Rectifiers', marks: 0, of: 8, level: 'weak' }], counts: { right: 1, partly: 1, wrong: 2 } };
+    await page.goto(url);
+    await expect(page.getByText('Junctions already went well', { exact: false })).toContainText('This was a hard one.');
+    await shots(page, 'report-low');
   });
 
   test('locked until the units are done', async ({ page }) => {

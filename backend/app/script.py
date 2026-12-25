@@ -126,7 +126,7 @@ def _shown(script: dict[str, Any] | None, test: dict[str, Any] | None, units: li
             "submitted_at": (script or {}).get("submitted_at")}
 
 
-async def _load(course_code: str, module_no: int, user_email: str) -> tuple[dict | None, dict | None]:
+async def load_script(course_code: str, module_no: int, user_email: str) -> tuple[dict | None, dict | None]:
     """(test, script)"""
     test = await load_test(course_code, module_no)
     if test is None:
@@ -143,7 +143,7 @@ def _shown_answer(answer: dict[str, Any]) -> dict[str, Any]:
 async def open_test(course_code: str, module_no: int, user_email: str) -> dict[str, Any]:
     """What the test page shows. The questions are there only while the student is taking it, and without
     anything that gives an answer away: no key, model answer, marking points, topic or source."""
-    test, script = await _load(course_code, module_no, user_email)
+    test, script = await load_script(course_code, module_no, user_email)
     units = [u for u in await units_with_states(course_code, user_email) if u["module_no"] == module_no]
     if not units and script is None:
         raise LookupError(module_no)
@@ -166,7 +166,7 @@ async def start_test(course_code: str, module_no: int, user_email: str) -> dict[
     """Begin, or go on with what was begun. The first student to start locks the paper, in the transaction
     that checks that it is still the one that was looked at. Raises StepLockedError."""
     for _ in range(_ATTEMPTS):
-        test, script = await _load(course_code, module_no, user_email)
+        test, script = await load_script(course_code, module_no, user_email)
         if script:
             break
         units = [u for u in await published_units(course_code) if u["module_no"] == module_no]
@@ -202,7 +202,7 @@ async def _write(course_code: str, module_no: int, user_email: str, edits: list[
     """(script as stored, conflicts, what handing it in earned)"""
     reward = None
     for _ in range(_ATTEMPTS):
-        test, script = await _load(course_code, module_no, user_email)
+        test, script = await load_script(course_code, module_no, user_email)
         if script is None:
             raise StepLockedError("Start the test first")
         if script.get("submitted_at"):

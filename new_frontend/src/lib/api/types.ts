@@ -495,6 +495,50 @@ export interface StudentTest extends StudentTestState {
   answers?: Record<string, SavedAnswer>;
 }
 
+export type TestResult = 'right' | 'partly' | 'wrong' | 'unmarked' | 'cancelled';
+/** A question of a test that was handed in (#216). */
+export interface ScriptItem {
+  id: string;
+  number: number;
+  type: TestQuestionType;
+  question: string;
+  topic: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+  result: TestResult;
+  /** null while it isn’t marked, or when it is cancelled. */
+  marks: number | null;
+  of: number;
+  blank: boolean;
+  text: string;
+  choice: number | null;
+  options: string[] | null;
+  correct_index: number | null;
+  /** `given`: null while it isn’t marked. `evidence`: the words of the answer the marks are for, parts joined by " … ". */
+  points: { text: string; marks: number; given: number | null; evidence: string | null }[] | null;
+  /** The model answer, or why the option is correct. */
+  answer: string;
+  source: NoteSource;
+  ms: number;
+  /** Compared with the student’s own average (#215). */
+  pace: 'slow' | 'quick' | null;
+}
+export interface ScriptReport {
+  script_id: string;
+  submitted_at: string;
+  marks: number;
+  total: number;
+  /** Answers that couldn’t be marked yet, and what they are worth. Part of `total`. */
+  unmarked: number;
+  unmarked_marks: number;
+  counts: { right: number; partly: number; wrong: number };
+  topics: { topic: string; marks: number; of: number; level: 'strong' | 'fair' | 'weak' }[];
+  items: ScriptItem[];
+}
+/** The student’s report card, or how far marking is: `marked` of `written` answers. */
+export type TestReport = { module_no: number; title: string } & (
+  | { state: 'marking'; written: number; marked: number }
+  | ({ state: 'ready' } & ScriptReport));
+
 export type ReportReason = 'wrong_answer' | 'ambiguous' | 'unclear' | 'not_in_notes' | 'typo' | 'other';
 /** What students reported about a card or question (#209). Nothing in it says who they are. */
 export interface ReportedItem {

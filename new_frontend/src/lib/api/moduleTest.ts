@@ -1,5 +1,5 @@
 import { api } from './client';
-import type { AnswerEdit, SavedAnswers, StepReward, StudentTest, TestPaper, TestQuestionEdit } from './types';
+import type { AnswerEdit, SavedAnswers, StepReward, StudentTest, TestPaper, TestQuestionEdit, TestReport } from './types';
 
 const test = (code: string, moduleNo: number) => `/courses/${encodeURIComponent(code)}/modules/${moduleNo}/test`;
 const question = (code: string, moduleNo: number, id: string) => `${test(code, moduleNo)}/paper/questions/${encodeURIComponent(id)}`;
@@ -28,4 +28,5 @@ export const moduleTestApi = {
   /** With answers that aren't saved yet. Not `submitted` when one of them is older than what is stored. */
   submit: (code: string, no: number, answers: AnswerEdit[]) =>
     api.post<{ submitted: boolean; saved: SavedAnswers; step_reward: StepReward | null }>(`${test(code, no)}/submit`, { answers }).then(r => r.data),
+  report: (code: string, no: number) => api.get<TestReport>(`${test(code, no)}/report`).then(r => r.data),
 };

@@ -13,9 +13,9 @@ import { refreshRewards } from '@/lib/rewards';
 import { usePageTitle } from '@/lib/usePageTitle';
 import Booklet from './Booklet';
 import Cover from './Cover';
-import Waiting from './Waiting';
+import Report from './Report';
 
-/** The test at the end of a module (#213): its cover, the booklet while it is taken, and what comes back. */
+/** The test at the end of a module (#213): its cover, the booklet while it is taken, and the report card (#216). */
 export default function ModuleTestPage({ params }: { params: Promise<{ code: string; no: string }> }) {
   const { code: raw, no: rawNo } = use(params);
   const code = decodeURIComponent(raw);
@@ -67,7 +67,7 @@ export default function ModuleTestPage({ params }: { params: Promise<{ code: str
       ) : data.state === 'open' ? (
         <Cover courseCode={code} test={data} busy={start.isPending} onStart={() => start.mutate()} />
       ) : data.state === 'marking' || data.state === 'ready' ? (
-        <Waiting reward={reward} />
+        <Report courseCode={code} moduleNo={no} reward={reward} />
       ) : (
         <>
           <PageHead title="Module test">{moduleName(data)}</PageHead>

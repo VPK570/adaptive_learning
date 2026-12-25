@@ -1,4 +1,5 @@
-"""The test at the end of a module: making and publishing it (#212), and taking it (#213)."""
+"""The test at the end of a module: making and publishing it (#212), and taking it (#213) and
+its report card (#216)."""
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -16,6 +17,7 @@ from app.module_test import (
     queue_test,
     remake_question,
 )
+from app.report_card import report_card
 from app.roadmap import StepLockedError
 from app.schemas import TestAnswers, TestKey, TestQuestionEdit
 from app.script import ScriptClosedError, open_test, save_answers, start_test, submit_test
@@ -142,3 +144,8 @@ async def save_test_answers(course_code: str, module_no: int, body: TestAnswers,
 async def submit_module_test(course_code: str, module_no: int, body: TestAnswers, user: dict = Depends(student)):
     return await _taking(submit_test(await _course(course_code, user), module_no, user["email"],
                                      [a.model_dump() for a in body.answers]))
+
+
+@router.get(TEST + "/report")
+async def test_report(course_code: str, module_no: int, user: dict = Depends(student)):
+    return await _taking(report_card(await _course(course_code, user), module_no, user["email"]))
