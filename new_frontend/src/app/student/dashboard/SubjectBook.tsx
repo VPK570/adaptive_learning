@@ -25,6 +25,8 @@ export default function SubjectBook({ course, goal, known, colour }: {
   known: number | null;
   colour: MarkerColour;
 }) {
+  // Reading alone doesn't show that something is known, but it has been started then.
+  const begun = !!goal && (goal.percent > 0 || goal.modules_done > 0);
   return (
     <div className={styles.book} style={{ '--cover': markerVar(colour) } as React.CSSProperties}>
       <Link href={goal ? roadmapHref(course.course_code) : courseHref(course.course_code)} className={styles.cover}>
@@ -34,7 +36,7 @@ export default function SubjectBook({ course, goal, known, colour }: {
             <Mark key={known === null ? 'wait' : 'known'} value={known ?? 0} colour={colour}>{course.course_name}</Mark>
           </span>
           <span className={styles.line}>{course.owner_name ? `Taught by ${course.owner_name}` : 'No faculty yet'}</span>
-          <span className={styles.line}>{known === null ? ' ' : known > 0 ? `${Math.round(known * 100)}% known` : 'Not started'}</span>
+          <span className={styles.line}>{known === null ? ' ' : known > 0 ? `${Math.round(known * 100)}% known` : begun ? '0% known so far' : 'Not started'}</span>
         </span>
         {goal ? (
           <span className={styles.goal}>
