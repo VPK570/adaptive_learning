@@ -1,5 +1,5 @@
 import { api } from './client';
-import type { TestQuestionEdit, TestPaper } from './types';
+import type { AnswerEdit, SavedAnswers, StepReward, StudentTest, TestPaper, TestQuestionEdit } from './types';
 
 const test = (code: string, moduleNo: number) => `/courses/${encodeURIComponent(code)}/modules/${moduleNo}/test`;
 const question = (code: string, moduleNo: number, id: string) => `${test(code, moduleNo)}/paper/questions/${encodeURIComponent(id)}`;
@@ -20,4 +20,12 @@ export const moduleTestApi = {
   correctKey: (code: string, no: number, id: string, correct_index: number) =>
     api.post<TestPaper>(`${question(code, no, id)}/key`, { correct_index }).then(r => r.data),
   cancel: (code: string, no: number, id: string) => api.post<TestPaper>(`${question(code, no, id)}/cancel`).then(r => r.data),
+  // Students
+  get: (code: string, no: number) => api.get<StudentTest>(test(code, no)).then(r => r.data),
+  start: (code: string, no: number) => api.post<StudentTest>(`${test(code, no)}/start`).then(r => r.data),
+  save: (code: string, no: number, answers: AnswerEdit[]) =>
+    api.put<{ saved: SavedAnswers }>(`${test(code, no)}/answers`, { answers }, { timeout: 20_000 }).then(r => r.data),
+  /** With answers that aren't saved yet. Not `submitted` when one of them is older than what is stored. */
+  submit: (code: string, no: number, answers: AnswerEdit[]) =>
+    api.post<{ submitted: boolean; saved: SavedAnswers; step_reward: StepReward | null }>(`${test(code, no)}/submit`, { answers }).then(r => r.data),
 };

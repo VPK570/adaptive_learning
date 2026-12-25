@@ -79,6 +79,23 @@ class TestKey(BaseModel):
     correct_index: int = Field(..., ge=0, le=3)
 
 
+class TestAnswer(BaseModel):
+    """An answer as it is in one browser tab. See `script.py` for `base_rev`, `writer` and `seq`."""
+    question_id: str = Field(..., max_length=64)
+    text: str = Field("", max_length=10_000)
+    choice: int | None = Field(None, ge=0, le=3)
+    flagged: bool = False
+    base_rev: int = Field(0, ge=0)
+    writer: str = Field(..., min_length=1, max_length=40, pattern=r"^[A-Za-z0-9-]+$")
+    seq: int = Field(..., ge=0)
+    # Time spent on the question in this tab so far.
+    ms: int = Field(0, ge=0, le=7 * 24 * 3600 * 1000)
+
+
+class TestAnswers(BaseModel):
+    answers: list[TestAnswer] = Field(..., max_length=100)
+
+
 class CardRating(BaseModel):
     lap: int = Field(..., ge=0)
     position: int = Field(..., ge=0)

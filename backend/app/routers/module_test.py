@@ -1,4 +1,4 @@
-"""The test at the end of a module: making and publishing it (#212)."""
+"""The test at the end of a module: making and publishing it (#212), and taking it (#213)."""
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -16,7 +16,9 @@ from app.module_test import (
     queue_test,
     remake_question,
 )
-from app.schemas import TestKey, TestQuestionEdit
+from app.roadmap import StepLockedError
+from app.schemas import TestAnswers, TestKey, TestQuestionEdit
+from app.script import ScriptClosedError, open_test, save_answers, start_test, submit_test
 from app.unit_content import ContentError
 from app.validation import validate_course_code
 
@@ -105,3 +107,38 @@ async def change_key(course_code: str, module_no: int, question_id: str, body: T
 @router.post(QUESTION + "/cancel")
 async def call_off_question(course_code: str, module_no: int, question_id: str, user: dict = Depends(staff)):
     return await _paper(course_code, module_no, user, cancel_question, question_id)
+
+
+# ── Taking it, for students ──
+
+async def _taking(work):
+    try:
+        return await work
+    except LookupError:
+        raise HTTPException(404, "This module has no test") from None
+    except StepLockedError as e:
+        raise HTTPException(403, str(e)) from e
+    except ScriptClosedError as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.get(TEST)
+async def get_module_test(course_code: str, module_no: int, user: dict = Depends(student)):
+    return await _taking(open_test(await _course(course_code, user), module_no, user["email"]))
+
+
+@router.post(TEST + "/start")
+async def start_module_test(course_code: str, module_no: int, user: dict = Depends(student)):
+    return await _taking(start_test(await _course(course_code, user), module_no, user["email"]))
+
+
+@router.put(TEST + "/answers")
+async def save_test_answers(course_code: str, module_no: int, body: TestAnswers, user: dict = Depends(student)):
+    return await _taking(save_answers(await _course(course_code, user), module_no, user["email"],
+                                      [a.model_dump() for a in body.answers]))
+
+
+@router.post(TEST + "/submit")
+async def submit_module_test(course_code: str, module_no: int, body: TestAnswers, user: dict = Depends(student)):
+    return await _taking(submit_test(await _course(course_code, user), module_no, user["email"],
+                                     [a.model_dump() for a in body.answers]))

@@ -1,0 +1,374 @@
+/* An answer booklet on a desk: ruled paper with a margin, and a bubble sheet under it. No navigation, no colour. */
+.desk {
+  display: grid;
+  grid-template: auto 1fr auto / minmax(0, 860px);
+  justify-content: center;
+  gap: var(--s4);
+  min-height: 100dvh;
+  padding: var(--s4) clamp(8px, 3vw, 32px) var(--s4);
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s1) var(--s4);
+  padding: 0 var(--s2);
+  color: var(--chalk-dim);
+  font: var(--t-small);
+}
+
+.name {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--chalk);
+  overflow-wrap: anywhere;
+}
+
+.failed {
+  color: var(--chalk);
+  font-weight: 700;
+}
+
+.leave {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.leave:hover {
+  color: var(--chalk);
+}
+
+.paper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s5);
+  padding: clamp(20px, 4vw, 44px) clamp(16px, 4vw, 44px) var(--s5);
+  border-radius: 4px;
+  background-color: var(--paper);
+}
+
+/* The place for messages stays there for screen readers, but takes no room. */
+.paper > :empty {
+  margin-bottom: calc(-1 * var(--s5));
+}
+
+/* ── One question ── */
+.question {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+}
+
+.margin {
+  padding-right: var(--s4);
+  border-right: 1px solid var(--edge);
+  font: 600 1.5rem/1.35 var(--font-read);
+}
+
+.of,
+.marks {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.work {
+  display: grid;
+  gap: var(--s5);
+  min-width: 0;
+  padding-left: var(--s5);
+}
+
+.work h1 {
+  font: var(--t-question);
+  overflow-wrap: anywhere;
+}
+
+.work h1:focus,
+.review h1:focus {
+  outline: none;
+}
+
+/* The lines scroll with the text. */
+.lines {
+  --line: 2.1rem;
+  min-height: 0;
+  padding: 0 2px;
+  border: none;
+  border-radius: 0;
+  background: repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--rule) calc(var(--line) - 1px) var(--line)) local;
+  font: 400 1.125rem/2.1rem var(--font-read);
+  resize: vertical;
+  field-sizing: content;
+}
+
+.lines[rows='12'] {
+  min-height: calc(12 * 2.1rem);
+}
+
+.lines[rows='5'] {
+  min-height: calc(5 * 2.1rem);
+}
+
+.options {
+  display: grid;
+  justify-items: start;
+  gap: var(--s2);
+  border: none;
+}
+
+.options label {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  width: 100%;
+  min-height: 48px;
+  padding: 4px 0;
+  font: var(--t-read);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.options label > span:last-child {
+  min-width: 0;
+}
+
+.options input {
+  position: absolute;
+  opacity: 0;
+}
+
+/* A bubble filled in with a pencil. */
+.letter {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border: 1.5px solid var(--edge);
+  border-radius: 50%;
+  font: var(--t-label);
+}
+
+.options label:hover .letter {
+  border-color: var(--ink);
+}
+
+.options input:checked + .letter {
+  border-color: var(--ink);
+  background-color: var(--ink);
+  color: var(--paper);
+}
+
+.options input:focus-visible + .letter {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.flag {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  min-height: 40px;
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.flag:hover {
+  color: var(--ink);
+}
+
+.flag[aria-pressed='true'] {
+  color: var(--warn);
+}
+
+.flag[aria-pressed='true'] svg,
+.bubble svg,
+.flagged svg {
+  fill: currentColor;
+}
+
+.clash {
+  display: grid;
+  gap: var(--s4);
+  padding: var(--s4);
+  border: 1px solid var(--edge);
+  background-color: var(--warn-wash);
+  color: var(--ink);
+}
+
+.clash > div {
+  display: grid;
+  justify-items: start;
+  gap: var(--s2);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.version {
+  font: var(--t-label);
+}
+
+.moves {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s2) var(--s3);
+  margin-top: auto;
+}
+
+/* ── Looking it over ── */
+.review {
+  display: grid;
+  gap: var(--s4);
+}
+
+.review h1 {
+  font: 600 1.75rem/1.2 var(--font-read);
+}
+
+.review ol {
+  list-style: none;
+}
+
+.review li + li {
+  border-top: 1px solid var(--rule);
+}
+
+.review li button {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) auto;
+  gap: var(--s2) var(--s3);
+  width: 100%;
+  padding: var(--s3) 0;
+  text-align: left;
+}
+
+.review li button:hover {
+  background-color: var(--paper-press);
+}
+
+.no,
+.what {
+  font: var(--t-read);
+}
+
+.what {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.how {
+  display: grid;
+  justify-items: end;
+  align-content: start;
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.how strong {
+  color: var(--ink);
+}
+
+.flagged {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--warn);
+}
+
+/* ── The bubble sheet ── */
+.sheet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3) var(--s5);
+  padding: var(--s3) var(--s4);
+  border-radius: 4px;
+  background-color: var(--paper);
+}
+
+.sheet ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+}
+
+.bubble {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1.5px solid var(--edge);
+  border-radius: 50%;
+  font: var(--t-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.bubble:hover {
+  border-color: var(--ink);
+}
+
+.filled {
+  border-color: var(--ink);
+  background-color: var(--ink);
+  color: var(--paper);
+}
+
+.bubble[aria-current] {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.bubble:focus-visible {
+  outline: 3px solid var(--focus);
+}
+
+.bubble svg {
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  color: var(--warn);
+}
+
+.all {
+  min-height: 40px;
+  font: var(--t-label);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 620px) {
+  .question {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s4);
+  }
+
+  .margin {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 0 0 var(--s2);
+    border-right: none;
+    border-bottom: 1px solid var(--edge);
+  }
+
+  .work {
+    padding-left: 0;
+  }
+
+  .review li button {
+    grid-template-columns: 1.6rem minmax(0, 1fr);
+  }
+
+  .how {
+    grid-column: 2;
+    justify-items: start;
+  }
+}

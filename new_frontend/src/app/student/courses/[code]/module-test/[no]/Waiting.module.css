@@ -1,0 +1,13 @@
+.waiting {
+  display: grid;
+  justify-items: center;
+  gap: var(--s5);
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.waiting h1 {
+  font: var(--t-display);
+}

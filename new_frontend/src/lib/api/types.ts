@@ -462,6 +462,37 @@ export interface TestQuestion {
 export interface TestPaper extends TestState { module_no: number; title: string; units: number; items: TestQuestion[] }
 export interface TestQuestionEdit { question: string; answer: string; options: string[] | null; correct_index: number | null; points: MarkingPoint[] | null }
 
+/** An answer as the student has it now. */
+export interface TestAnswer { text: string; choice: number | null; flagged: boolean }
+/** `rev`: the version on the server. */
+export type SavedAnswer = TestAnswer & { rev: number };
+/** An answer to save. See lib/answerSaver.ts. */
+export type AnswerEdit = TestAnswer & { question_id: string; base_rev: number; writer: string; seq: number; ms: number };
+/** Per question: its version now, and what is stored instead if another tab has saved something newer. */
+export type SavedAnswers = Record<string, { rev: number; newer?: SavedAnswer }>;
+
+/** `making`: there is nothing to take yet. `ready`: the report card is. */
+export type TestProgress = 'locked' | 'making' | 'open' | 'in_progress' | 'marking' | 'ready';
+/** The module test for a student (#213), on the roadmap. */
+export interface StudentTestState {
+  state: TestProgress;
+  /** What still has to be done before it opens. */
+  units_left: { id: string; title: string }[];
+  questions: number;
+  marks: number;
+  submitted_at: string | null;
+}
+export interface StudentTest extends StudentTestState {
+  module_no: number;
+  title: string;
+  /** Once it is open: how many questions of each kind. */
+  kinds?: Partial<Record<TestQuestionType, number>>;
+  /** Only while it is being taken. */
+  script_id?: string;
+  items?: { id: string; type: TestQuestionType; marks: number; question: string; options: string[] | null }[];
+  answers?: Record<string, SavedAnswer>;
+}
+
 export type ReportReason = 'wrong_answer' | 'ambiguous' | 'unclear' | 'not_in_notes' | 'typo' | 'other';
 /** What students reported about a card or question (#209). Nothing in it says who they are. */
 export interface ReportedItem {
@@ -550,7 +581,7 @@ export interface RoadmapUnit {
   /** The one try at skipping the unit (#207): still there, or its quiz is waiting to be finished. */
   skip?: 'open' | 'started' | null;
 }
-export interface RoadmapModule { module_no: number; title: string; percent: number; units: RoadmapUnit[] }
+export interface RoadmapModule { module_no: number; title: string; percent: number; units: RoadmapUnit[]; /** null without units. */ test?: StudentTestState | null }
 /** The modules of an exam that isn't confirmed are empty. */
 export interface Roadmap {
   modules: RoadmapModule[];

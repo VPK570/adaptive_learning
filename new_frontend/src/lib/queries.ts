@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { analyticsApi } from './api/analytics';
 import { coursesApi } from './api/courses';
 import { quizApi } from './api/quiz';
+import { moduleTestApi } from '@/lib/api/moduleTest';
 import { roadmapApi } from './api/roadmap';
 import type { NoteSource, PlanItem } from './api/types';
 
@@ -143,6 +144,14 @@ export const roadmapQuery = (course: string) => ({
   queryKey: ['roadmap', course],
   queryFn: () => roadmapApi.get(course),
   staleTime: 30_000,
+});
+
+/** The module test: its cover, the booklet, and later the report card. */
+export const moduleTestHref = (course: string, moduleNo: number) => `${courseHref(course)}/module-test/${moduleNo}`;
+
+export const moduleTestQuery = (course: string, moduleNo: number) => ({
+  queryKey: ['module-test', course, moduleNo],
+  queryFn: () => moduleTestApi.get(course, moduleNo),
 });
 
 /** The module test of a course, for its faculty. */

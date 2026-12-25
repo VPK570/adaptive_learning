@@ -1,0 +1,77 @@
+/* The cover of an exam booklet: a double frame, and lines to fill in. */
+.cover {
+  display: grid;
+  gap: var(--s5);
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+  padding: clamp(20px, 5vw, 48px);
+  border: 5px double var(--edge);
+}
+
+.cover h1 {
+  padding-bottom: var(--s4);
+  border-bottom: 2px solid var(--ink);
+  font: 600 clamp(1.75rem, 1.4rem + 1.6vw, 2.5rem)/1.15 var(--font-read);
+  text-align: center;
+}
+
+.cover h2 {
+  font: var(--t-heading);
+}
+
+.cover ul {
+  display: grid;
+  gap: var(--s2);
+  margin-top: calc(-1 * var(--s3));
+  padding-left: 1.2rem;
+}
+
+.cover button {
+  justify-self: center;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s4) var(--s5);
+}
+
+.fields > div {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.wide {
+  grid-column: 1 / -1;
+}
+
+.fields dt {
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.fields dd {
+  flex: 1;
+  min-width: 0;
+  padding: 0 6px 2px;
+  border-bottom: 1px dotted var(--edge);
+  font: var(--t-read);
+  overflow-wrap: anywhere;
+}
+
+.fields .written {
+  font-style: italic;
+}
+
+.worth {
+  font: var(--t-read);
+}
+
+@media (max-width: 520px) {
+  .fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
