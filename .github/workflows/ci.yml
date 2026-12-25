@@ -33,9 +33,11 @@ jobs:
           cache-dependency-path: backend/requirements.txt
 
       - name: Start SurrealDB
+        # SurrealKV as in docker-compose.yml, kept in RAM. The `memory` engine of 3.1.5 sometimes accepts two
+        # simultaneous writes that its unique indexes and record ids should reject, so race tests failed at random.
         run: |
-          docker run -d --name surrealdb -p 8000:8000 \
-            surrealdb/surrealdb:v3.1.5 start --user root --pass root memory
+          docker run -d --name surrealdb -p 8000:8000 --tmpfs /data:mode=1777 \
+            surrealdb/surrealdb:v3.1.5 start --user root --pass root surrealkv:///data/test.db
           for _ in $(seq 1 60); do
             curl -sf http://localhost:8000/health >/dev/null && exit 0
             sleep 1

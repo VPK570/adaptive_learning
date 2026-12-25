@@ -23,7 +23,7 @@ cd new_frontend && npx playwright test e2e/auth.spec.ts
 make dev-infra && make dev-backend   # + make dev-worker, make dev-frontend
 ```
 
-CI runs SurrealDB `v3.1.5` in `memory` mode with `root/root`.
+CI runs SurrealDB `v3.1.5` on SurrealKV (the production storage engine, on a RAM disk) with `root/root`.
 
 ## Architecture notes not in AGENTS.md
 
