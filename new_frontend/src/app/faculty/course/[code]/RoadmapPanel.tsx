@@ -99,6 +99,7 @@ function Units({ courseCode }: { courseCode: string }) {
   const { data, error, isFetching, refetch } = useQuery({
     queryKey: ['units', courseCode], queryFn: () => roadmapApi.units(courseCode), staleTime: 30_000,
     refetchOnWindowFocus: false, // not under someone's edits
+    refetchInterval: q => (q.state.data?.modules.some(m => m.units.some(u => u.content.status === 'making')) ? 10_000 : false),
   });
   const show = (units: CourseUnits) => queryClient.setQueryData(['units', courseCode], units);
   const split = useMutation({

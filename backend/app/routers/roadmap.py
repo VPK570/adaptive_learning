@@ -1,15 +1,34 @@
+import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.auth import require_role
 from app.courses import ensure_course_access
-from app.roadmap import StepLockedError, finish_step, get_exams, get_roadmap, set_exam
-from app.schemas import ExamPortions, ModuleUnits
+from app.llm_calls import bind_llm_context
+from app.roadmap import StepLockedError, finish_step, get_exams, get_roadmap, require_step, set_exam
+from app.routers.quiz import start_unit_quiz
+from app.schemas import CardRating, ExamPortions, ModuleUnits, NextLap, UnitItemEdit
+from app.unit_cards import get_cards, next_lap, rate_card
+from app.unit_content import (
+    ContentError,
+    delete_item,
+    edit_item,
+    faculty_content,
+    load_unit,
+    queue_content,
+    queue_missing,
+    remake_item,
+    unit_items,
+    waiting,
+)
 from app.units import UnitConflictError, UnitError, faculty_units, publish_module, save_module, split_course
 from app.validation import sanitize_text, validate_course_code
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
+student = require_role("student")
 staff = require_role("faculty", "admin")
 
 
@@ -19,14 +38,16 @@ async def _course(course_code: str, user: dict) -> str:
     return course_code
 
 
-async def _changed(course_code: str, change) -> dict:
-    """Await a change to the units and answer with all of them."""
+async def _changed(course_code: str, change, user: dict) -> dict:
+    """Await a change to the units and answer with all of them. Units that are published now get their
+    cards and quiz made in the background."""
     try:
         await change
     except UnitConflictError as e:
         raise HTTPException(409, str(e)) from e
     except UnitError as e:
         raise HTTPException(422, str(e)) from e
+    await queue_missing(course_code, user["email"])
     return await faculty_units(course_code)
 
 
@@ -38,7 +59,7 @@ async def list_units(course_code: str, user: dict = Depends(staff)):
 @router.post("/courses/{course_code}/units/split")
 async def split_units(course_code: str, user: dict = Depends(staff)):
     course_code = await _course(course_code, user)
-    return await _changed(course_code, split_course(course_code))
+    return await _changed(course_code, split_course(course_code), user)
 
 
 @router.put("/courses/{course_code}/modules/{module_no}/units")
@@ -49,13 +70,71 @@ async def save_units(course_code: str, module_no: int, body: ModuleUnits, user: 
         u["title"] = sanitize_text(u["title"], 120)
         if not u["title"]:
             raise HTTPException(422, "Every unit needs a name")
-    return await _changed(course_code, save_module(course_code, module_no, wanted))
+    return await _changed(course_code, save_module(course_code, module_no, wanted), user)
 
 
 @router.post("/courses/{course_code}/modules/{module_no}/publish")
 async def publish_units(course_code: str, module_no: int, user: dict = Depends(staff)):
     course_code = await _course(course_code, user)
-    return await _changed(course_code, publish_module(course_code, module_no))
+    return await _changed(course_code, publish_module(course_code, module_no), user)
+
+
+# ── Cards and quiz of a unit, for faculty ──
+
+async def _content(course_code: str, unit_id: str, user: dict, change=None) -> dict:
+    """The unit's cards and questions, after `change` (a function of the course code and the unit)."""
+    course_code = await _course(course_code, user)
+    unit = await load_unit(course_code, unit_id)
+    if unit is None:
+        raise HTTPException(404, "Unit not found")
+    try:
+        if change:
+            await change(course_code, unit)
+    except LookupError:
+        raise HTTPException(404, "This card or question no longer exists") from None
+    except ContentError as e:
+        raise HTTPException(422, str(e)) from e
+    return await faculty_content(unit)
+
+
+@router.get("/courses/{course_code}/units/{unit_id}/content")
+async def unit_content(course_code: str, unit_id: str, user: dict = Depends(staff)):
+    return await _content(course_code, unit_id, user)
+
+
+@router.post("/courses/{course_code}/units/{unit_id}/content", status_code=202)
+async def make_unit_content(course_code: str, unit_id: str, user: dict = Depends(staff)):
+    async def change(code, unit):
+        if unit["status"] != "published":
+            raise ContentError("Publish the unit first. Its cards and quiz are made then.")
+        await queue_content(code, [str(unit["id"])], user["email"])
+    return await _content(course_code, unit_id, user, change)
+
+
+@router.put("/courses/{course_code}/units/{unit_id}/items/{item_id}")
+async def change_unit_item(course_code: str, unit_id: str, item_id: str, body: UnitItemEdit,
+                           user: dict = Depends(staff)):
+    return await _content(course_code, unit_id, user,
+                          lambda _, unit: edit_item(str(unit["id"]), item_id, body.model_dump()))
+
+
+@router.delete("/courses/{course_code}/units/{unit_id}/items/{item_id}")
+async def remove_unit_item(course_code: str, unit_id: str, item_id: str, user: dict = Depends(staff)):
+    return await _content(course_code, unit_id, user, lambda _, unit: delete_item(str(unit["id"]), item_id))
+
+
+@router.post("/courses/{course_code}/units/{unit_id}/items/{item_id}/remake")
+async def remake_unit_item(course_code: str, unit_id: str, item_id: str, user: dict = Depends(staff)):
+    async def change(code, unit):
+        bind_llm_context(user["email"], code)
+        try:
+            await remake_item(code, unit, item_id)
+        except ContentError:
+            raise
+        except ValueError as e:  # the provider failed; its message is not for people
+            logger.warning("remaking %s failed: %s", item_id, e)
+            raise HTTPException(502, "The AI service didn't answer. Please try again.") from e
+    return await _content(course_code, unit_id, user, change)
 
 
 @router.get("/courses/{course_code}/exams")
@@ -79,13 +158,47 @@ async def roadmap(course_code: str, user: dict = Depends(require_role("student")
     return await get_roadmap(await _course(course_code, user), user["email"])
 
 
-@router.post("/courses/{course_code}/units/{unit_id}/read")
-async def done_reading(course_code: str, unit_id: str, user: dict = Depends(require_role("student"))):
-    course_code = await _course(course_code, user)
+async def _step(work):
+    """Await something a student does in a unit, with the errors of locked and unknown units."""
     try:
-        await finish_step(course_code, user["email"], unit_id, "read")
+        return await work
     except LookupError:
         raise HTTPException(404, "Unit not found") from None
     except StepLockedError as e:
         raise HTTPException(403, str(e)) from e
+
+
+@router.post("/courses/{course_code}/units/{unit_id}/read")
+async def done_reading(course_code: str, unit_id: str, user: dict = Depends(student)):
+    course_code = await _course(course_code, user)
+    await _step(finish_step(course_code, user["email"], unit_id, "read"))
     return await get_roadmap(course_code, user["email"])
+
+
+@router.get("/courses/{course_code}/units/{unit_id}/flashcards")
+async def unit_flashcards(course_code: str, unit_id: str, user: dict = Depends(student)):
+    course_code = await _course(course_code, user)
+    return await _step(get_cards(course_code, user["email"], unit_id))
+
+
+@router.post("/courses/{course_code}/units/{unit_id}/flashcards/rate")
+async def rate_unit_card(course_code: str, unit_id: str, body: CardRating, user: dict = Depends(student)):
+    course_code = await _course(course_code, user)
+    return await _step(rate_card(course_code, user, unit_id, body.lap, body.position, body.known, body.latency_ms))
+
+
+@router.post("/courses/{course_code}/units/{unit_id}/flashcards/next")
+async def next_unit_cards(course_code: str, unit_id: str, body: NextLap, user: dict = Depends(student)):
+    course_code = await _course(course_code, user)
+    return await _step(next_lap(course_code, user["email"], unit_id, body.after, body.redo))
+
+
+@router.post("/courses/{course_code}/units/{unit_id}/quiz")
+async def unit_quiz(course_code: str, unit_id: str, user: dict = Depends(student)):
+    course_code = await _course(course_code, user)
+    await _step(require_step(course_code, user["email"], unit_id, "quiz"))
+    questions = await unit_items(unit_id, "question")
+    if not questions:
+        return await waiting(course_code, unit_id)
+    unit = await load_unit(course_code, unit_id)
+    return {"status": "ready", **await start_unit_quiz(user["email"], course_code, unit_id, unit["title"], questions)}

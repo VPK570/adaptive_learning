@@ -11,6 +11,7 @@ from app.courses import TransactionError, run_transaction
 from app.db import get_db
 from app.reader import find_document, readable_documents, record_key
 from app.topics import get_curriculum_structure
+from app.unit_content import content_states, shown_state
 
 # A unit is about this much work, see _effort().
 TARGET_EFFORT = 8.0
@@ -191,6 +192,8 @@ async def faculty_units(course_code: str) -> dict[str, Any]:
         "SELECT unit_id, count() AS students FROM unit_progress WHERE course_code = $cc GROUP BY unit_id",
         {"cc": course_code}) or []}
 
+    content = await content_states(course_code)
+
     modules = await course_modules(course_code)
     known = {m["module_no"] for m in modules}
     # Units of a module that a newer syllabus no longer has.
@@ -214,6 +217,7 @@ async def faculty_units(course_code: str) -> dict[str, Any]:
             "units": [{
                 "id": str(u["id"]), "title": u["title"], "topics": u["topics"], "status": u["status"],
                 "started": started.get(str(u["id"]), 0),
+                "content": shown_state(u, content.get(str(u["id"]))),
                 "pages": [_shown(p, documents) for p in u["pages"]],
             } for u in units if u["module_no"] == module["module_no"]],
         })

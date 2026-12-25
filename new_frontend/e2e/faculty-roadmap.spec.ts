@@ -18,7 +18,7 @@ async function setUp(page: Page, started = 0) {
     documents: [{ name: 'Notes.pdf', file_url: `/pdfs/${code}/notes.pdf` }],
     topic_pages: { Junctions: [doc(1, 2)], Rectifiers: [doc(2, 4)], 'Zener diodes': [doc(5, 6)] },
     modules: [{ module_no: 1, title: 'Diodes', topics_not_in_a_unit: [], topics_without_notes: ['Clippers'],
-      units: units.map(u => ({ ...u, status, started: u.id === 'unit:a' ? started : 0, pages: u.pages.map(p => ({ ...p, missing: false })) })) }],
+      units: units.map(u => ({ ...u, status, content: { status: status === 'published' ? 'ready' : 'none', error: null, outdated: false }, started: u.id === 'unit:a' ? started : 0, pages: u.pages.map(p => ({ ...p, missing: false })) })) }],
   });
   let exams = ['CAT1', 'CAT2', 'FAT'].map(name => ({ name, modules: [] as number[], confirmed: false }));
   const examData = () => ({ modules: [{ module_no: 1, title: 'Diodes' }, { module_no: 2, title: 'Transistors' }], exams });
@@ -88,6 +88,41 @@ test.describe('Faculty roadmap', () => {
     const dialog = page.getByRole('dialog', { name: 'Zener diodes' });
     await expect(dialog.getByText('Notes page 5.')).toBeVisible({ timeout: 20000 });
     await expect(dialog.getByRole('region', { name: 'Notes.pdf, page 4' })).toHaveCount(0);
+  });
+
+  test('check and change the cards and quiz of a published unit', async ({ page }) => {
+    await setUp(page);
+    const { code } = loadRun().courses[0];
+    const source = { document_id: 'document:n', document: 'Notes.pdf', page: 2, quote: 'one way' };
+    let content = {
+      status: 'ready', error: null, outdated: false,
+      cards: [{ id: 'unit_item:c', topic: 'Junctions', question: 'What does a diode do?', answer: 'Blocks', round: 1, source, edited: false }],
+      questions: [{ id: 'unit_item:q', topic: 'Junctions', question: 'Which way?', options: ['One', 'Both'], correct_index: 0, explanation: '', difficulty: 'easy', source, edited: false }],
+    };
+    const api = `/courses/${code}/units/unit%3Aa`;
+    await page.route(apiPath(`${api}/content`), route => {
+      if (route.request().method() === 'POST') content = { ...content, status: 'making' };
+      return route.fulfill({ json: content });
+    });
+    await page.route(apiPath(`${api}/items/unit_item%3Ac`), route => {
+      content = { ...content, cards: [{ ...content.cards[0], ...route.request().postDataJSON(), edited: true }] };
+      return route.fulfill({ json: content });
+    });
+    await expect(page.getByRole('button', { name: 'Cards and quiz' })).toHaveCount(0);   // still a draft
+    await page.getByRole('button', { name: 'Publish module' }).click();
+    await page.getByRole('button', { name: 'Cards and quiz' }).first().click();
+    const dialog = page.getByRole('dialog', { name: /^Cards and quiz: Junctions/ });
+    await expect(dialog.getByText('Easy. Notes.pdf, page 2: “one way”')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Edit Round 1: What does a diode do?' }).click();
+    await dialog.getByRole('textbox', { name: 'Answer' }).fill('');
+    await expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled();
+    await dialog.getByRole('textbox', { name: 'Answer' }).fill('Conducts one way');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog.getByText('Conducts one way')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Make all again' }).click();
+    await expect(dialog.getByText('your edits too')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Make all again' }).click();
+    await expect(dialog.getByText('The cards and quiz are being made.')).toBeVisible();
   });
 
   test('confirm the portions of an exam and take that back', async ({ page }) => {

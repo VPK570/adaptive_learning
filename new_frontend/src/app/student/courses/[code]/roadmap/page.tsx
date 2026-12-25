@@ -10,8 +10,7 @@ import { Button, Empty, Loading, Notice, PageHead, Segmented } from '@/app/compo
 import { coursesApi } from '@/lib/api/courses';
 import type { ExamName, RoadmapModule, RoadmapUnit, Step } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
-import { courseHref, moduleName, practiceHref, rememberCourse, roadmapQuery, setUrlParams, unitHref } from '@/lib/queries';
-import { MAX_TOPIC_LENGTH } from '@/lib/study';
+import { courseHref, moduleName, rememberCourse, roadmapQuery, setUrlParams, unitCardsHref, unitHref, unitQuizHref } from '@/lib/queries';
 import { usePageTitle } from '@/lib/usePageTitle';
 import styles from './Roadmap.module.css';
 
@@ -26,10 +25,7 @@ const STEPS: { key: Step; label: string; icon: typeof BookOpen }[] = [
 ];
 
 function stepHref(code: string, unit: RoadmapUnit, step: Step, exam?: ExamName) {
-  if (step === 'read') return unitHref(code, unit.id, exam);
-  // Free practice on the unit's topics until units have their own cards and quiz (#203, #206).
-  const topic = unit.topics.join(', ').slice(0, MAX_TOPIC_LENGTH);
-  return step === 'quiz' ? practiceHref(code, topic) : `/student/flashcards?course=${encodeURIComponent(code)}&topic=${encodeURIComponent(topic)}`;
+  return { read: unitHref, flashcards: unitCardsHref, quiz: unitQuizHref }[step](code, unit.id, exam);
 }
 
 /** The path through a course for an exam, or module by module (#201). ?unit= brings a unit into view. */

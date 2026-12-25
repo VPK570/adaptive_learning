@@ -10,6 +10,15 @@ export const BLOOM_LEVELS = [
 
 export const bloomName = (level?: number | null) => BLOOM_LEVELS.find(b => b.value === level)?.label;
 
+/** The quiz of a unit says easy, medium or hard instead. As in backend/app/unit_content.py. */
+export const DIFFICULTIES = [
+  { label: 'Easy', levels: [1, 2] },
+  { label: 'Medium', levels: [3, 4] },
+  { label: 'Hard', levels: [5, 6] },
+];
+
+export const difficultyName = (level?: number | null) => DIFFICULTIES.find(d => d.levels.includes(level ?? 0))?.label;
+
 /** Must match the backend limit (backend/app/validation.py MAX_TOPIC_LENGTH). */
 export const MAX_TOPIC_LENGTH = 100;
 

@@ -52,6 +52,27 @@ class ModuleUnits(BaseModel):
     units: list[UnitEdit] = Field(..., max_length=100)
 
 
+class UnitItemEdit(BaseModel):
+    """A card (question, answer) or a quiz question (the rest)."""
+    question: str = Field(..., min_length=1, max_length=2000)
+    answer: str | None = Field(None, max_length=4000)
+    options: list[Annotated[str, Field(max_length=1000)]] | None = Field(None, max_length=10)
+    correct_index: int | None = Field(None, ge=0, le=9)
+    explanation: str | None = Field(None, max_length=4000)
+
+
+class CardRating(BaseModel):
+    lap: int = Field(..., ge=0)
+    position: int = Field(..., ge=0)
+    known: bool
+    latency_ms: int | None = Field(None, ge=0, le=86_400_000)
+
+
+class NextLap(BaseModel):
+    after: int = Field(..., ge=0)
+    redo: bool
+
+
 class ExamPortions(BaseModel):
     modules: list[int] = Field(..., max_length=100)
     confirmed: bool

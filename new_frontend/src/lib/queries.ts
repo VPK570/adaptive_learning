@@ -115,6 +115,12 @@ export const readerHref = (course: string, document: string, page = 1) =>
 export const unitHref = (course: string, unit: string, exam?: string) =>
   `${courseHref(course)}/read?unit=${encodeURIComponent(unit)}${exam ? `&exam=${exam}` : ''}`;
 
+export const unitCardsHref = (course: string, unit: string, exam?: string | null) =>
+  `${courseHref(course)}/flashcards?unit=${encodeURIComponent(unit)}${exam ? `&exam=${exam}` : ''}`;
+
+export const unitQuizHref = (course: string, unit: string, exam?: string | null) =>
+  `/student/quiz?course=${encodeURIComponent(course)}&unit=${encodeURIComponent(unit)}${exam ? `&exam=${exam}` : ''}`;
+
 /** The roadmap of an exam (module-wise when left out), at a unit. */
 export function roadmapHref(course: string, exam?: string | null, unit?: string | null) {
   const params = new URLSearchParams();

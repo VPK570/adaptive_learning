@@ -392,7 +392,42 @@ export interface FacultyUnit extends UnitEdit {
   started: number;
   /** `missing`: the document is no longer in the notes. */
   pages: (PageRange & { missing: boolean })[];
+  content: ContentState;
 }
+
+/** The cards and quiz of a unit. `outdated`: its topics or pages were changed after they were made. */
+export interface ContentState { status: 'none' | 'making' | 'ready' | 'failed'; error: string | null; outdated: boolean }
+
+interface UnitItem { id: string; topic: string; question: string; source: NoteSource; edited: boolean }
+export interface UnitCard extends UnitItem { answer: string; round: number }
+export interface UnitQuestion extends UnitItem {
+  options: string[];
+  correct_index: number;
+  explanation: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+}
+export interface UnitContent extends ContentState { cards: UnitCard[]; questions: UnitQuestion[] }
+/** A card has an answer, a question the rest. */
+export interface UnitItemEdit { question: string; answer?: string; options?: string[]; correct_index?: number; explanation?: string }
+
+/** A student's flashcard rounds in a unit. A lap is a round, or its wrong cards once more. */
+export interface UnitCardsRun {
+  status: 'ready';
+  unit: { id: string; title: string };
+  lap: number;
+  round: 1 | 2;
+  redo: boolean;
+  cards: { question: string; answer: string }[];
+  /** Known or not, for the cards rated so far. */
+  results: boolean[];
+  /** Cards to redo, once the lap is over. */
+  wrong: number;
+  /** What round 2 will have, when it is next. */
+  round_2: { wrong: number; new: number } | null;
+  /** Both rounds are over and the quiz is open. */
+  finished: boolean;
+}
+export type UnitCards = UnitCardsRun | { status: 'making' | 'failed'; unit: { id: string; title: string } };
 
 export interface UnitModule {
   module_no: number;

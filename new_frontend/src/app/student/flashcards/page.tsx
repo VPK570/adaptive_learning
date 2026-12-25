@@ -19,6 +19,7 @@ import { announceBadges, announceRewards, mergeRewards, refreshRewards } from '@
 import { BLOOM_LEVELS, duration, friendlyDate, MAX_TOPIC_LENGTH } from '@/lib/study';
 import { curriculumTopicOptions, findTopicOption } from '@/lib/topics';
 import { useStudyTime } from '@/lib/useStudyTime';
+import StudyCard from './StudyCard';
 import styles from './Flashcards.module.css';
 
 // Topics carry no Bloom level (#105); decks default to Remember until the student picks a level.
@@ -85,17 +86,13 @@ export default function FlashcardsPage() {
   const pendingReviewsRef = useRef<Set<Promise<void>>>(new Set());
   /** Reviews of this round that never reached the server. */
   const lostReviewsRef = useRef(0);
-  const cardShownAt = useRef(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const phaseRef = useRef(phase);
-  const isFlippedRef = useRef(isFlipped);
-  const handleKnownRef = useRef<(known: boolean) => void>(() => {});
   // Guards against double clicks / key repeats before React re-renders.
   const busyRef = useRef(false);
   const ratedIdxRef = useRef(-1);
   const recordingRef = useRef('');  // session id being recorded, '' when idle
   const savingSetRef = useRef(false);
-  const cardRef = useRef<HTMLDivElement>(null);
   const resultsHeadingRef = useRef<HTMLHeadingElement>(null);
   const generateAbortRef = useRef<AbortController | null>(null);
 
@@ -131,7 +128,6 @@ export default function FlashcardsPage() {
   useEffect(() => {
     if (phase === 'studying') {
       startTime.current = Date.now();
-      cardShownAt.current = Date.now();
       sessionIdRef.current = newSessionId();
       sessionRewardsRef.current = null;
       lostReviewsRef.current = 0;
@@ -145,11 +141,7 @@ export default function FlashcardsPage() {
     return () => clearInterval(timerRef.current);
   }, [phase]);
 
-  // Rating a card hides the rating buttons; keep focus on the card (then on the results).
-  useEffect(() => {
-    if (phase === 'studying') cardRef.current?.focus({ preventScroll: true });
-    if (phase === 'results') resultsHeadingRef.current?.focus();
-  }, [phase, currentIdx]);
+  useEffect(() => { if (phase === 'results') resultsHeadingRef.current?.focus(); }, [phase]);
 
   // Abort a pending generation if the student leaves the page.
   useEffect(() => () => generateAbortRef.current?.abort(), []);
@@ -210,7 +202,7 @@ export default function FlashcardsPage() {
     }
   };
 
-  const handleKnown = (known: boolean) => {
+  const handleKnown = (known: boolean, latencyMs: number) => {
     if (cardResults.length !== currentIdx || ratedIdxRef.current === currentIdx) return;
     ratedIdxRef.current = currentIdx;
     const results = [...cardResults, known];
@@ -222,7 +214,7 @@ export default function FlashcardsPage() {
         card_index: round[currentIdx],
         rating: known ? 'good' : 'again',
         session_id: sessionId,
-        latency_ms: Math.max(0, Date.now() - cardShownAt.current),
+        latency_ms: latencyMs,
         client_ts: new Date().toISOString(),
       }).then(res => {
         // The first review of a session marks the set studied in "Your decks", even if the
@@ -241,7 +233,6 @@ export default function FlashcardsPage() {
         .finally(() => { pending.delete(review); });
       pending.add(review);
     }
-    cardShownAt.current = Date.now();
     if (currentIdx < round.length - 1) {
       // The card element is keyed by index, so the next card mounts face-up without
       // animating back (which used to reveal the next answer mid-flip).
@@ -253,35 +244,7 @@ export default function FlashcardsPage() {
     }
   };
 
-  useEffect(() => {
-    phaseRef.current = phase;
-    isFlippedRef.current = isFlipped;
-    handleKnownRef.current = handleKnown;
-  });
-
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (phaseRef.current !== 'studying') return;
-      if (e.altKey || e.ctrlKey || e.metaKey) return;
-      const target = e.target as HTMLElement | null;
-      // Leave typing and other buttons alone; the card itself handles its own keys.
-      if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]')) return;
-      if (target && target.tagName === 'BUTTON') return;
-      if (e.code === 'Space') {
-        // The focused card handles Space itself.
-        if (target?.closest('[data-flashcard]')) return;
-        e.preventDefault();
-        setIsFlipped(v => !v);
-        return;
-      }
-      if (isFlippedRef.current && !e.repeat) {
-        if (e.code === 'ArrowRight' || e.code === 'KeyD') handleKnownRef.current(true);
-        if (e.code === 'ArrowLeft' || e.code === 'KeyA') handleKnownRef.current(false);
-      }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, []);
+  useEffect(() => { phaseRef.current = phase; });
 
   const beginStudy = (deck: Flashcard[], setId: string | null, topicName: string, forCourse: string, topicId?: string) => {
     setCards(deck);
@@ -515,47 +478,7 @@ export default function FlashcardsPage() {
             </div>
           </header>
 
-          <div
-            ref={cardRef}
-            className={styles.card}
-            data-flashcard
-            role="button"
-            tabIndex={0}
-            aria-pressed={isFlipped}
-            onClick={() => setIsFlipped(v => !v)}
-            onKeyDown={e => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                if (!e.repeat) setIsFlipped(v => !v);
-              }
-            }}
-          >
-            <div key={currentIdx} className={`${styles.inner} ${isFlipped ? styles.flipped : ''}`}>
-              <div className={styles.front} aria-hidden={isFlipped}>
-                <div className={styles.face}><StudyText text={card.question} /></div>
-                <p className={styles.turn}>Turn the card to check</p>
-              </div>
-              <div className={styles.back} aria-hidden={!isFlipped}>
-                <p className={styles.asked}><StudyText text={card.question} /></p>
-                <div className={styles.face}><StudyText text={card.answer} /></div>
-              </div>
-            </div>
-          </div>
-
-          {/* The visible card is the button's name, so its text is read; the answer is announced on turning. */}
-          <p className="sr-only" role="status">{isFlipped ? `Answer: ${card.answer}` : ''}</p>
-
-          <div className={styles.rate}>
-            {isFlipped ? (
-              <>
-                <Button size="lg" onClick={() => handleKnown(false)}>Still learning</Button>
-                <Button size="lg" variant="primary" onClick={() => handleKnown(true)}>Got it</Button>
-              </>
-            ) : (
-              <Button size="lg" wide onClick={() => { setIsFlipped(true); cardRef.current?.focus({ preventScroll: true }); }}>Show answer</Button>
-            )}
-          </div>
-          <p className={styles.keys}>Space turns the card. Left arrow for still learning, right arrow for got it.</p>
+          <StudyCard card={card} index={currentIdx} flipped={isFlipped} onFlip={setIsFlipped} onRate={handleKnown} />
         </div>
       )}
 
