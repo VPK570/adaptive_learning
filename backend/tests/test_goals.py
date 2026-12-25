@@ -1,5 +1,7 @@
 """The subject boxes of the home screen (#221)."""
 # ruff: noqa: F811
+from datetime import datetime
+
 import pytest
 
 from app.courses import create_course, set_enrollments
@@ -57,6 +59,9 @@ async def test_the_percentage_is_the_roadmaps(marking):
     await finish("unit:u1")
     goal = await both()
     assert (goal["percent"], goal["state"], goal["next_unit"]) == (50, "units", "u2")
+    # The roadmap picks the module to go on with by the same dates (lib/roadmapNext.ts).
+    units = (await marking("GET", "/courses/A101/roadmap")).json()["modules"][0]["units"]
+    assert datetime.fromisoformat(units[0]["last_at"]) and units[1]["last_at"] is None
     await finish("unit:u2")
     assert (await both())["state"] == "test"
     script = await marking.hand_in()

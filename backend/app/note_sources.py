@@ -21,6 +21,8 @@ The student never sees the passages, so don't mention them in the other fields.
 """
 
 _PAGE_MARK = re.compile(r"\[Page (\d+)\]")
+# A marker with something of that page after it: a chunk can end right after a page break.
+_PAGE_BEGINS = re.compile(r"\[Page (\d+)\](?=\s*[^\s\[])")
 # Between two words of a quote: spaces, or the page marker the chunker leaves in the text.
 _GAP = r"(?:\s|\[Page \d+\])+"
 _SAME = [("'‘’‛`´", "['‘’‛`´]"), ('"“”„«»', '["“”„«»]'), ("-‐‑‒–—−", "[-‐‑‒–—−]")]
@@ -52,6 +54,11 @@ def _find(words: list[str], text: str) -> tuple[str, int] | None:
     if not found:
         return None
     return " ".join(_PAGE_MARK.sub(" ", found.group(0)).split()), found.start()
+
+
+def pages_of(page: int, text: str) -> set[int]:
+    """Every page a chunk has text of. `page` is only where it starts: one chunk can hold several short slides."""
+    return {page, *(int(n) for n in _PAGE_BEGINS.findall(text))}
 
 
 def _page(value: Any) -> int | None:

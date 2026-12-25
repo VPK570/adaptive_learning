@@ -151,6 +151,9 @@ test.describe('Subject boxes', () => {
     const box = list.getByRole('link', { name: /Electronic devices.*60% of Module 2: Diodes/ });
     await expect(box).toContainText('Taught by Dr. Rao 0', { timeout: 10000 });
     await expect(box).toContainText('Next: Rectifiers');
+    // 60% done and nothing known yet: both are said, and neither is "not started".
+    await expect(box).toContainText('0% known so far');
+    await expect(list.getByText('Not started')).toHaveCount(1); // Physics, without a roadmap
     await expect(list.getByRole('link', { name: /Engineering mathematics.*100%/ })).toContainText('The module test is next.');
     await expect(list.getByRole('link', { name: /Data structures.*100%/ })).toContainText('All 4 modules finished');
     await expect(list.getByRole('link', { name: /Chemistry.*100%/ })).toContainText('isn’t published yet');
@@ -168,10 +171,11 @@ test.describe('Subject boxes', () => {
   });
 
   test('one subject, and courses still open when the progress can’t be loaded', async ({ page }) => {
-    await subjects(page, [goal({ percent: 0 })]);
+    await subjects(page, [goal({ percent: 0, modules_done: 0 })]);
     await page.goto('/student/dashboard');
     const list = page.getByRole('region', { name: 'Your courses' });
     await expect(list.getByRole('link', { name: /0% of Module 2/ })).toBeVisible({ timeout: 10000 });
+    await expect(list.getByText('Not started')).toHaveCount(1);
     await shots(page, 'home-one');
     await page.route(apiPath('/students/me/goals'), route => route.fulfill({ status: 500, json: { detail: 'Internal server error' } }));
     await page.reload();

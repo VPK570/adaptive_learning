@@ -9,6 +9,7 @@ from typing import Any
 
 from app.courses import TransactionError, run_transaction
 from app.db import get_db
+from app.note_sources import pages_of
 from app.reader import find_document, readable_documents, record_key
 from app.topics import get_curriculum_structure
 from app.unit_content import content_states, shown_state
@@ -119,8 +120,10 @@ async def _topic_notes(course_code: str, documents: list[dict[str, Any]]) -> dic
     """Per topic (lower case) the pages about it and how much text they have."""
     titles = {d["filename"] for d in documents}
     rows = await (await get_db()).query(
-        "SELECT topic, source_title, page, string::len(text) AS chars FROM text_chunk "
-        "WHERE course_code = $cc AND topic != ''", {"cc": course_code}) or []
+        # `marks`: the text at each page marker, which is enough to tell the pages without loading the notes.
+        "SELECT topic, source_title, page, string::len(text) AS chars, "
+        "array::join(string::split(text, '[Page ').map(|$t, $i| IF $i = 0 { '' } ELSE { '[Page ' + string::slice($t, 0, 40) }), '\n') AS marks "
+        "FROM text_chunk WHERE course_code = $cc AND topic != ''", {"cc": course_code}) or []
     notes: dict[str, dict[str, Any]] = {}
     for r in rows:
         page = r.get("page")
@@ -128,7 +131,7 @@ async def _topic_notes(course_code: str, documents: list[dict[str, Any]]) -> dic
             continue
         found = notes.setdefault(r["topic"].strip().casefold(), {"chars": 0, "pages": {}})
         found["chars"] += r["chars"]
-        found["pages"].setdefault(r["source_title"], set()).add(page)
+        found["pages"].setdefault(r["source_title"], set()).update(pages_of(page, r["marks"]))
     return notes
 
 

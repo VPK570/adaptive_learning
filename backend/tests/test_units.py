@@ -6,6 +6,7 @@ import pytest_asyncio
 from app.courses import create_course, set_enrollments
 from app.roadmap import finish_step
 from app.topics import store_curriculum
+from app.unit_content import unit_passages
 from app.units import _group, _in_study_order, _title
 from tests.conftest import auth_headers
 
@@ -130,6 +131,25 @@ async def test_split_places_every_topic_with_notes_once(api):
     def shape(d):
         return [[{k: v for k, v in u.items() if k != "id"} for u in m["units"]] for m in d["modules"]]
     assert shape((await api("POST", f"{UNITS}/split")).json()) == shape(data)
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_counts_for_every_page_it_covers(api):
+    """Slides have little text, so that one chunk holds several of them. Its `page` is only the first."""
+    await api.db.query("DELETE text_chunk; DELETE document")
+    await _document(api.db, "slides", "Slides.pdf")
+    text = "".join(f"[Page {n}]\nSlide {n} says something about MOSFETs. " for n in range(3, 8))
+    for page, body in ((3, text + "[Page 8]"), (30, "Starts in the middle of a page. [Page 31]\nAnd goes on.")):
+        await api.db.query("INSERT INTO text_chunk $row", {"row": {
+            "course_code": "A101", "source_title": "Slides.pdf", "topic": "MOSFET", "page": page, "text": body,
+            "embedding": [0.1] * 1536, "content_type": "text"}})
+    unit = (await api("POST", f"{UNITS}/split")).json()["modules"][1]["units"][0]
+    assert [(p["first"], p["last"]) for p in unit["pages"]] == [(3, 7), (30, 31)]    # nothing is on page 8
+    # Faculty leave out the first slides: the chunk still has text for the others.
+    part = {"topics": ["MOSFET"], "pages": [{"document_id": "document:slides", "document": "Slides.pdf", "first": 5, "last": 7}]}
+    assert [p["page"] for p in await unit_passages("A101", part)] == [3]
+    part["pages"][0] |= {"first": 8, "last": 9}
+    assert await unit_passages("A101", part) == []
 
 
 @pytest.mark.asyncio

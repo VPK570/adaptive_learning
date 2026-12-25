@@ -207,7 +207,7 @@ async def get_roadmap(course_code: str, user_email: str) -> dict[str, Any]:
     modules = (await module_progress([course_code], user_email))[course_code]
     exams = await _exams(course_code, {m["module_no"] for m in (await module_names([course_code]))[course_code]})
     out = [{**m, "units": [{"id": str(u["id"]), "title": u["title"], "topics": u["topics"], "steps": u["steps"],
-                            "skipped": u["skipped"], "skip": u["skip"]} for u in m["units"]]} for m in modules]
+                            "skipped": u["skipped"], "skip": u["skip"], "last_at": u["last_at"]} for u in m["units"]]} for m in modules]
     row = await get_rollup(user_email, course_code) or {}
     return {"modules": out, "exams": [e if e["confirmed"] else {**e, "modules": []} for e in exams],
             "rewards": {"xp_total": int(row.get("xp_total") or 0), "streak_days": current_streak(row),

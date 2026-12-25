@@ -15,7 +15,7 @@
 
 .draw svg:last-child path:last-child {
   stroke-dasharray: 1.02;
-  animation: stroke 320ms ease-out 700ms backwards;
+  animation: stroke 320ms ease-out calc(var(--after, 0ms) + 700ms) backwards; /* --after: when the reward it is in starts */
 }
 
 @keyframes stroke {

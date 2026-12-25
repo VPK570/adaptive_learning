@@ -1,0 +1,222 @@
+/* A slip of paper taped to the board next to its stop. */
+.card {
+  position: absolute;
+  inset: var(--y, 0) auto auto var(--x, 0);
+  width: 380px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  overflow: visible;
+  border: none;
+  background: none;
+  color: var(--ink);
+  animation: put 170ms ease-out;
+}
+
+.card:focus {
+  outline: none;
+}
+
+.card::backdrop {
+  background: none;
+}
+
+.paper {
+  position: relative;
+  display: grid;
+  gap: var(--s4);
+  max-height: inherit;
+  padding: var(--s5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background-color: var(--paper);
+  box-shadow: var(--shadow-pop);
+  overflow-wrap: anywhere;
+}
+
+/* The tape. */
+.card::before {
+  content: '';
+  position: absolute;
+  top: -11px;
+  left: 50%;
+  z-index: 1;
+  width: 92px;
+  height: 24px;
+  background-color: color-mix(in srgb, var(--chalk-dim) 72%, transparent);
+  transform: translateX(-50%) rotate(-2.5deg);
+}
+
+@keyframes put {
+  from { opacity: 0; transform: translateY(-8px) rotate(-1.2deg); }
+}
+
+.head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+
+.head h2 {
+  font: var(--t-title);
+  letter-spacing: -0.01em;
+}
+
+.head p {
+  margin-top: 2px;
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.close {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  margin: -8px -10px 0 0;
+  border-radius: var(--r-control);
+  color: var(--ink-2);
+}
+
+.close:hover {
+  background-color: var(--paper-press);
+  color: var(--ink);
+}
+
+.locked {
+  display: flex;
+  gap: 10px;
+  font: var(--t-strong);
+}
+
+.locked svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.note {
+  color: var(--ink-2);
+}
+
+.topics {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s4);
+}
+
+.topics h3 {
+  font: var(--t-label);
+}
+
+.topics ul {
+  margin-top: 2px;
+  list-style: none;
+  font: var(--t-read);
+  line-height: 1.45;
+}
+
+.doodle {
+  flex-shrink: 0;
+  width: 60px;
+  color: var(--ink-2);
+}
+
+/* Ruled lines, one for each step. */
+.steps {
+  border-top: 1px solid var(--rule);
+}
+
+.steps li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s3);
+  min-height: 52px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  color: var(--ink-3);
+}
+
+.step {
+  display: grid;
+  flex: 1;
+  font: var(--t-strong);
+}
+
+.how {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.steps li[data-state='locked'] .step {
+  color: var(--ink-3);
+}
+
+.steps a,
+.skip a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--link);
+  font: var(--t-label);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.skip {
+  margin: -8px 0 -10px;
+  text-align: center;
+}
+
+/* On a phone: from the bottom, with the page behind it held still. */
+@media (max-width: 640px) {
+  .card {
+    position: fixed;
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: 86dvh;
+    margin: 0;
+    animation-name: rise;
+    animation-duration: 220ms;
+  }
+
+  .card::before {
+    display: none;
+  }
+
+  .card::backdrop {
+    background-color: var(--overlay);
+  }
+
+  .paper {
+    padding-bottom: calc(var(--s5) + env(safe-area-inset-bottom));
+    border: none;
+    border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+  }
+
+  :global(html):has(.card[open]) {
+    overflow: hidden;
+  }
+}
+
+@keyframes rise {
+  from { transform: translateY(60%); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    animation: none;
+  }
+}
