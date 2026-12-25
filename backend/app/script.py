@@ -17,7 +17,7 @@ from typing import Any
 
 from app.courses import TransactionError, run_transaction
 from app.db import get_db
-from app.marking import new_marks, queue_marking
+from app.marking import new_marks, queue_marking, score
 from app.module_test import course_tests, is_open, live, load_test, module_title, total_marks
 from app.rewards import award_step
 from app.roadmap import STEPS, StepLockedError, published_units, units_with_states
@@ -105,23 +105,27 @@ async def module_tests(course_code: str, user_email: str) -> dict[int, dict[str,
     tests = await course_tests(course_code)
     scripts = {s["test_id"]: s for s in await (await get_db()).query(
         "SELECT * FROM test_script WHERE course_code = $cc AND user_id = $uid", {"cc": course_code, "uid": user_email}) or []}
-    unmarked: dict[str, list[str]] = defaultdict(list)
+    marks: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
     for m in await (await get_db()).query(
-            "SELECT script_id, status FROM test_mark WHERE course_code = $cc AND user_id = $uid AND status != 'marked'",
+            "SELECT script_id, question_id, status, marks FROM test_mark WHERE course_code = $cc AND user_id = $uid",
             {"cc": course_code, "uid": user_email}) or []:
-        unmarked[m["script_id"]].append(m["status"])
+        marks[m["script_id"]][m["question_id"]] = m
     out = {}
     for no in sorted({u["module_no"] for u in units} | {s["module_no"] for s in scripts.values()}):
         mine, test = [u for u in units if u["module_no"] == no], tests.get(no)
         script = scripts.get(str(test["id"])) if test else None
-        out[no] = _shown(script, test, mine, unmarked[str(script["id"])] if script else [])
+        out[no] = _shown(script, test, mine, marks[str(script["id"])] if script else {})
     return out
 
 
 def _shown(script: dict[str, Any] | None, test: dict[str, Any] | None, units: list[dict[str, Any]],
-           unmarked: list[str]) -> dict[str, Any]:
+           marks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     questions = live(test["questions"]) if test and (script or is_open(test, units)) else []
-    return {"state": _state(script, test, units, unmarked), "unmarked": len(unmarked), "units_left": [] if script else _left(units),
+    counting = {q["id"] for q in questions}
+    unmarked = [m["status"] for q, m in marks.items() if q in counting and m["status"] != "marked"]
+    state = _state(script, test, units, unmarked)
+    return {"state": state, "unmarked": len(unmarked), "score": score(test, script, marks) if state == "ready" else None,
+            "units_left": [] if script else _left(units),
             "questions": len(questions), "marks": total_marks(questions),
             "submitted_at": (script or {}).get("submitted_at")}
 
@@ -147,9 +151,9 @@ async def open_test(course_code: str, module_no: int, user_email: str) -> dict[s
     units = [u for u in await units_with_states(course_code, user_email) if u["module_no"] == module_no]
     if not units and script is None:
         raise LookupError(module_no)
-    unmarked = await (await get_db()).query("SELECT VALUE status FROM test_mark WHERE script_id = $id AND status != 'marked'",
-                                            {"id": str(script["id"])}) if script else []
-    out = {**_shown(script, test, units, unmarked or []), "module_no": module_no, "title": await module_title(course_code, module_no)}
+    marks = {m["question_id"]: m for m in await (await get_db()).query(
+        "SELECT question_id, status, marks FROM test_mark WHERE script_id = $id", {"id": str(script["id"])}) or []} if script else {}
+    out = {**_shown(script, test, units, marks), "module_no": module_no, "title": await module_title(course_code, module_no)}
     if out["state"] in ("open", "in_progress"):
         out["kinds"] = Counter(q["type"] for q in live(test["questions"]))
     if out["state"] == "in_progress":

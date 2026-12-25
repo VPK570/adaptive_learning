@@ -200,6 +200,25 @@
   margin-top: var(--s5);
 }
 
+/* A slip tucked into the margin. */
+.slip {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1.5px dashed var(--edge);
+}
+
+.slip label {
+  display: grid;
+  gap: var(--s2);
+}
+
+.slip > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
 /* ── New marks: the pen goes round the total ── */
 .fresh .ring path {
   animation: draw 900ms ease-out 350ms backwards;

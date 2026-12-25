@@ -154,6 +154,22 @@
   color: var(--ink-2);
 }
 
+/* The old marks, crossed out by hand. */
+.marks del {
+  display: inline-block;
+  margin-right: var(--s1);
+  padding: 0 6px;
+  background: linear-gradient(to top right, transparent 46%, var(--bad) 46% 54%, transparent 54%);
+  color: var(--ink-2);
+  font: italic 600 1.625rem/1 var(--font-read);
+  text-decoration: none;
+}
+
+.change {
+  display: grid;
+  gap: var(--s1);
+}
+
 .none {
   font: var(--t-strong);
 }

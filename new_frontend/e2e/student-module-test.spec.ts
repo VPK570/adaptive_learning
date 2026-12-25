@@ -8,12 +8,12 @@ const items = [
   { id: 'q4', type: 'long_answer', marks: 8, question: 'Compare a half-wave and a bridge rectifier. Say what each needs, what comes out, and when you would pick it.', options: null },
 ];
 const source = { document_id: 'document:d1', document: 'Diodes.pdf', page: 4, quote: 'A diode conducts in one direction' };
-const base = { topic: 'Junctions', difficulty: 'easy', source, blank: false, text: '', choice: null, options: null, correct_index: null, points: null, pace: null };
+const base = { topic: 'Junctions', difficulty: 'easy', source, blank: false, text: '', choice: null, options: null, correct_index: null, points: null, pace: null, recheck: null, can_recheck: false, changes: [] };
 /** What came back: one right, one wrong, one partly right, and one that couldn't be marked yet. */
 const reportItems = [
   { ...base, ...items[0], number: 1, result: 'right', marks: 1, of: 1, choice: 1, correct_index: 1, answer: 'Forward bias narrows the depletion layer.', ms: 21_000, pace: 'quick' },
   { ...base, ...items[1], number: 2, topic: 'Zener diodes', result: 'wrong', marks: 0, of: 1, choice: 2, correct_index: 1, answer: 'In breakdown the voltage hardly changes with the current.', ms: 64_000 },
-  { ...base, ...items[2], number: 3, result: 'partly', marks: 2, of: 3, ms: 258_000, pace: 'slow',
+  { ...base, ...items[2], number: 3, result: 'partly', marks: 2, of: 3, can_recheck: true, ms: 258_000, pace: 'slow',
     text: 'The outside voltage pulls the carriers away from the junction.\nThe depletion   layer grows, so almost nothing flows.', answer: 'Reverse bias pulls the carriers away, the depletion layer widens, and only a tiny leakage current is left.',
     points: [{ text: 'Carriers are pulled away from the junction', marks: 1, given: 1, evidence: 'pulls the carriers away from the junction' }, { text: 'The depletion layer gets wider', marks: 1, given: 1, evidence: 'The depletion layer grows' }, { text: 'A small leakage current stays', marks: 1, given: 0, evidence: null }] },
   { ...base, ...items[3], number: 4, topic: 'Rectifiers', result: 'unmarked', marks: null, of: 8, ms: 600_000, text: 'A bridge uses four diodes and passes both halves.', answer: 'A half-wave rectifier uses one diode, a bridge uses four.',
@@ -189,6 +189,36 @@ test.describe('Module test', () => {
     await page.goto(url);
     await expect(page.getByRole('heading', { name: 'Report card' })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  });
+
+  test('ask for a recheck and see what became of it', async ({ page }) => {
+    const { server, url } = await open(page, 'ready');
+    server.report = card;
+    let reason = '';
+    await page.route(u => u.pathname.endsWith('/report/questions/q3/recheck'), route => {
+      reason = route.request().postDataJSON().reason;
+      server.report = { ...card, items: reportItems.map(i => (i.id === 'q3' ? { ...i, can_recheck: false, recheck: { status: 'open', reason } } : i)) };
+      return route.fulfill({ json: { module_no: 1, title: 'Diodes', ...server.report } });
+    });
+    await page.goto(url);
+    // Not offered on multiple choice, nor on an answer without marks.
+    await expect(page.getByRole('button', { name: /^Ask for a recheck/ })).toHaveCount(1);
+    await page.getByRole('button', { name: 'Ask for a recheck of question 3' }).click();
+    await page.getByRole('textbox', { name: /What should your faculty look at/ }).fill('I wrote “almost nothing flows”.');
+    await page.getByRole('button', { name: 'Send request' }).click();
+    const third = page.getByRole('article', { name: /^Question 3/ });
+    await expect(third).toContainText('Recheck requested');
+    await expect(third).toContainText('You wrote: “I wrote “almost nothing flows”.”');
+    await expect(page.getByRole('button', { name: /^Ask for a recheck/ })).toHaveCount(0);
+    await shots(page, 'report-recheck-open');
+    server.report = { ...card, marks: 4, counts: { right: 2, partly: 0, wrong: 1 }, items: reportItems.map(i => (i.id === 'q3' ? { ...i, result: 'right', marks: 3, can_recheck: false,
+      points: i.points.map(p => ({ ...p, given: 1 })), recheck: { status: 'answered', reason }, changes: [{ before: 2, after: 3, note: 'You’re right, that is the leakage current.', at: new Date().toISOString() }] } : i)) };
+    await page.reload();
+    await expect(third).toContainText('Recheck answered');
+    await expect(third).toContainText('Changed from 2 to 3 by your faculty, today');
+    await expect(third).toContainText('You’re right, that is the leakage current.');
+    await expect(page.getByRole('region', { name: 'Marks', exact: true })).toContainText('Total4');
+    await shots(page, 'report-recheck-answered');
   });
 
   test('a low score is met kindly', async ({ page }) => {

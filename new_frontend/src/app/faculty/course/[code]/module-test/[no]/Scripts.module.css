@@ -1,0 +1,125 @@
+.desk {
+  display: grid;
+  gap: var(--s6);
+  max-width: 860px;
+}
+
+.desk h2 {
+  margin-bottom: var(--s3);
+  font: var(--t-title);
+}
+
+.hint {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+/* ── Requests ── */
+.asked {
+  display: grid;
+  gap: var(--s4);
+}
+
+.asked li {
+  padding-left: var(--s4);
+  border-left: 3px solid var(--warn);
+  overflow-wrap: anywhere;
+}
+
+.asked a {
+  color: var(--link);
+  font: var(--t-strong);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.asked p {
+  font: italic 400 1.0625rem/1.5 var(--font-read);
+}
+
+/* ── The pile: books lying on each other, not quite straight ── */
+.pile {
+  padding-right: var(--s4);
+}
+
+.book {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s5);
+  min-height: 72px;
+  margin-top: -1px;
+  padding: var(--s3) var(--s4) var(--s3) var(--s6);
+  border: 1px solid var(--edge);
+  /* The edges of its pages. */
+  border-bottom: 5px double var(--edge);
+  border-radius: 3px 8px 8px 3px;
+  background: linear-gradient(var(--action), var(--action)) 0 0 / 12px 100% no-repeat, var(--paper);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.pile li:nth-child(3n + 2) .book {
+  margin-left: 7px;
+}
+
+.pile li:nth-child(4n + 3) .book {
+  margin-left: 3px;
+  margin-right: -6px;
+}
+
+.pile li:nth-child(5n + 4) .book {
+  margin-right: 8px;
+}
+
+.book:hover {
+  background-color: var(--paper-press);
+}
+
+.book:focus-visible {
+  z-index: 1;
+}
+
+.name {
+  display: grid;
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.name strong {
+  font: 600 1.1875rem/1.4 var(--font-read);
+}
+
+.name span,
+.marks {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.marks strong {
+  color: var(--bad);
+  font: italic 600 1.625rem/1 var(--font-read);
+}
+
+.open {
+  display: block;
+}
+
+/* A paper tab sticking out. */
+.flag {
+  margin-right: calc(-1 * var(--s4) - 14px);
+  padding: 5px 14px 5px 10px;
+  border: 1.5px solid var(--warn);
+  border-radius: 2px 6px 6px 2px;
+  background-color: var(--paper);
+  color: var(--warn);
+  font: var(--t-label);
+}
+
+.writing {
+  display: grid;
+  gap: var(--s1);
+  color: var(--ink-2);
+}

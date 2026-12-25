@@ -2,7 +2,7 @@ import React from 'react';
 import { StudyText } from './Markdown';
 import { Pen } from './Pen';
 import type { ScriptItem } from '@/lib/api/types';
-import { duration } from '@/lib/study';
+import { duration, friendlyDate } from '@/lib/study';
 import styles from './MarkedAnswer.module.css';
 
 export const RESULT: Record<ScriptItem['result'], string> = {
@@ -42,6 +42,8 @@ export default function MarkedAnswer({ item, own, link, children }: {
   children?: React.ReactNode;
 }) {
   const { result, points } = item;
+  const last = item.changes.at(-1);
+  const old = last && last.before !== null && last.before !== last.after ? last.before : null;
   const cut = points ? pieces(item.text, points) : [];
   return (
     <article className={styles.page} id={`question-${item.number}`} aria-label={`Question ${item.number}, ${RESULT[result].toLowerCase()}`} tabIndex={-1}>
@@ -91,8 +93,14 @@ export default function MarkedAnswer({ item, own, link, children }: {
         <p className={styles.marks}>
           {result === 'cancelled' ? <span className={styles.none}>Cancelled</span>
             : result === 'unmarked' ? <><span className={styles.open}>?</span> <span className={styles.of}>out of {item.of}</span></>
-            : <><strong>{item.marks}</strong> <span className={styles.of}>out of {item.of}</span></>}
+            : <>{old !== null && <del><span className="sr-only">Before: </span>{old}</del>} <strong>{item.marks}</strong> <span className={styles.of}>out of {item.of}</span></>}
         </p>
+        {result !== 'cancelled' && item.changes.map((c, i) => (
+          <div key={i} className={styles.change}>
+            {c.note && <p className={styles.note}>“{c.note}”</p>}
+            <p>{c.before === null ? 'Marked' : c.before === c.after ? `Looked at again, still ${c.after}` : `Changed from ${c.before} to ${c.after}`} by {c.by ?? 'your faculty'}, {friendlyDate(c.at).replace(/^(Today|Yesterday)$/, d => d.toLowerCase())}</p>
+          </div>
+        ))}
         {result === 'cancelled' && <p>This question doesn’t count, for anyone.</p>}
         {result === 'unmarked' && <p>{own ? 'This one couldn’t be marked yet. It’s tried again by itself, and it isn’t a zero.' : 'Marking failed. It’s tried again by itself.'}</p>}
         {points && result !== 'cancelled' && (

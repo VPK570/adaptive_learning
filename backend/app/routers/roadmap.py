@@ -12,6 +12,7 @@ from app.roadmap import StepLockedError, finish_step, get_exams, get_roadmap, pu
 from app.routers.quiz import start_skip_quiz, start_unit_quiz
 from app.schemas import CardRating, ExamPortions, ItemReport, ModuleUnits, NextLap, UnitItemEdit
 from app.script import module_tests
+from app.script_review import open_rechecks
 from app.unit_cards import get_cards, next_lap, rate_card
 from app.unit_content import (
     ContentError,
@@ -45,10 +46,11 @@ async def _course(course_code: str, user: dict) -> str:
 async def _units(course_code: str) -> dict:
     """The units, with how far the test of each module is."""
     units, tests = await faculty_units(course_code), await course_tests(course_code)
-    published = await published_units(course_code)
+    published, rechecks = await published_units(course_code), await open_rechecks(course_code, tests)
     for module in units["modules"]:
         no = module["module_no"]
         module["test"] = summary(tests.get(no), [u for u in published if u["module_no"] == no])
+        module["test"]["rechecks"] = rechecks.get(no, 0)
     return units
 
 

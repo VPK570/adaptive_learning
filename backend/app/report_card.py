@@ -7,7 +7,7 @@ says so: it is in no total and never shown as 0.
 from typing import Any
 
 from app.db import get_db
-from app.marking import is_blank
+from app.marking import is_blank, question_result
 from app.module_test import module_title
 from app.pace import answer_times, labels
 from app.roadmap import StepLockedError
@@ -17,19 +17,6 @@ from app.unit_content import difficulty
 
 # Shares of a topic's marks.
 STRONG_PERCENT, WEAK_PERCENT = 70, 50
-
-
-def question_result(question: dict[str, Any], answer: dict[str, Any], mark: dict[str, Any] | None) -> tuple[str, int | None]:
-    """(right, partly, wrong, unmarked or cancelled; marks)"""
-    if question.get("cancelled"):
-        return "cancelled", None
-    if question["type"] == "mcq":
-        marks = question["marks"] if answer.get("choice") == question["correct_index"] else 0
-    elif mark and mark["status"] == "marked":
-        marks = mark["marks"]
-    else:
-        return "unmarked", None
-    return "right" if marks == question["marks"] else "partly" if marks else "wrong", marks
 
 
 def _points(question: dict[str, Any], mark: dict[str, Any] | None) -> list[dict[str, Any]] | None:
@@ -44,8 +31,9 @@ def _points(question: dict[str, Any], mark: dict[str, Any] | None) -> list[dict[
 
 
 def report_items(test: dict[str, Any], script: dict[str, Any], marks: dict[str, dict[str, Any]],
-                 pace: dict[str, str]) -> list[dict[str, Any]]:
-    """Every question with the student's answer, its marks and the model answer. Only after handing in."""
+                 pace: dict[str, str], faculty: bool = False) -> list[dict[str, Any]]:
+    """Every question with the student's answer, its marks and the model answer. Only after handing in.
+    `faculty`: say who changed marks; a student only sees that faculty did."""
     out = []
     for number, q in enumerate(test["questions"], 1):
         answer, mark = script["answers"].get(q["id"]) or {}, marks.get(q["id"])
@@ -57,6 +45,11 @@ def report_items(test: dict[str, Any], script: dict[str, Any], marks: dict[str, 
             "options": q.get("options"), "correct_index": q.get("correct_index"), "points": _points(q, mark),
             "answer": q["answer"], "source": q["source"], "ms": sum((answer.get("spent") or {}).values()),
             "pace": pace.get(log_key(str(script["id"]), q["id"])),
+            "recheck": {"status": mark["recheck"], "reason": mark.get("recheck_reason")} if mark and mark.get("recheck") else None,
+            "can_recheck": (result in ("partly", "wrong") and q["type"] != "mcq" and not is_blank(q, answer)
+                            and not (mark or {}).get("recheck")),
+            "changes": [{"before": (c.get("before") or {}).get("marks"), "after": c["after"]["marks"], "note": c.get("note"), "at": c["at"],
+                         **({"by": c["by"]} if faculty else {})} for c in (mark or {}).get("changes") or []],
         })
     return out
 
@@ -86,10 +79,10 @@ async def script_marks(script: dict[str, Any]) -> dict[str, dict[str, Any]]:
         "SELECT * FROM test_mark WHERE script_id = $id", {"id": str(script["id"])}) or []}
 
 
-async def script_report(test: dict[str, Any], script: dict[str, Any]) -> dict[str, Any]:
+async def script_report(test: dict[str, Any], script: dict[str, Any], faculty: bool = False) -> dict[str, Any]:
     marks = await script_marks(script)
     pace = labels(await answer_times(script["user_id"], script["course_code"]))
-    items = report_items(test, script, marks, pace)
+    items = report_items(test, script, marks, pace, faculty)
     return {"script_id": str(script["id"]), "submitted_at": script["submitted_at"], **totals(items), "items": items}
 
 

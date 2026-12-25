@@ -159,7 +159,7 @@ const TEST: Record<TestProgress, { text: (t: StudentTestState) => string; link?:
   open: { text: t => `${t.questions} questions, ${t.marks} marks. You take it once.`, link: 'Take the module test' },
   in_progress: { text: () => 'You’ve started. Your answers are saved.', link: 'Go on with the test' },
   marking: { text: () => 'Handed in. It’s being marked.', link: 'See how far it is' },
-  ready: { text: () => 'Marked.', link: 'Open your report card' },
+  ready: { text: t => (t.score === null ? 'Marked.' : `${t.score} out of ${t.marks}${t.unmarked ? ' so far' : ''}.`), link: 'Open your report card' },
 };
 
 /** The end of a module: its test (#213), and later its report card (#216). */

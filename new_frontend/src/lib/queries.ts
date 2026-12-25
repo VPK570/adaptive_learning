@@ -156,5 +156,14 @@ export const moduleTestQuery = (course: string, moduleNo: number) => ({
 
 /** The module test of a course, for its faculty. */
 export const testPaperHref = (course: string, moduleNo: number) => `/faculty/course/${encodeURIComponent(course)}/module-test/${moduleNo}`;
+/** The scripts of a module test, for its faculty. */
+export const scriptsQuery = (course: string, moduleNo: number) => ({
+  queryKey: ['scripts', course, moduleNo],
+  queryFn: () => moduleTestApi.scripts(course, moduleNo),
+});
+
+/** A student's script, for its faculty (#217). */
+export const scriptHref = (course: string, moduleNo: number, script: string, question?: number) =>
+  `${testPaperHref(course, moduleNo)}/scripts/${encodeURIComponent(script)}${question ? `#question-${question}` : ''}`;
 
 export const moduleName = (m: { module_no: number; title: string }) => (m.module_no ? `Module ${m.module_no}: ${m.title}` : m.title);

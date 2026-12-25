@@ -177,7 +177,7 @@ export default function ModuleUnits({ courseCode, module, course, onSaved }: {
 
 /** The test at the end of the module, which has a page of its own. */
 function TestRow({ courseCode, module }: { courseCode: string; module: UnitModule }) {
-  const { status, published, locked, missing, questions, marks } = module.test;
+  const { status, published, locked, missing, questions, marks, rechecks } = module.test;
   const state = status === 'making' ? <Tag>Being made…</Tag>
     : status === 'failed' ? <Tag tone="bad">Couldn’t be made</Tag>
     : status === 'none' ? <Tag tone="warn">Not made yet</Tag>
@@ -191,6 +191,7 @@ function TestRow({ courseCode, module }: { courseCode: string; module: UnitModul
       </div>
       <p className={styles.hint}>{status === 'ready' ? `${questions} questions, ${marks} marks.` : 'Multiple choice, short and long answers on every unit, the same for everyone.'}</p>
       <ButtonLink size="sm" href={testPaperHref(courseCode, module.module_no)}>{status === 'ready' ? 'Open the test' : 'Go to the test'}</ButtonLink>
+      {locked && <ButtonLink size="sm" href={`${testPaperHref(courseCode, module.module_no)}?tab=scripts`}>{rechecks ? `Scripts, ${rechecks} to recheck` : 'Scripts'}</ButtonLink>}
     </div>
   );
 }

@@ -192,6 +192,24 @@ def is_blank(question: dict[str, Any], answer: dict[str, Any] | None) -> bool:
     return not (answer or {}).get("text", "").strip()
 
 
+def question_result(question: dict[str, Any], answer: dict[str, Any], mark: dict[str, Any] | None) -> tuple[str, int | None]:
+    """(right, partly, wrong, unmarked or cancelled; marks)"""
+    if question.get("cancelled"):
+        return "cancelled", None
+    if question["type"] == "mcq":
+        marks = question["marks"] if answer.get("choice") == question["correct_index"] else 0
+    elif mark and mark["status"] == "marked":
+        marks = mark["marks"]
+    else:
+        return "unmarked", None
+    return "right" if marks == question["marks"] else "partly" if marks else "wrong", marks
+
+
+def score(test: dict[str, Any], script: dict[str, Any], marks: dict[str, dict[str, Any]]) -> int:
+    """The marks so far, by the id of the question in `marks`."""
+    return sum(question_result(q, script["answers"].get(q["id"]) or {}, marks.get(q["id"]))[1] or 0 for q in test["questions"])
+
+
 def new_marks(script: dict[str, Any], questions: list[dict[str, Any]], answers: dict[str, Any]) -> list[dict[str, Any]]:
     """The rows for a script that is being handed in. A blank answer is marked already: 0, without a call."""
     out = []

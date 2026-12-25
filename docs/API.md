@@ -455,7 +455,7 @@ Students only: every module with its published units, which modules each exam co
 {"modules": [{"module_no": 1, "title": "Diodes", "percent": 33, "units": [
    {"id": "unit:abc", "title": "Junctions", "topics": ["Junctions"],
     "steps": {"read": "done", "flashcards": "open", "quiz": "locked"}, "skipped": false, "skip": "open"}],
-   "test": {"state": "locked", "units_left": [{"id": "unit:abc", "title": "Junctions"}], "questions": 0, "marks": 0, "unmarked": 0, "submitted_at": null}}],
+   "test": {"state": "locked", "units_left": [{"id": "unit:abc", "title": "Junctions"}], "questions": 0, "marks": 0, "unmarked": 0, "score": null, "submitted_at": null}}],
  "exams": [{"name": "CAT1", "modules": [1, 2], "confirmed": true}],
  "rewards": {"xp_total": 135, "streak_days": 4, "active_today": true}}
 ```
@@ -583,6 +583,20 @@ Students only, their own report card: `403` before handing in. While written ans
 ```
 
 `result` is `right`, `partly`, `wrong`, `unmarked` or `cancelled`; a topic's `level` is `strong` (70% or more), `fair` or `weak` (under 50%); `pace` is `slow`, `quick` or `null`.
+
+Written questions also say whether marks were looked at again: `recheck` (`{"status": "open" | "answered", "reason": "..."}` or `null`), `can_recheck`, and `changes`, faculty's decisions with `before`, `after`, `note` and `at`.
+
+**`POST .../test/report/questions/{question_id}/recheck`** `{"reason": "optional, up to 500 characters"}`
+
+Ask faculty to look at a written answer again, once per question; asking twice keeps the first request. `422` for multiple choice, blank answers, full marks and answers that aren't marked yet. Answers with the report card.
+
+**`GET .../test/scripts`**, **`GET .../test/scripts/{script}`**
+
+For the course's own faculty and admins; the only endpoints that show what a named student did. The list has `scripts` (open requests first; `marks` is `null` until handed in) and `rechecks`, the open requests with the question's number and the reason. A single script is the report card plus `name`, `email`, and `by` in `changes`. `404` until it is handed in.
+
+**`PUT .../test/scripts/{script}/questions/{question_id}`** `{"points": [1, 0, 2], "note": "optional", "seen": 2}`
+
+Faculty's decision on a written answer: marks per marking point, each from 0 to the point's marks. The same marks as before keep them. It answers an open request, also works without one, and marks an answer whose marking failed. `seen` is the marks on screen (`null` when there were none); `422` when somebody has changed them meanwhile. Answers with the script. Wrong keys of multiple choice questions are corrected on the paper, for everyone.
 
 **`GET /courses/{course_code}/exams`** and **`PUT /courses/{course_code}/exams/{name}`**
 

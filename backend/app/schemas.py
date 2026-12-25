@@ -96,6 +96,17 @@ class TestAnswers(BaseModel):
     answers: list[TestAnswer] = Field(..., max_length=100)
 
 
+class RecheckRequest(BaseModel):
+    reason: str = Field("", max_length=500)
+
+
+class ScriptMarks(BaseModel):
+    """Marks per marking point, in order. `seen`: the marks this decision was made on."""
+    points: list[Annotated[int, Field(ge=0, le=20)]] = Field(..., min_length=1, max_length=12)
+    note: str = Field("", max_length=1000)
+    seen: int | None = None
+
+
 class CardRating(BaseModel):
     lap: int = Field(..., ge=0)
     position: int = Field(..., ge=0)

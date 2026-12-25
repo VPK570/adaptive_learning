@@ -1,13 +1,14 @@
 "use client";
 
 import React, { useEffect, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
 import MarkedAnswer, { RESULT } from '@/app/components/MarkedAnswer';
 import { Pen } from '@/app/components/Pen';
 import SourceLink, { isReturning } from '@/app/components/SourceLink';
 import StepRewardView from '@/app/components/StepReward';
-import { Loading, Mark, Notice } from '@/app/components/ui';
+import { useToast } from '@/app/components/ToastContext';
+import { Button, Loading, Mark, Notice } from '@/app/components/ui';
 import { moduleTestApi } from '@/lib/api/moduleTest';
 import type { ScriptItem, ScriptReport, StepReward, TestReport } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
@@ -32,7 +33,7 @@ export default function Report({ courseCode, moduleNo, reward }: { courseCode: s
   if (error && !data) return <Notice onRetry={() => refetch()} retrying={isFetching}>{getErrorMessage(error, 'Couldn’t load your report card.')}</Notice>;
   if (!data) return <Loading label="Loading your report card" lines={10} />;
   if (data.state === 'marking') return <Waiting marked={data.marked} written={data.written} reward={reward} />;
-  return <Card courseCode={courseCode} report={data} reward={reward} />;
+  return <Card courseCode={courseCode} moduleNo={moduleNo} report={data} reward={reward} />;
 }
 
 /** What a teacher would write at the top. Honest about the marks, and always about what to do next. */
@@ -51,7 +52,48 @@ function remark({ marks, total, unmarked_marks, topics }: ScriptReport): [string
 
 const seenKey = (scriptId: string) => `report-seen:${scriptId}`;
 
-function Card({ courseCode, report, reward }: { courseCode: string; report: Extract<TestReport, { state: 'ready' }>; reward: StepReward | null }) {
+/** The one time a student can ask for a second look at a written answer, and what became of it (#218). */
+function Recheck({ courseCode, moduleNo, item }: { courseCode: string; moduleNo: number; item: ScriptItem }) {
+  const queryClient = useQueryClient();
+  const { showToast } = useToast();
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const send = useMutation({
+    mutationFn: () => moduleTestApi.recheck(courseCode, moduleNo, item.id, reason),
+    onSuccess: report => {
+      queryClient.setQueryData(['test-report', courseCode, moduleNo], report);
+      showToast('Your request is with your faculty', 'success');
+    },
+    onError: err => showToast(getErrorMessage(err, 'Couldn’t send the request'), 'error'),
+  });
+  if (item.result === 'cancelled') return null;
+  if (item.recheck) {
+    return (
+      <div className={styles.slip}>
+        <p><strong>{item.recheck.status === 'open' ? 'Recheck requested' : 'Recheck answered'}</strong></p>
+        {item.recheck.reason && <p>You wrote: “{item.recheck.reason}”</p>}
+        {item.recheck.status === 'open' && <p>Your faculty will look at it. The answer appears here.</p>}
+      </div>
+    );
+  }
+  if (!item.can_recheck) return null;
+  if (!open) return <p><Button size="sm" onClick={() => setOpen(true)}>Ask for a recheck<span className="sr-only"> of question {item.number}</span></Button></p>;
+  return (
+    <form className={styles.slip} onSubmit={e => { e.preventDefault(); if (!send.isPending) send.mutate(); }}>
+      <label>
+        What should your faculty look at? You can leave this empty.
+        <textarea rows={3} maxLength={500} autoFocus value={reason} onChange={e => setReason(e.target.value)} />
+      </label>
+      <p>You can ask once for this question.</p>
+      <div>
+        <Button size="sm" type="submit" variant="primary" busy={send.isPending} disabled={send.isPending}>Send request</Button>
+        <Button size="sm" variant="quiet" disabled={send.isPending} onClick={() => setOpen(false)}>Cancel</Button>
+      </div>
+    </form>
+  );
+}
+
+function Card({ courseCode, moduleNo, report, reward }: { courseCode: string; moduleNo: number; report: Extract<TestReport, { state: 'ready' }>; reward: StepReward | null }) {
   const returning = isReturning(useSearchParams());
   // The teacher's pen goes round the total once, when the marks are new.
   const [fresh] = useState(() => {
@@ -137,10 +179,12 @@ function Card({ courseCode, report, reward }: { courseCode: string; report: Extr
 
       <section aria-labelledby="answers-title">
         <h2 id="answers-title">Your answers</h2>
-        <p>Underlined words earned marks; the number says for which point. Written answers are marked automatically against fixed points.</p>
+        <p>Underlined words earned marks; the number says for which point. Written answers are marked automatically against fixed points. If you think one is marked wrongly, ask your faculty to look at it again.</p>
         <div className={styles.answers}>
           {items.map(i => (
-            <MarkedAnswer key={i.id} item={i} own link={<SourceLink course={courseCode} source={i.source} id={i.id} about={i.question} />} />
+            <MarkedAnswer key={i.id} item={i} own link={<SourceLink course={courseCode} source={i.source} id={i.id} about={i.question} />}>
+              <Recheck courseCode={courseCode} moduleNo={moduleNo} item={i} />
+            </MarkedAnswer>
           ))}
         </div>
       </section>

@@ -99,4 +99,62 @@ test.describe('Faculty module test', () => {
     await expect(page.getByRole('button', { name: /^Edit question 1/ })).toBeVisible({ timeout: 15000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   });
+
+  test('read the scripts and answer a recheck', async ({ page }) => {
+    const { code } = loadRun().courses[0];
+    const now = new Date().toISOString();
+    const item = { topic: 'Junctions', difficulty: 'easy', source, blank: false, text: '', choice: null, options: null, correct_index: null, points: null, pace: null, recheck: null, can_recheck: false, changes: [] as object[], ms: 0 };
+    const long = 'A half-wave rectifier needs one diode and a bridge needs four. The half-wave one passes only the positive half of every cycle, the bridge turns the negative half around as well.\n\n'
+      + 'So the output of the bridge has a pulse in every half cycle and is easier to smooth: the capacitor has less time to run down between two pulses. '.repeat(4);
+    let items: any[] = [
+      { ...item, ...paperItems()[0], number: 1, result: 'right', marks: 1, of: 1, choice: 1 },
+      { ...item, ...paperItems()[1], number: 2, result: 'partly', marks: 1, of: 3, text: 'The depletion layer grows and the leakage current is tiny.',
+        points: paperItems()[1].points.map((p, i) => ({ ...p, given: i === 1 ? 1 : 0, evidence: i === 1 ? 'The depletion layer grows' : null })), recheck: { status: 'open', reason: 'I did name the leakage current.' } },
+      { ...item, ...paperItems()[2], number: 3, result: 'partly', marks: 6, of: 8, text: long,
+        points: paperItems()[2].points.map((p, i) => ({ ...p, given: i === 3 ? 0 : 2, evidence: i === 0 ? 'needs one diode and a bridge needs four' : i === 1 ? 'passes only the positive half of every cycle' : i === 2 ? 'easier to smooth' : null })) },
+    ];
+    const marks = () => items.reduce((n, i) => n + i.marks, 0);
+    const script = () => ({ script: 's1', name: 'Asha Rao', email: 'asha@test.com', script_id: 'test_script:s1', submitted_at: now, marks: marks(), total: 12, unmarked: 0, unmarked_marks: 0, counts: {}, topics: [], items });
+    const open = () => items.filter(i => i.recheck?.status === 'open');
+    const row = (key: string, name: string, values: object) => ({ script: key, name, email: `${key}@test.com`, started_at: now, submitted_at: now, marks: 9, total: 12, unmarked: 0, rechecks: 0, ...values });
+    await setUp(page, { published: true, locked: true });
+    let sent: any = null;
+    await page.route(u => u.pathname.startsWith(`/courses/${code}/modules/1/test/scripts`), route => {
+      const path = new URL(route.request().url()).pathname;
+      if (route.request().method() === 'PUT') {
+        sent = route.request().postDataJSON();
+        items = items.map(i => (path.endsWith(i.id) ? { ...i, marks: 2, points: i.points.map((p: any, n: number) => ({ ...p, given: sent.points[n] })),
+          recheck: { ...i.recheck, status: 'answered' }, changes: [{ before: 1, after: 2, note: sent.note, at: now, by: 'E2E faculty' }] } : i));
+      }
+      return route.fulfill({ json: path.endsWith('/scripts') ? {
+        scripts: [row('s1', 'Asha Rao', { marks: marks(), rechecks: open().length }), row('s2', 'Ben Okafor', {}), row('s3', 'Chitra Venkataraman', { unmarked: 1, marks: 4 }), row('s4', 'Dev Malhotra', { marks: 12 }), row('s5', 'Ela Nowak', { submitted_at: null, marks: null })],
+        rechecks: open().map(i => ({ script: 's1', name: 'Asha Rao', number: i.number, reason: i.recheck.reason, asked_at: now })) } : script() });
+    });
+    await page.reload();
+    await page.getByRole('tab', { name: 'Scripts 1 to recheck' }).click();
+    await expect(page.getByRole('link', { name: /Chitra Venkataraman/ })).toContainText('1 not marked yet');
+    await expect(page.getByText('Ela Nowak, since today')).toBeVisible();
+    await shots(page, 'faculty-scripts');
+
+    await page.getByRole('link', { name: 'Question 2, Asha Rao' }).click();
+    await expect(page.getByRole('heading', { name: 'Asha Rao' })).toBeVisible();
+    const second = page.getByRole('article', { name: /^Question 2/ });
+    await expect(second).toBeInViewport();
+    await expect(second).toContainText('I did name the leakage current.');
+    await expect(page.getByRole('article', { name: /^Question 1/ }).getByRole('button')).toHaveCount(0);   // the key decides
+    await expect(second.getByRole('button', { name: 'Keep 1 mark' })).toBeEnabled();
+    await shots(page, 'faculty-script');
+    await second.getByRole('combobox', { name: 'Point 3: Only a small leakage current flows' }).selectOption('1');
+    await expect(second.getByText('Together 2 out of 3')).toBeVisible();
+    await second.getByRole('textbox', { name: /A note to the student/ }).fill('You did.');
+    await second.getByRole('button', { name: 'Give 2 marks' }).click();
+    await expect(second).toContainText('Changed from 1 to 2 by E2E faculty, today');
+    expect(sent).toEqual({ points: [0, 1, 1], note: 'You did.', seen: 1 });
+    await expect(page.getByText('9 out of 12.', { exact: false })).toBeVisible();
+    await page.setViewportSize({ width: 360, height: 740 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await page.getByRole('link', { name: 'Back to the scripts' }).click();
+    await expect(page.getByText('Asked for a recheck')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  });
 });

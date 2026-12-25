@@ -441,6 +441,8 @@ export interface TestState {
   outdated: boolean;
   questions: number;
   marks: number;
+  /** Open requests to look at marks again. Only in the overview of the units. */
+  rechecks?: number;
 }
 export interface TestQuestion {
   id: string;
@@ -482,6 +484,8 @@ export interface StudentTestState {
   marks: number;
   /** Written answers without marks. When it is ready: the ones that couldn’t be marked yet. */
   unmarked: number;
+  /** Marks so far, once the report card is ready. */
+  score: number | null;
   submitted_at: string | null;
 }
 export interface StudentTest extends StudentTestState {
@@ -521,6 +525,11 @@ export interface ScriptItem {
   ms: number;
   /** Compared with the student’s own average (#215). */
   pace: 'slow' | 'quick' | null;
+  /** The student’s one request to look at the marks again (#218). */
+  recheck: { status: 'open' | 'answered'; reason: string | null } | null;
+  can_recheck: boolean;
+  /** Decisions of faculty, oldest first. `before`: null when it had no marks yet. `by`: only for faculty. */
+  changes: { before: number | null; after: number; note: string | null; at: string; by?: string }[];
 }
 export interface ScriptReport {
   script_id: string;
@@ -533,6 +542,25 @@ export interface ScriptReport {
   counts: { right: number; partly: number; wrong: number };
   topics: { topic: string; marks: number; of: number; level: 'strong' | 'fair' | 'weak' }[];
   items: ScriptItem[];
+}
+/** A script as its faculty read it, with the student’s name (#217). */
+export interface FacultyScript extends ScriptReport { script: string; name: string; email: string }
+export interface ScriptRow {
+  script: string;
+  name: string;
+  email: string;
+  started_at: string;
+  submitted_at: string | null;
+  /** null until it is handed in. */
+  marks: number | null;
+  total: number;
+  /** Written answers without marks. */
+  unmarked: number;
+  rechecks: number;
+}
+export interface ScriptList {
+  scripts: ScriptRow[];
+  rechecks: { script: string; name: string; number: number; reason: string | null; asked_at: string }[];
 }
 /** The student’s report card, or how far marking is: `marked` of `written` answers. */
 export type TestReport = { module_no: number; title: string } & (
