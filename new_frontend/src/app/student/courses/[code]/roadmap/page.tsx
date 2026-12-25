@@ -8,11 +8,11 @@ import { BookOpen, Check, ChevronsRight, ClipboardCheck, Layers, ListChecks, Loc
 import AppShell from '@/app/components/AppShell';
 import StepReward from '@/app/components/StepReward';
 import Tally from '@/app/components/Tally';
-import { Button, Empty, Loading, Notice, PageHead, Segmented } from '@/app/components/ui';
+import { Button, ButtonLink, Empty, Loading, Notice, PageHead, Segmented } from '@/app/components/ui';
 import { coursesApi } from '@/lib/api/courses';
-import type { ExamName, Roadmap, RoadmapModule, RoadmapUnit, Step } from '@/lib/api/types';
+import type { ExamName, Roadmap, RoadmapModule, RoadmapUnit, Step, StudentTestState, TestProgress } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
-import { courseHref, moduleName, rememberCourse, roadmapQuery, setUrlParams, skipUnitHref, unitCardsHref, unitHref, unitQuizHref } from '@/lib/queries';
+import { courseHref, moduleName, moduleTestHref, rememberCourse, roadmapQuery, setUrlParams, skipUnitHref, unitCardsHref, unitHref, unitQuizHref } from '@/lib/queries';
 import { usePageTitle } from '@/lib/usePageTitle';
 import styles from './Roadmap.module.css';
 
@@ -142,7 +142,7 @@ export default function RoadmapPage({ params }: { params: Promise<{ code: string
                       )}
                     </li>
                   ))}
-                  <ModuleTest module={m} />
+                  <ModuleTest code={code} module={m} />
                 </ol>
               )}
             </section>
@@ -153,14 +153,25 @@ export default function RoadmapPage({ params }: { params: Promise<{ code: string
   );
 }
 
-/** The end of a module. The test itself comes with #212. */
-function ModuleTest({ module }: { module: RoadmapModule }) {
+const TEST: Record<TestProgress, { text: (t: StudentTestState) => string; link?: string }> = {
+  locked: { text: t => (t.units_left.length === 1 ? `Locked. Finish “${t.units_left[0].title}” first.` : 'Locked. Finish every unit of this module first.') },
+  making: { text: () => 'Not ready yet. It opens here once your faculty publishes it.' },
+  open: { text: t => `${t.questions} questions, ${t.marks} marks. You take it once.`, link: 'Take the module test' },
+  in_progress: { text: () => 'You’ve started. Your answers are saved.', link: 'Go on with the test' },
+  marking: { text: () => 'Handed in. It’s being marked.', link: 'See how far it is' },
+  ready: { text: t => (t.score === null ? 'Marked.' : `${t.score} out of ${t.marks}${t.unmarked ? ' so far' : ''}.`), link: 'Open your report card' },
+};
+
+/** The end of a module: its test (#213), and later its report card (#216). */
+function ModuleTest({ code, module: { module_no, test } }: { code: string; module: RoadmapModule }) {
+  const { text, link } = TEST[test?.state ?? 'locked'];
   return (
     <li className={styles.unit}>
       <h3>Module test</h3>
-      <div className={`${styles.locked} ${styles.test}`}>
+      <div className={`${link ? '' : styles.locked} ${styles.test}`}>
         <span className={styles.dot}><ClipboardCheck size={22} aria-hidden="true" /></span>
-        <p>{module.percent === 100 ? 'Not ready yet. It opens here once your faculty publishes it.' : 'Locked. Finish every unit of this module first.'}</p>
+        <p>{test ? text(test) : 'Locked. Finish every unit of this module first.'}</p>
+        {link && <ButtonLink size="sm" variant={test?.state === 'open' || test?.state === 'in_progress' ? 'primary' : 'secondary'} href={moduleTestHref(code, module_no)}>{link}</ButtonLink>}
       </div>
     </li>
   );

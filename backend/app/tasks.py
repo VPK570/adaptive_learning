@@ -57,6 +57,11 @@ celery_app.config_from_object({
             "task": "app.tasks.reap_staging_task",
             "schedule": crontab(minute=17),
         },
+        "resume-marking": {
+            "task": "app.tasks.resume_marking_task",
+            "schedule": crontab(minute="*/10"),
+            "options": {"expires": 540},  # one waiting sweep is enough
+        },
         # End-to-end liveness: beat schedules it, a worker must consume it (#123).
         "worker-heartbeat": {
             "task": "app.tasks.heartbeat_task",
@@ -566,6 +571,63 @@ def make_unit_content_task(self, course_code: str, unit_id: str, run: str, owner
         raise
 
 
+# The same for the test of a module.
+@celery_app.task(bind=True, max_retries=INGEST_MAX_RETRIES)
+def make_module_test_task(self, course_code: str, module_no: int, run: str, owner_email: str = "") -> dict:
+    from app.llm_calls import llm_context
+    from app.module_test import fail_test, make_test
+    from app.unit_content import ContentError
+
+    async def work() -> int:
+        async with asyncio.timeout(CONTENT_TIME_LIMIT_S):
+            return await make_test(course_code, module_no, run)
+
+    try:
+        with llm_context(owner_email, course_code):
+            return {"questions": _worker_loop.run_until_complete(work())}
+    except Exception as exc:
+        _schedule_retry(self, exc)  # raises when it will run again
+        message = str(exc) if isinstance(exc, ContentError) else "The AI service didn't answer. Try again in a few minutes."
+        try:
+            _worker_loop.run_until_complete(fail_test(course_code, module_no, run, message))
+        except Exception:
+            logger.exception("Could not record that the test of module %s of %s failed", module_no, course_code)
+        raise
+
+
+# A script has a handful of written answers, each at most two short calls. Failures aren't retried here: every
+# question has its own time to be tried again, and the sweep below comes by for it.
+MARKING_TIME_LIMIT_S = 40 * 60
+
+
+@celery_app.task(bind=True)
+def mark_script_task(self, script_id: str) -> dict:
+    from app.db import get_db
+    from app.llm_calls import llm_context
+    from app.marking import mark_script
+
+    async def work() -> dict:
+        rows = await (await get_db()).query("SELECT user_id, course_code FROM type::record($id)", {"id": script_id})
+        if not rows:
+            return {}  # the student or the course is gone
+        with llm_context(rows[0]["user_id"], rows[0]["course_code"]):
+            async with asyncio.timeout(MARKING_TIME_LIMIT_S):
+                return await mark_script(script_id, str(self.request.id))
+
+    return _worker_loop.run_until_complete(work())
+
+
+@celery_app.task(name="app.tasks.resume_marking_task")
+def resume_marking_task() -> dict:
+    """Go on with marking that was interrupted, never queued, or failed a while ago."""
+    from app.marking import due_scripts
+
+    due = _worker_loop.run_until_complete(due_scripts())
+    for script_id in due:
+        mark_script_task.apply_async(kwargs={"script_id": script_id})
+    return {"scripts": len(due)}
+
+
 PERSONAL_TIME_LIMIT_S = 3 * 60
 
 
@@ -637,5 +699,6 @@ def reap_staging_on_startup(sender=None, **kwargs):
     # and a DB connection opened there would be shared with forked children.
     try:
         reap_staging_task.delay()
+        resume_marking_task.delay()
     except Exception:
-        logger.exception("Could not enqueue the staging reaper at worker startup")
+        logger.exception("Could not enqueue the staging reaper and marking at worker startup")

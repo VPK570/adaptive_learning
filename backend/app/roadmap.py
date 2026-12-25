@@ -73,7 +73,7 @@ def progress_key(user_email: str, unit_id: str) -> str:
     return hashlib.sha256(f"{user_email}|{unit_id}".encode()).hexdigest()  # as in units.save_module
 
 
-async def _with_states(course_code: str, user_email: str) -> list[dict[str, Any]]:
+async def units_with_states(course_code: str, user_email: str) -> list[dict[str, Any]]:
     """The published units in order, each with `steps`: step -> done, skipped, open or locked. A skipped
     step counts as finished, but the student can still do it, and it is done then.
 
@@ -110,7 +110,7 @@ async def _with_states(course_code: str, user_email: str) -> list[dict[str, Any]
 
 
 async def _unit_state(course_code: str, user_email: str, unit_id: str) -> dict[str, Any]:
-    unit = next((u for u in await _with_states(course_code, user_email) if str(u["id"]) == unit_id), None)
+    unit = next((u for u in await units_with_states(course_code, user_email) if str(u["id"]) == unit_id), None)
     if unit is None:
         raise LookupError(unit_id)
     return unit
@@ -178,7 +178,7 @@ async def get_roadmap(course_code: str, user_email: str) -> dict[str, Any]:
     """Every module with the student's steps, which modules each exam covers, and the student's XP and streak
     in the course. The modules of an exam that isn't confirmed are left out: they may still change."""
     modules = await course_modules(course_code)
-    units = await _with_states(course_code, user_email)
+    units = await units_with_states(course_code, user_email)
     exams = await _exams(course_code, {m["module_no"] for m in modules})
     known = {m["module_no"] for m in modules}
     for no in sorted({u["module_no"] for u in units} - known):

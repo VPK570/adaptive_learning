@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { analyticsApi } from './api/analytics';
 import { coursesApi } from './api/courses';
 import { quizApi } from './api/quiz';
+import { moduleTestApi } from '@/lib/api/moduleTest';
 import { roadmapApi } from './api/roadmap';
 import type { NoteSource, PlanItem } from './api/types';
 
@@ -144,5 +145,25 @@ export const roadmapQuery = (course: string) => ({
   queryFn: () => roadmapApi.get(course),
   staleTime: 30_000,
 });
+
+/** The module test: its cover, the booklet, and later the report card. */
+export const moduleTestHref = (course: string, moduleNo: number) => `${courseHref(course)}/module-test/${moduleNo}`;
+
+export const moduleTestQuery = (course: string, moduleNo: number) => ({
+  queryKey: ['module-test', course, moduleNo],
+  queryFn: () => moduleTestApi.get(course, moduleNo),
+});
+
+/** The module test of a course, for its faculty. */
+export const testPaperHref = (course: string, moduleNo: number) => `/faculty/course/${encodeURIComponent(course)}/module-test/${moduleNo}`;
+/** The scripts of a module test, for its faculty. */
+export const scriptsQuery = (course: string, moduleNo: number) => ({
+  queryKey: ['scripts', course, moduleNo],
+  queryFn: () => moduleTestApi.scripts(course, moduleNo),
+});
+
+/** A student's script, for its faculty (#217). */
+export const scriptHref = (course: string, moduleNo: number, script: string, question?: number) =>
+  `${testPaperHref(course, moduleNo)}/scripts/${encodeURIComponent(script)}${question ? `#question-${question}` : ''}`;
 
 export const moduleName = (m: { module_no: number; title: string }) => (m.module_no ? `Module ${m.module_no}: ${m.title}` : m.title);

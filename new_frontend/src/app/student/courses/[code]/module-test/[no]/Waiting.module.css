@@ -1,0 +1,83 @@
+.waiting {
+  display: grid;
+  justify-items: center;
+  gap: var(--s5);
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+.waiting h1 {
+  font: var(--t-display);
+}
+
+.count {
+  font: var(--t-heading);
+}
+
+.pile {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--s4);
+  padding: var(--s4) 0;
+}
+
+/* A small written page. */
+.pile li {
+  position: relative;
+  width: 68px;
+  height: 88px;
+  border: 1px solid var(--edge);
+  background:
+    linear-gradient(var(--paper), var(--paper)) 0 0 / 100% 14px no-repeat,
+    repeating-linear-gradient(transparent 0 11px, var(--rule) 11px 12px),
+    var(--paper);
+}
+
+.pile li:nth-child(odd) {
+  transform: rotate(-2.5deg);
+}
+
+.pile li:nth-child(3n + 2) {
+  transform: rotate(2deg);
+}
+
+.done svg {
+  position: absolute;
+  inset: 14px 6px auto auto;
+  width: 50px;
+}
+
+.done path {
+  stroke-dasharray: 1;
+  animation: tick 500ms ease-out;
+}
+
+/* The red pen, going over the lines. */
+.now .nib {
+  position: absolute;
+  top: 20px;
+  left: 8px;
+  width: 44px;
+  height: 3px;
+  border-radius: 2px;
+  background-color: var(--bad);
+  transform-origin: left;
+  animation: read 4.8s ease-in-out infinite;
+}
+
+@keyframes tick {
+  from { stroke-dashoffset: 1; }
+}
+
+@keyframes read {
+  0% { transform: translateY(0) scaleX(0); }
+  22% { transform: translateY(0) scaleX(1); }
+  25% { transform: translateY(24px) scaleX(0); }
+  47% { transform: translateY(24px) scaleX(1); }
+  50% { transform: translateY(48px) scaleX(0); }
+  80% { transform: translateY(48px) scaleX(0.7); }
+  100% { transform: translateY(48px) scaleX(0.7); opacity: 0; }
+}

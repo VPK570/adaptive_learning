@@ -427,6 +427,146 @@ export interface UnitContent extends ContentState { cards: UnitCard[]; questions
 /** A card has an answer, a question the rest. */
 export interface UnitItemEdit { question: string; answer?: string; options?: string[]; correct_index?: number; explanation?: string }
 
+export type TestQuestionType = 'mcq' | 'short_answer' | 'long_answer';
+export interface MarkingPoint { text: string; marks: number }
+
+/** The test at the end of a module (#212), for faculty. `missing`: units nothing is asked about; `outdated`: units changed since. */
+export interface TestState {
+  status: 'none' | 'making' | 'ready' | 'failed';
+  error: string | null;
+  published: boolean;
+  /** A student has started: only corrections are left. */
+  locked: boolean;
+  missing: string[];
+  outdated: boolean;
+  questions: number;
+  marks: number;
+  /** Open requests to look at marks again. Only in the overview of the units. */
+  rechecks?: number;
+}
+export interface TestQuestion {
+  id: string;
+  type: TestQuestionType;
+  marks: number;
+  question: string;
+  /** The model answer, or why the option is correct. */
+  answer: string;
+  topic: string;
+  unit: string | null;
+  source: NoteSource;
+  options: string[] | null;
+  correct_index: number | null;
+  points: MarkingPoint[] | null;
+  difficulty: 'easy' | 'medium' | 'hard';
+  edited: boolean;
+  cancelled: boolean;
+}
+export interface TestPaper extends TestState { module_no: number; title: string; units: number; items: TestQuestion[] }
+export interface TestQuestionEdit { question: string; answer: string; options: string[] | null; correct_index: number | null; points: MarkingPoint[] | null }
+
+/** An answer as the student has it now. */
+export interface TestAnswer { text: string; choice: number | null; flagged: boolean }
+/** `rev`: the version on the server. */
+export type SavedAnswer = TestAnswer & { rev: number };
+/** An answer to save. See lib/answerSaver.ts. */
+export type AnswerEdit = TestAnswer & { question_id: string; base_rev: number; writer: string; seq: number; ms: number };
+/** Per question: its version now, and what is stored instead if another tab has saved something newer. */
+export type SavedAnswers = Record<string, { rev: number; newer?: SavedAnswer }>;
+
+/** `making`: there is nothing to take yet. `ready`: the report card is. */
+export type TestProgress = 'locked' | 'making' | 'open' | 'in_progress' | 'marking' | 'ready';
+/** The module test for a student (#213), on the roadmap. */
+export interface StudentTestState {
+  state: TestProgress;
+  /** What still has to be done before it opens. */
+  units_left: { id: string; title: string }[];
+  questions: number;
+  marks: number;
+  /** Written answers without marks. When it is ready: the ones that couldn’t be marked yet. */
+  unmarked: number;
+  /** Marks so far, once the report card is ready. */
+  score: number | null;
+  submitted_at: string | null;
+}
+export interface StudentTest extends StudentTestState {
+  module_no: number;
+  title: string;
+  /** Once it is open: how many questions of each kind. */
+  kinds?: Partial<Record<TestQuestionType, number>>;
+  /** Only while it is being taken. */
+  script_id?: string;
+  items?: { id: string; type: TestQuestionType; marks: number; question: string; options: string[] | null }[];
+  answers?: Record<string, SavedAnswer>;
+}
+
+export type TestResult = 'right' | 'partly' | 'wrong' | 'unmarked' | 'cancelled';
+/** A question of a test that was handed in (#216). */
+export interface ScriptItem {
+  id: string;
+  number: number;
+  type: TestQuestionType;
+  question: string;
+  topic: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+  result: TestResult;
+  /** null while it isn’t marked, or when it is cancelled. */
+  marks: number | null;
+  of: number;
+  blank: boolean;
+  text: string;
+  choice: number | null;
+  options: string[] | null;
+  correct_index: number | null;
+  /** `given`: null while it isn’t marked. `evidence`: the words of the answer the marks are for, parts joined by " … ". */
+  points: { text: string; marks: number; given: number | null; evidence: string | null }[] | null;
+  /** The model answer, or why the option is correct. */
+  answer: string;
+  source: NoteSource;
+  ms: number;
+  /** Compared with the student’s own average (#215). */
+  pace: 'slow' | 'quick' | null;
+  /** The student’s one request to look at the marks again (#218). */
+  recheck: { status: 'open' | 'answered'; reason: string | null } | null;
+  can_recheck: boolean;
+  /** Decisions of faculty, oldest first. `before`: null when it had no marks yet. `by`: only for faculty. */
+  changes: { before: number | null; after: number; note: string | null; at: string; by?: string }[];
+}
+export interface ScriptReport {
+  script_id: string;
+  submitted_at: string;
+  marks: number;
+  total: number;
+  /** Answers that couldn’t be marked yet, and what they are worth. Part of `total`. */
+  unmarked: number;
+  unmarked_marks: number;
+  counts: { right: number; partly: number; wrong: number };
+  topics: { topic: string; marks: number; of: number; level: 'strong' | 'fair' | 'weak' }[];
+  items: ScriptItem[];
+}
+/** A script as its faculty read it, with the student’s name (#217). */
+export interface FacultyScript extends ScriptReport { script: string; name: string; email: string }
+export interface ScriptRow {
+  script: string;
+  name: string;
+  email: string;
+  started_at: string;
+  submitted_at: string | null;
+  /** null until it is handed in. */
+  marks: number | null;
+  total: number;
+  /** Written answers without marks. */
+  unmarked: number;
+  rechecks: number;
+}
+export interface ScriptList {
+  scripts: ScriptRow[];
+  rechecks: { script: string; name: string; number: number; reason: string | null; asked_at: string }[];
+}
+/** The student’s report card, or how far marking is: `marked` of `written` answers. */
+export type TestReport = { module_no: number; title: string } & (
+  | { state: 'marking'; written: number; marked: number }
+  | ({ state: 'ready' } & ScriptReport));
+
 export type ReportReason = 'wrong_answer' | 'ambiguous' | 'unclear' | 'not_in_notes' | 'typo' | 'other';
 /** What students reported about a card or question (#209). Nothing in it says who they are. */
 export interface ReportedItem {
@@ -489,6 +629,7 @@ export interface UnitModule {
   units: FacultyUnit[];
   topics_not_in_a_unit: string[];
   topics_without_notes: string[];
+  test: TestState;
 }
 
 export interface CourseUnits {
@@ -514,7 +655,7 @@ export interface RoadmapUnit {
   /** The one try at skipping the unit (#207): still there, or its quiz is waiting to be finished. */
   skip?: 'open' | 'started' | null;
 }
-export interface RoadmapModule { module_no: number; title: string; percent: number; units: RoadmapUnit[] }
+export interface RoadmapModule { module_no: number; title: string; percent: number; units: RoadmapUnit[]; /** null without units. */ test?: StudentTestState | null }
 /** The modules of an exam that isn't confirmed are empty. */
 export interface Roadmap {
   modules: RoadmapModule[];

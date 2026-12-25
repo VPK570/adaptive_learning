@@ -449,12 +449,13 @@ A roadmap unit and the pages to read in it, in order. Students get published uni
 
 **`GET /courses/{course_code}/roadmap`**
 
-Students only: every module with its published units, which modules each exam covers, and the student's XP and streak in the course. A step is `done`, `skipped`, `open` or `locked`; a skipped step counts as finished, but can still be done. `skipped` on the unit: it was skipped and not studied since. `skip` is the student's one try at skipping it: `open`, `started` (its quiz can be finished) or `null`. The modules of an exam that isn't confirmed are left empty.
+Students only: every module with its published units, which modules each exam covers, and the student's XP and streak in the course. A step is `done`, `skipped`, `open` or `locked`; a skipped step counts as finished, but can still be done. `skipped` on the unit: it was skipped and not studied since. `skip` is the student's one try at skipping it: `open`, `started` (its quiz can be finished) or `null`. The modules of an exam that isn't confirmed are left empty. `test` is the module test, `null` for a module without units. Its `state` is `locked` (`units_left` says what has to be done), `making` (nothing to take yet), `open`, `in_progress`, `marking` (handed in) or `ready` (the report card is). `unmarked` is the number of written answers without marks; once `ready` these are ones whose marking failed and is tried again.
 
 ```json
 {"modules": [{"module_no": 1, "title": "Diodes", "percent": 33, "units": [
    {"id": "unit:abc", "title": "Junctions", "topics": ["Junctions"],
-    "steps": {"read": "done", "flashcards": "open", "quiz": "locked"}, "skipped": false, "skip": "open"}]}],
+    "steps": {"read": "done", "flashcards": "open", "quiz": "locked"}, "skipped": false, "skip": "open"}],
+   "test": {"state": "locked", "units_left": [{"id": "unit:abc", "title": "Junctions"}], "questions": 0, "marks": 0, "unmarked": 0, "score": null, "submitted_at": null}}],
  "exams": [{"name": "CAT1", "modules": [1, 2], "confirmed": true}],
  "rewards": {"xp_total": 135, "streak_days": 4, "active_today": true}}
 ```
@@ -531,6 +532,71 @@ Replace a module's units, in the given order. `id: null` makes a new unit. Progr
 **`POST /courses/{course_code}/modules/{module_no}/publish`**
 
 Show a module's units to students, and make cards and a quiz in the background for those that have none. `422` if there are none or one has no pages to read.
+
+**`GET` / `POST /courses/{course_code}/modules/{module_no}/test/paper`**
+
+Faculty (own courses) and admins: the test at the end of a module, the same for every student, with its model answers and marking points. `status` is `none`, `making`, `ready` or `failed` (with an `error`); `published`; `locked`: a student has started; `missing`: units nothing is asked about; `outdated`: units were changed since. `POST` writes the test in the background, or writes it again (`202`); it then has to be published anew. All calls below return the same.
+
+```json
+{"status": "ready", "error": null, "published": false, "locked": false, "missing": [], "outdated": false,
+ "module_no": 1, "title": "Diodes", "units": 2, "questions": 9, "marks": 20, "items": [
+   {"id": "4f…", "type": "short_answer", "marks": 3, "question": "...", "answer": "the model answer", "unit": "Junctions", "topic": "PN junction",
+    "points": [{"text": "...", "marks": 1}], "options": null, "correct_index": null, "difficulty": "medium",
+    "source": {"document_id": "...", "document": "Notes.pdf", "page": 4}, "edited": false, "cancelled": false}]}
+```
+
+**`POST .../test/paper/publish`**, **`.../unpublish`**, **`PUT` / `DELETE .../test/paper/questions/{id}`**, **`POST .../questions/{id}/remake`**
+
+Before the first student starts: publish the test or take it back, and change, remove or replace a question. A written question is worth the sum of its `points`. `422` if a unit or a kind of question would be left without questions, and for all of these once the test is locked.
+
+**`POST .../test/paper/questions/{id}/key`** and **`.../cancel`**
+
+Once a student has started: make another option the correct one (`{"correct_index": 2}`), or cancel a question. Both count for every student, also those who have handed in.
+
+**`GET /courses/{course_code}/modules/{module_no}/test`**, **`POST .../test/start`**
+
+Students only: the module test, with the fields of `test` on the roadmap plus `module_no`, `title` and, once it is open, `kinds` (how many questions of each type). `start` begins it, or goes on with it: `403` until every unit of the module is done or skipped. The questions are only there while it is `in_progress`, as `items` (`id`, `type`, `marks`, `question`, `options`) with `script_id` and the saved `answers` by question id (`text`, `choice`, `flagged`, `rev`). There is never a key, model answer, marking point, topic or source in this.
+
+**`PUT .../test/answers`**, **`POST .../test/submit`**
+
+Students only: save answers, or hand the test in with those that weren't saved yet.
+
+```json
+{"answers": [{"question_id": "4f…", "text": "...", "choice": null, "flagged": false,
+              "base_rev": 3, "writer": "tab id", "seq": 12, "ms": 81000}]}
+```
+
+`base_rev` is the version (`rev`) the answer is based on; `writer` names the browser tab, `seq` counts its changes and `ms` is the time this tab has spent on the question so far. Both return `saved`: per question its `rev`, and `newer`, the stored answer, if this one was older and wasn't taken. With such a conflict `submit` doesn't hand in (`"submitted": false`). Handing in twice is harmless; `step_reward` is what it earned, once. `403` before starting, `409` for saving after it was handed in.
+
+**`GET .../test/report`**
+
+Students only, their own report card: `403` before handing in. While written answers are being marked it is `{"state": "marking", "written": 3, "marked": 1}`, then `"state": "ready"` with everything below. `marks` is the sum of the questions' marks. An answer that couldn't be marked yet is `unmarked`, with `marks: null`; `unmarked_marks` says how much of `total` that is.
+
+```json
+{"state": "ready", "module_no": 1, "title": "Diodes", "script_id": "test_script:…", "submitted_at": "...",
+ "marks": 14, "total": 20, "unmarked": 0, "unmarked_marks": 0, "counts": {"right": 5, "partly": 2, "wrong": 2},
+ "topics": [{"topic": "PN junction", "marks": 6, "of": 7, "level": "strong"}],
+ "items": [{"id": "4f…", "number": 7, "type": "short_answer", "question": "...", "topic": "...", "difficulty": "medium",
+   "result": "partly", "marks": 2, "of": 3, "blank": false, "text": "the student's answer", "choice": null, "options": null, "correct_index": null,
+   "points": [{"text": "...", "marks": 1, "given": 1, "evidence": "words from the answer"}],
+   "answer": "the model answer", "source": {"document": "Notes.pdf", "page": 4}, "ms": 93000, "pace": "slow"}]}
+```
+
+`result` is `right`, `partly`, `wrong`, `unmarked` or `cancelled`; a topic's `level` is `strong` (70% or more), `fair` or `weak` (under 50%); `pace` is `slow`, `quick` or `null`.
+
+Written questions also say whether marks were looked at again: `recheck` (`{"status": "open" | "answered", "reason": "..."}` or `null`), `can_recheck`, and `changes`, faculty's decisions with `before`, `after`, `note` and `at`.
+
+**`POST .../test/report/questions/{question_id}/recheck`** `{"reason": "optional, up to 500 characters"}`
+
+Ask faculty to look at a written answer again, once per question; asking twice keeps the first request. `422` for multiple choice, blank answers, full marks and answers that aren't marked yet. Answers with the report card.
+
+**`GET .../test/scripts`**, **`GET .../test/scripts/{script}`**
+
+For the course's own faculty and admins; the only endpoints that show what a named student did. The list has `scripts` (open requests first; `marks` is `null` until handed in) and `rechecks`, the open requests with the question's number and the reason. A single script is the report card plus `name`, `email`, and `by` in `changes`. `404` until it is handed in.
+
+**`PUT .../test/scripts/{script}/questions/{question_id}`** `{"points": [1, 0, 2], "note": "optional", "seen": 2}`
+
+Faculty's decision on a written answer: marks per marking point, each from 0 to the point's marks. The same marks as before keep them. It answers an open request, also works without one, and marks an answer whose marking failed. `seen` is the marks on screen (`null` when there were none); `422` when somebody has changed them meanwhile. Answers with the script. Wrong keys of multiple choice questions are corrected on the paper, for everyone.
 
 **`GET /courses/{course_code}/exams`** and **`PUT /courses/{course_code}/exams/{name}`**
 

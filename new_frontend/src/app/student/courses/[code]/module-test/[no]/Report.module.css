@@ -1,0 +1,244 @@
+/* A teacher's report: one sheet, black ink and a red pen. */
+.card {
+  display: grid;
+  gap: var(--s7);
+  width: 100%;
+  max-width: 1000px;
+  margin: 0 auto;
+}
+
+.card section > p {
+  max-width: 72ch;
+  color: var(--ink-2);
+}
+
+.card h2 {
+  margin-bottom: var(--s3);
+  font: var(--t-title);
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s5) var(--s7);
+}
+
+.head > div {
+  flex: 1 1 300px;
+  min-width: 0;
+}
+
+.head h1 {
+  font: 600 clamp(2rem, 1.5rem + 2vw, 3rem)/1.1 var(--font-read);
+}
+
+.sub {
+  margin-top: var(--s2);
+  color: var(--ink-2);
+}
+
+/* Written across the top in pen. */
+.remark {
+  max-width: 34ch;
+  margin-top: var(--s5);
+  color: var(--bad);
+  font: italic 400 1.375rem/1.45 var(--font-read);
+  transform: rotate(-1.2deg);
+  transform-origin: left;
+}
+
+.total {
+  position: relative;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  width: 176px;
+  height: 160px;
+  margin: 0 var(--s4) 0 auto;
+  color: var(--bad);
+  transform: rotate(-3deg);
+}
+
+.total strong {
+  font: italic 600 4.25rem/1 var(--font-read);
+}
+
+.total span {
+  font: italic 500 1.125rem/1.3 var(--font-read);
+}
+
+.ring {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  stroke: var(--bad);
+  stroke-width: 0.7;
+}
+
+.ring path {
+  stroke-dasharray: 1;
+}
+
+/* ── The marks table ── */
+.table {
+  display: flex;
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
+  border-top: 1px solid var(--edge);
+  border-left: 1px solid var(--edge);
+}
+
+.table li {
+  border-right: 1px solid var(--edge);
+  border-bottom: 1px solid var(--edge);
+}
+
+.table a,
+.table div {
+  display: grid;
+  justify-items: center;
+  min-width: 52px;
+}
+
+.table a:hover {
+  background-color: var(--paper-press);
+}
+
+.table span {
+  width: 100%;
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--rule);
+  background-color: var(--paper-sunk);
+  color: var(--ink-2);
+  font: var(--t-small);
+  text-align: center;
+}
+
+.table strong {
+  padding: 6px 8px;
+  color: var(--bad);
+  font: italic 600 1.375rem/1.2 var(--font-read);
+}
+
+.table .unmarked strong,
+.table .cancelled strong {
+  color: var(--ink-2);
+}
+
+.sum div {
+  min-width: 76px;
+}
+
+.table .sum strong {
+  text-decoration: underline double;
+  text-underline-offset: 4px;
+}
+
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
+  margin-top: var(--s4);
+  font: var(--t-strong);
+}
+
+.counts li {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.counts svg {
+  width: 20px;
+}
+
+.counts .partlyPen {
+  stroke-dasharray: 0.09 0.15;
+}
+
+/* ── Topics and time ── */
+.topics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--s5);
+}
+
+.topics dt {
+  margin-bottom: var(--s2);
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.topics dd {
+  padding: 4px 0;
+  font: var(--t-read);
+  overflow-wrap: anywhere;
+}
+
+.topics dd > span:last-child {
+  color: var(--ink-2);
+  font: var(--t-small);
+  white-space: nowrap;
+}
+
+.time {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s3);
+}
+
+.time a {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.answers {
+  margin-top: var(--s5);
+}
+
+/* A slip tucked into the margin. */
+.slip {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1.5px dashed var(--edge);
+}
+
+.slip label {
+  display: grid;
+  gap: var(--s2);
+}
+
+.slip > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+/* ── New marks: the pen goes round the total ── */
+.fresh .ring path {
+  animation: draw 900ms ease-out 350ms backwards;
+}
+
+.fresh .remark {
+  animation: write 700ms ease-out 1150ms backwards;
+}
+
+@keyframes draw {
+  from { stroke-dashoffset: 1; }
+}
+
+@keyframes write {
+  from { clip-path: inset(-10% 100% -10% 0); }
+  to { clip-path: inset(-10% 0 -10% 0); }
+}
+
+@media (max-width: 520px) {
+  .total {
+    margin: var(--s3) auto 0;
+  }
+}

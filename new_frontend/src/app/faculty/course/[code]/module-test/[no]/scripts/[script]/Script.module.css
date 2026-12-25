@@ -1,0 +1,96 @@
+.script {
+  display: grid;
+  gap: var(--s5);
+  max-width: 1000px;
+}
+
+.index {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.index a {
+  display: grid;
+  grid-auto-flow: column;
+  place-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  color: var(--ink);
+  font: var(--t-strong);
+  text-decoration: none;
+}
+
+.index a:hover {
+  background-color: var(--paper-press);
+}
+
+.index .asked {
+  border: 2px solid var(--warn);
+  color: var(--warn);
+}
+
+.where {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.turn {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+
+.decision,
+.decision fieldset {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+  border: 0;
+}
+
+.decision {
+  padding: var(--s3);
+  border: 1.5px solid var(--edge);
+}
+
+.decision legend {
+  margin-bottom: var(--s2);
+  font: var(--t-label);
+}
+
+.decision label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+
+.decision select {
+  width: auto;
+}
+
+.decision .note {
+  display: grid;
+  justify-content: stretch;
+}
+
+.reason {
+  padding-left: var(--s3);
+  border-left: 3px solid var(--warn);
+}
+
+.reason p + p {
+  font: italic 400 1.0625rem/1.5 var(--font-read);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}

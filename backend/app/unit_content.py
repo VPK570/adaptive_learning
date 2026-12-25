@@ -48,7 +48,7 @@ def basis_of(unit: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps([sorted(unit["topics"]), sorted(pages)]).encode()).hexdigest()
 
 
-async def _passages(course_code: str, unit: dict[str, Any]) -> list[dict[str, Any]]:
+async def unit_passages(course_code: str, unit: dict[str, Any]) -> list[dict[str, Any]]:
     """The text of the unit's pages in reading order. Descriptions of pictures only when there is no text."""
     documents = await readable_documents(course_code)
     ranges = []
@@ -120,6 +120,13 @@ MATERIALS:
         items = _clean_cards(result, extra=("source", "quote"))
     else:
         items = _valid_questions(result)
+    return (await place_items(items, unit, passages, course_code, levels, avoid))[:count]
+
+
+async def place_items(items: list[dict], unit: dict, passages: list[dict], course_code: str,
+                      levels: tuple[int, ...], avoid: list[str]) -> list[dict]:
+    """The generated items that are new and have a place in the notes, those with a quote first. Each gets the
+    topic of the passage it is based on, which is always one of the unit's own."""
     topics = {t.strip().casefold(): t for t in unit["topics"]}
     for item in items:
         about = passage_of(item, passages) or {}
@@ -132,7 +139,7 @@ MATERIALS:
         if item.get("source") and key not in seen:
             seen.add(key)
             placed.append(item)
-    return sorted(placed, key=lambda item: "quote" not in item["source"])[:count]
+    return sorted(placed, key=lambda item: "quote" not in item["source"])
 
 
 def _row(item: dict, kind: str) -> dict[str, Any]:
@@ -145,7 +152,7 @@ def _row(item: dict, kind: str) -> dict[str, Any]:
 
 
 async def _write_items(course_code: str, unit: dict) -> list[dict[str, Any]]:
-    passages = await _passages(course_code, unit)
+    passages = await unit_passages(course_code, unit)
     if not passages:
         raise ContentError("The pages of this unit have no text to make cards and questions from")
     made: list[dict[str, Any]] = []
@@ -291,7 +298,8 @@ async def waiting(course_code: str, unit_id: str) -> dict[str, Any]:
     return {"status": "failed" if not state or state["status"] == "failed" else "making"}
 
 
-def _difficulty(bloom_level: int) -> str:
+def difficulty(bloom_level: int) -> str:
+    """Easy, medium or hard: what a Bloom level is called in units and module tests."""
     return next(name for name, levels in DIFFICULTIES if bloom_level in levels)
 
 
@@ -301,7 +309,7 @@ def shown_item(row: dict[str, Any]) -> dict[str, Any]:
     if row["kind"] == "card":
         return {**out, "answer": row["answer"], "round": row["round"]}
     return {**out, "options": row["options"], "correct_index": row["correct_index"],
-            "explanation": row.get("explanation") or "", "difficulty": _difficulty(row["bloom_level"])}
+            "explanation": row.get("explanation") or "", "difficulty": difficulty(row["bloom_level"])}
 
 
 async def faculty_content(unit: dict[str, Any]) -> dict[str, Any]:
@@ -373,7 +381,7 @@ async def remake_item(course_code: str, unit: dict[str, Any], item_id: str) -> N
     """Another card or question in place of this one, at the same level."""
     unit_id = str(unit["id"])
     row = await _item(unit_id, item_id)
-    passages = await _passages(course_code, unit)
+    passages = await unit_passages(course_code, unit)
     if not passages:
         raise ContentError("The pages of this unit have no text to make it from")
     levels = (1, 2, 3) if row["kind"] == "card" else next(ls for _, ls in DIFFICULTIES if row["bloom_level"] in ls)

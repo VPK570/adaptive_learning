@@ -7,9 +7,12 @@ from app.auth import require_role
 from app.courses import ensure_course_access
 from app.item_reports import dismiss_reports, my_reports, report_item, reported_items
 from app.llm_calls import bind_llm_context
-from app.roadmap import StepLockedError, finish_step, get_exams, get_roadmap, require_step, set_exam
+from app.module_test import course_tests, summary
+from app.roadmap import StepLockedError, finish_step, get_exams, get_roadmap, published_units, require_step, set_exam
 from app.routers.quiz import start_skip_quiz, start_unit_quiz
 from app.schemas import CardRating, ExamPortions, ItemReport, ModuleUnits, NextLap, UnitItemEdit
+from app.script import module_tests
+from app.script_review import open_rechecks
 from app.unit_cards import get_cards, next_lap, rate_card
 from app.unit_content import (
     ContentError,
@@ -40,6 +43,17 @@ async def _course(course_code: str, user: dict) -> str:
     return course_code
 
 
+async def _units(course_code: str) -> dict:
+    """The units, with how far the test of each module is."""
+    units, tests = await faculty_units(course_code), await course_tests(course_code)
+    published, rechecks = await published_units(course_code), await open_rechecks(course_code, tests)
+    for module in units["modules"]:
+        no = module["module_no"]
+        module["test"] = summary(tests.get(no), [u for u in published if u["module_no"] == no])
+        module["test"]["rechecks"] = rechecks.get(no, 0)
+    return units
+
+
 async def _changed(course_code: str, change, user: dict) -> dict:
     """Await a change to the units and answer with all of them. Units that are published now get their
     cards and quiz made in the background."""
@@ -50,12 +64,12 @@ async def _changed(course_code: str, change, user: dict) -> dict:
     except UnitError as e:
         raise HTTPException(422, str(e)) from e
     await queue_missing(course_code, user["email"])
-    return await faculty_units(course_code)
+    return await _units(course_code)
 
 
 @router.get("/courses/{course_code}/units")
 async def list_units(course_code: str, user: dict = Depends(staff)):
-    return await faculty_units(await _course(course_code, user))
+    return await _units(await _course(course_code, user))
 
 
 @router.post("/courses/{course_code}/units/split")
@@ -185,9 +199,14 @@ async def save_exam(course_code: str, name: Literal["CAT1", "CAT2", "FAT"], body
     return await get_exams(course_code)
 
 
+async def _roadmap(course_code: str, user_email: str) -> dict:
+    out, tests = await get_roadmap(course_code, user_email), await module_tests(course_code, user_email)
+    return {**out, "modules": [{**m, "test": tests.get(m["module_no"])} for m in out["modules"]]}
+
+
 @router.get("/courses/{course_code}/roadmap")
 async def roadmap(course_code: str, user: dict = Depends(require_role("student"))):
-    return await get_roadmap(await _course(course_code, user), user["email"])
+    return await _roadmap(await _course(course_code, user), user["email"])
 
 
 async def _step(work):
@@ -204,7 +223,7 @@ async def _step(work):
 async def done_reading(course_code: str, unit_id: str, user: dict = Depends(student)):
     course_code = await _course(course_code, user)
     reward = await _step(finish_step(course_code, user["email"], unit_id, "read"))
-    return {**await get_roadmap(course_code, user["email"]), "step_reward": reward}
+    return {**await _roadmap(course_code, user["email"]), "step_reward": reward}
 
 
 @router.get("/courses/{course_code}/units/{unit_id}/flashcards")

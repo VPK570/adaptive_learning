@@ -176,6 +176,20 @@
   background-color: var(--paper);
 }
 
+/* The last sheet of the module. */
+.test {
+  display: grid;
+  justify-items: start;
+  gap: var(--s2);
+  padding: var(--s4);
+  border-left: 4px double var(--edge);
+  background-color: var(--paper-sunk);
+}
+
+.test h4 {
+  font: var(--t-strong);
+}
+
 .preview {
   height: 65vh;
 }

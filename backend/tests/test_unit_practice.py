@@ -46,6 +46,7 @@ async def api(surreal_db, make_user, monkeypatch, no_background_content):
     users = {e: await make_user(e) for e in (ME, OTHER, OUTSIDER)}
     users["prof"] = await make_user("prof@test.com", "faculty")
     users["stranger"] = await make_user("stranger@test.com", "faculty")
+    users["admin"] = await make_user("boss@test.com", "admin")
     await create_course("A101", "A", "d", owner_email="prof@test.com")
     for student in (ME, OTHER):
         await set_enrollments(student, ["A101"], assigned_by="boss@test.com")

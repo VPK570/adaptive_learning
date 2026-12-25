@@ -5,13 +5,13 @@ import { useMutation } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, Eye, Plus, Trash2 } from 'lucide-react';
 import Modal from '@/app/components/Modal';
 import { useToast } from '@/app/components/ToastContext';
-import { Button, Empty, Loading, Notice, Tag } from '@/app/components/ui';
+import { Button, ButtonLink, Empty, Loading, Notice, Tag } from '@/app/components/ui';
 import PdfPages from '@/app/student/courses/[code]/read/PdfPages';
 import { usePdfPages } from '@/app/student/courses/[code]/read/usePdfPages';
 import { roadmapApi } from '@/lib/api/roadmap';
 import type { CourseUnits, PageRange, UnitEdit, UnitModule } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
-import { moduleName } from '@/lib/queries';
+import { moduleName, testPaperHref } from '@/lib/queries';
 import { mergeWithNext, moveTopic, swap } from '@/lib/units';
 import UnitContent, { ContentTag } from './UnitContent';
 import styles from './RoadmapPanel.module.css';
@@ -148,6 +148,8 @@ export default function ModuleUnits({ courseCode, module, course, onSaved }: {
         </div>
       )}
 
+      {module.test && module.units.some(u => u.status === 'published') && <TestRow courseCode={courseCode} module={module} />}
+
       <Modal
         isOpen={warning}
         onClose={() => setWarning(false)}
@@ -170,6 +172,27 @@ export default function ModuleUnits({ courseCode, module, course, onSaved }: {
         {preview && <PagePreview pages={preview.pages} documents={course.documents} />}
       </Modal>
     </section>
+  );
+}
+
+/** The test at the end of the module, which has a page of its own. */
+function TestRow({ courseCode, module }: { courseCode: string; module: UnitModule }) {
+  const { status, published, locked, missing, questions, marks, rechecks } = module.test;
+  const state = status === 'making' ? <Tag>Being made…</Tag>
+    : status === 'failed' ? <Tag tone="bad">Couldn’t be made</Tag>
+    : status === 'none' ? <Tag tone="warn">Not made yet</Tag>
+    : missing.length && !locked ? <Tag tone="warn">Doesn’t cover every unit</Tag>
+    : published ? <Tag tone="good">Published</Tag> : <Tag tone="warn">Draft</Tag>;
+  return (
+    <div className={styles.test}>
+      <div className={styles.row}>
+        <h4>Module test</h4>
+        {state}
+      </div>
+      <p className={styles.hint}>{status === 'ready' ? `${questions} questions, ${marks} marks.` : 'Multiple choice, short and long answers on every unit, the same for everyone.'}</p>
+      <ButtonLink size="sm" href={testPaperHref(courseCode, module.module_no)}>{status === 'ready' ? 'Open the test' : 'Go to the test'}</ButtonLink>
+      {locked && <ButtonLink size="sm" href={`${testPaperHref(courseCode, module.module_no)}?tab=scripts`}>{rechecks ? `Scripts, ${rechecks} to recheck` : 'Scripts'}</ButtonLink>}
+    </div>
   );
 }
 

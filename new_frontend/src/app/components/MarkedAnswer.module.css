@@ -1,0 +1,222 @@
+/* A page of an answer book: writing on the left, the marker's margin on the right. */
+.page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 300px);
+  border-top: 1px solid var(--rule);
+  scroll-margin-top: var(--s4);
+}
+
+.page:focus {
+  outline: none;
+}
+
+.page:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.work,
+.margin {
+  display: grid;
+  align-content: start;
+  gap: var(--s4);
+  min-width: 0;
+  padding: var(--s5) 0;
+  overflow-wrap: anywhere;
+}
+
+.work {
+  justify-items: start;
+  padding-right: var(--s5);
+}
+
+.margin {
+  gap: var(--s3);
+  padding-left: var(--s4);
+  border-left: 4px double var(--edge);
+  font: var(--t-small);
+}
+
+.work h3 {
+  display: flex;
+  gap: var(--s2);
+  font: var(--t-question);
+}
+
+.work h3 > :last-child {
+  min-width: 0;
+}
+
+.number {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── The answer ── */
+.written,
+.options,
+.model {
+  width: 100%;
+}
+
+.lines {
+  --line: 2.1rem;
+  min-height: calc(2 * var(--line));
+  background: repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--rule) calc(var(--line) - 1px) var(--line));
+  font: 400 1.125rem/2.1rem var(--font-read);
+  white-space: pre-wrap;
+}
+
+.earned {
+  text-decoration: underline 2.5px var(--good);
+  text-underline-offset: 5px;
+  text-decoration-skip-ink: none;
+}
+
+.earned sup {
+  display: inline-block;
+  min-width: 1.35rem;
+  margin: 0 1px 0 3px;
+  border: 1.5px solid var(--good);
+  border-radius: 50%;
+  color: var(--good);
+  font: 700 0.75rem/1.2rem var(--font-ui);
+  text-align: center;
+}
+
+.blank {
+  color: var(--ink-2);
+  font: italic 400 1.0625rem/1.68 var(--font-read);
+}
+
+.options {
+  display: grid;
+  gap: var(--s1);
+}
+
+.options li {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: 36px;
+  font: var(--t-read);
+}
+
+.options li > span:nth-child(2) {
+  min-width: 0;
+}
+
+.correct {
+  color: var(--good);
+  font-weight: 600;
+}
+
+.letter {
+  position: relative;
+  flex-shrink: 0;
+  width: 26px;
+  text-align: center;
+}
+
+.letter .ring {
+  position: absolute;
+  inset: 2px 0 auto 0;
+  stroke: var(--ink);
+}
+
+.sign {
+  flex-shrink: 0;
+  width: 18px;
+}
+
+.model {
+  padding-left: var(--s3);
+  border-left: 3px solid var(--good);
+}
+
+.label {
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+/* ── The margin, in red pen ── */
+.marks {
+  color: var(--ink-2);
+}
+
+.marks strong,
+.open {
+  color: var(--bad);
+  font: italic 600 2.25rem/1 var(--font-read);
+}
+
+.open {
+  color: var(--ink-2);
+}
+
+/* The old marks, crossed out by hand. */
+.marks del {
+  display: inline-block;
+  margin-right: var(--s1);
+  padding: 0 6px;
+  background: linear-gradient(to top right, transparent 46%, var(--bad) 46% 54%, transparent 54%);
+  color: var(--ink-2);
+  font: italic 600 1.625rem/1 var(--font-read);
+  text-decoration: none;
+}
+
+.change {
+  display: grid;
+  gap: var(--s1);
+}
+
+.none {
+  font: var(--t-strong);
+}
+
+.points {
+  display: grid;
+  gap: var(--s2);
+}
+
+.points li {
+  display: flex;
+  gap: var(--s2);
+}
+
+.point {
+  font-weight: 700;
+}
+
+.worth {
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.dot {
+  display: block;
+  width: 12px;
+  height: 12px;
+  margin: 4px 3px;
+  border: 1.5px dashed var(--edge);
+  border-radius: 50%;
+}
+
+.note {
+  font: italic 400 1rem/1.5 var(--font-read);
+}
+
+@media (max-width: 760px) {
+  .page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .work {
+    padding-right: 0;
+  }
+
+  .margin {
+    margin-bottom: var(--s5);
+    padding-block: 0;
+  }
+}
