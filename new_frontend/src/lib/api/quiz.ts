@@ -1,5 +1,5 @@
 import { api } from './client';
-import type { AnswerResult, GeneratedQuiz, QuizQuestion, QuizRequest, ReviewQueue, SaveQuizRequest, SaveQuizResponse, SavedQuiz } from './types';
+import type { AnswerResult, GeneratedQuiz, QuizQuestion, QuizRequest, QuizResult, ReviewQueue, SaveQuizRequest, SaveQuizResponse, SavedQuiz } from './types';
 
 // Generation can take well over a minute for 20 questions; the default client timeout is shorter.
 const GENERATE_TIMEOUT_MS = 150_000;
@@ -21,6 +21,8 @@ export interface OpenQuizSummary {
   adaptive: boolean;
   /** A repeat of a saved quiz, not a first attempt. */
   retake?: boolean;
+  /** Can skip a unit (#207). */
+  skip?: boolean;
   reason?: string | null;
   bloom_levels?: number[];
   answered: number;
@@ -57,6 +59,8 @@ export const quizApi = {
   listSaved: (course: string) => api.get<SavedQuizSummary[]>('/quiz/saved', { params: { course } }).then(r => r.data),
   /** Questions of a saved quiz (no answer key), for a read-only preview. */
   getSaved: (id: string) => api.get<SavedQuizQuestions>(`/quiz/saved/${encodeURIComponent(id)}`).then(r => r.data),
+  /** The results of a quiz that was handed in, with the answers. */
+  getResult: (id: string) => api.get<QuizResult>(`/quiz/saved/${encodeURIComponent(id)}/result`).then(r => r.data),
   /** Start a retake: a fresh server-side attempt whose answers lock like a first attempt's. */
   startRetake: (id: string) =>
     api.post<SavedQuizQuestions>(`/quiz/saved/${encodeURIComponent(id)}/retake`).then(r => r.data),

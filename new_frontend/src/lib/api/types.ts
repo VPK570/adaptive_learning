@@ -191,6 +191,18 @@ export interface SaveQuizResponse {
   /** Mean time per answered question in ms; null when no times were recorded. */
   avg_latency_ms?: number | null;
   rewards?: RewardSummary | null;
+  /** Only for the quiz that can skip a unit (#207): did it, and how many right answers that takes. */
+  skip?: SkipResult | null;
+}
+
+export interface SkipResult { passed: boolean; needed: number }
+
+/** A quiz that was handed in, to look at again. */
+export interface QuizResult extends Omit<SaveQuizResponse, 'status' | 'rewards'> {
+  id: string;
+  course_code: string;
+  topic: string;
+  bloom_levels: number[];
 }
 
 export interface ReviewTopic {
@@ -417,7 +429,7 @@ export interface UnitCardsRun {
   lap: number;
   round: 1 | 2;
   redo: boolean;
-  cards: { question: string; answer: string }[];
+  cards: RoundCard[];
   /** Known or not, for the cards rated so far. */
   results: boolean[];
   /** Cards to redo, once the lap is over. */
@@ -426,7 +438,26 @@ export interface UnitCardsRun {
   round_2: { wrong: number; new: number } | null;
   /** Both rounds are over and the quiz is open. */
   finished: boolean;
+  /** Once finished. A redo doesn't change it. */
+  scoreboard: Scoreboard | null;
 }
+export interface RoundCard {
+  question: string;
+  answer: string;
+  /** Title of the earlier unit this old mistake is from (#208). */
+  from_unit: string | null;
+  /** Only once the card is rated. */
+  source: NoteSource | null;
+}
+export interface ScoredCard extends RoundCard {
+  topic: string;
+  /** Known in round 1 and in round 2; null when the card wasn't in it. */
+  rounds: (boolean | null)[];
+  result: 'right' | 'corrected' | 'wrong';
+  /** Still wrong after round 2, but right when the student went over it again. */
+  redone: boolean;
+}
+export interface Scoreboard { cards: ScoredCard[]; ms: number }
 export type UnitCards = UnitCardsRun | { status: 'making' | 'failed'; unit: { id: string; title: string } };
 
 export interface UnitModule {
@@ -449,7 +480,17 @@ export interface Exam { name: ExamName; modules: number[]; confirmed: boolean }
 export interface Exams { modules: { module_no: number; title: string }[]; exams: Exam[] }
 
 export type Step = 'read' | 'flashcards' | 'quiz';
-export interface RoadmapUnit { id: string; title: string; topics: string[]; steps: Record<Step, 'done' | 'open' | 'locked'> }
+export interface RoadmapUnit {
+  id: string;
+  title: string;
+  topics: string[];
+  /** A skipped step counts as finished, but can still be done. */
+  steps: Record<Step, 'done' | 'skipped' | 'open' | 'locked'>;
+  /** Skipped and not studied since. */
+  skipped?: boolean;
+  /** The one try at skipping the unit (#207): still there, or its quiz is waiting to be finished. */
+  skip?: 'open' | 'started' | null;
+}
 export interface RoadmapModule { module_no: number; title: string; percent: number; units: RoadmapUnit[] }
 /** The modules of an exam that isn't confirmed are empty. */
 export interface Roadmap { modules: RoadmapModule[]; exams: Exam[] }

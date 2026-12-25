@@ -36,7 +36,7 @@ export const roadmapApi = {
   /** Round 2, or with `redo` the wrong cards of the lap that was just finished. */
   nextCards: (code: string, unitId: string, after: number, redo: boolean) =>
     api.post<UnitCardsRun>(`${unit(code, unitId)}/flashcards/next`, { after, redo }).then(r => r.data),
-  /** The quiz of a unit: the one left open, or a new attempt. */
-  startQuiz: (code: string, unitId: string) =>
-    api.post<({ status: 'ready' } & OpenQuiz) | { status: 'making' | 'failed' }>(`${unit(code, unitId)}/quiz`).then(r => r.data),
+  /** The quiz of a unit: the one left open, or a new attempt. With `skip` the one that can skip the unit. */
+  startQuiz: (code: string, unitId: string, skip = false) =>
+    api.post<({ status: 'ready' } & OpenQuiz) | { status: 'making' | 'failed' }>(`${unit(code, unitId)}/${skip ? 'skip' : 'quiz'}`).then(r => r.data),
 };

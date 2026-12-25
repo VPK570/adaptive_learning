@@ -1,0 +1,19 @@
+.pen {
+  display: block;
+  width: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: var(--good);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cross {
+  stroke: var(--bad);
+}
+
+.loop,
+.ring {
+  stroke-width: 1.8;
+}

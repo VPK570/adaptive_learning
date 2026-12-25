@@ -1,0 +1,154 @@
+/* A paper slip torn off a pad: perforated along the top. */
+.slip {
+  display: grid;
+  gap: var(--s4);
+  width: 100%;
+  max-width: 460px;
+  padding: var(--s6) var(--s5) var(--s5);
+  border: 1px solid var(--edge);
+  border-top: 3px dotted var(--edge);
+  background-color: var(--paper-sunk);
+}
+
+.unit {
+  padding-bottom: var(--s2);
+  border-bottom: 1px solid var(--edge);
+  font: var(--t-question);
+  overflow-wrap: anywhere;
+}
+
+.steps {
+  list-style: none;
+  display: grid;
+  gap: var(--s3);
+  font: var(--t-read);
+}
+
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
+.box {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: 1.5px solid var(--edge);
+  border-radius: 4px;
+}
+
+.box svg {
+  width: 26px;
+  margin: -6px 0 0 -1px;
+}
+
+.skipped {
+  color: var(--ink-2);
+}
+
+.skipped s {
+  text-decoration: none;
+  background: linear-gradient(var(--ink-2), var(--ink-2)) no-repeat 0 58% / 100% 2px;
+}
+
+/* Circled in pencil. */
+.next {
+  position: relative;
+  padding: 2px 14px;
+  margin-left: -8px;
+  border: 2px solid var(--ink-2);
+  border-radius: 48% 52% 50% 50% / 60% 55% 45% 40%;
+}
+
+.tally ol {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tally li {
+  width: 26px;
+  height: 26px;
+  padding: 2px;
+  border: 1px solid var(--edge);
+  background-color: var(--paper);
+}
+
+/* As far as it takes: the line comes after the last one needed. */
+.tally .line {
+  position: relative;
+  margin-right: 10px;
+}
+
+.tally .line::after {
+  content: '';
+  position: absolute;
+  top: -7px;
+  right: -9px;
+  bottom: -7px;
+  width: 2px;
+  background-color: var(--ink);
+}
+
+.tally p {
+  margin-top: var(--s3);
+  font: var(--t-label);
+}
+
+/* ── The stamp ── */
+.stamp,
+.empty {
+  display: grid;
+  place-content: center;
+  justify-self: end;
+  width: 132px;
+  height: 84px;
+  border-radius: 12px;
+  text-align: center;
+}
+
+.empty {
+  border: 2px dashed var(--rule);
+  color: var(--ink-3);
+  font: var(--t-small);
+}
+
+.stamp {
+  border: 4px double var(--good);
+  color: var(--good);
+  font: var(--t-small);
+  margin: 0 var(--s2) var(--s2) 0;
+  transform: rotate(-9deg);
+}
+
+.stamp strong {
+  font: 700 1.5rem/1.1 var(--font-ui);
+}
+
+.fresh .skipped s {
+  animation: cross 260ms ease-out 350ms backwards;
+}
+
+.fresh .skipped + .skipped s {
+  animation-delay: 650ms;
+}
+
+.fresh .stamp {
+  animation: stamp 240ms cubic-bezier(0.5, 0, 0.9, 0.4) 1100ms backwards;
+}
+
+@keyframes cross {
+  from { background-size: 0 2px; }
+}
+
+@keyframes stamp {
+  from { opacity: 0; transform: rotate(-16deg) scale(2.4); }
+}
+
+@media (max-width: 480px) {
+  .slip {
+    padding-inline: var(--s4);
+  }
+}

@@ -7,7 +7,7 @@ from app.auth import require_role
 from app.courses import ensure_course_access
 from app.llm_calls import bind_llm_context
 from app.roadmap import StepLockedError, finish_step, get_exams, get_roadmap, require_step, set_exam
-from app.routers.quiz import start_unit_quiz
+from app.routers.quiz import start_skip_quiz, start_unit_quiz
 from app.schemas import CardRating, ExamPortions, ModuleUnits, NextLap, UnitItemEdit
 from app.unit_cards import get_cards, next_lap, rate_card
 from app.unit_content import (
@@ -193,12 +193,26 @@ async def next_unit_cards(course_code: str, unit_id: str, body: NextLap, user: d
     return await _step(next_lap(course_code, user["email"], unit_id, body.after, body.redo))
 
 
-@router.post("/courses/{course_code}/units/{unit_id}/quiz")
-async def unit_quiz(course_code: str, unit_id: str, user: dict = Depends(student)):
-    course_code = await _course(course_code, user)
-    await _step(require_step(course_code, user["email"], unit_id, "quiz"))
+async def _start_quiz(course_code: str, unit_id: str, user: dict, start) -> dict:
+    """`start` makes or picks up the quiz from the unit's questions, once there are any."""
     questions = await unit_items(unit_id, "question")
     if not questions:
         return await waiting(course_code, unit_id)
     unit = await load_unit(course_code, unit_id)
-    return {"status": "ready", **await start_unit_quiz(user["email"], course_code, unit_id, unit["title"], questions)}
+    return {"status": "ready", **await _step(start(user["email"], course_code, unit_id, unit["title"], questions))}
+
+
+@router.post("/courses/{course_code}/units/{unit_id}/quiz")
+async def unit_quiz(course_code: str, unit_id: str, user: dict = Depends(student)):
+    course_code = await _course(course_code, user)
+    await _step(require_step(course_code, user["email"], unit_id, "quiz"))
+    return await _start_quiz(course_code, unit_id, user, start_unit_quiz)
+
+
+@router.post("/courses/{course_code}/units/{unit_id}/skip")
+async def skip_quiz(course_code: str, unit_id: str, user: dict = Depends(student)):
+    """"I already know this": the quiz that can skip the unit."""
+    course_code = await _course(course_code, user)
+    # Reading is open whenever skipping is; start_skip_quiz checks the rest.
+    await _step(require_step(course_code, user["email"], unit_id, "read"))
+    return await _start_quiz(course_code, unit_id, user, start_skip_quiz)

@@ -27,7 +27,7 @@ type Menu = { index: number; rects: PageRect[]; selection?: PageSelection; highl
  * The scrolling pages. Only those near the screen exist; the others are empty space of the right height.
  * The place being read is kept as "page and how far down it", so it survives zooming and resizing.
  */
-export default function PdfPages({ ref, pages, firstSize, start, zoom, highlights, onCurrent, onScan, onAsk, onSave, onDelete }: {
+export default function PdfPages({ ref, pages, firstSize, start, zoom, highlights, quote, onCurrent, onScan, onQuote, onAsk, onSave, onDelete }: {
   ref: React.Ref<PagesHandle>;
   pages: ReaderPage[];
   firstSize: PageSize;
@@ -36,9 +36,13 @@ export default function PdfPages({ ref, pages, firstSize, start, zoom, highlight
   /** 1 fits the width of the screen. */
   zoom: number;
   highlights: Highlight[];
+  /** Lines to mark on the page `index`, and to scroll to when the pages open there (#205). */
+  quote?: { index: number; text: string };
   onCurrent: (index: number) => void;
   /** The page being read has no text to select (or has some after all). */
   onScan: (isScan: boolean) => void;
+  /** Whether the quote is on its page. */
+  onQuote?: (found: boolean) => void;
   /** Left out, the pages are only for looking at: selecting text offers nothing. */
   onAsk?: (marked: Marked) => void;
   onSave?: (marked: Marked) => void;
@@ -53,6 +57,8 @@ export default function PdfPages({ ref, pages, firstSize, start, zoom, highlight
   const [sizes, setSizes] = useState<Record<number, PageSize>>({});
   const [hasText, setHasText] = useState<Record<number, boolean>>({});
   const [menu, setMenu] = useState<Menu | null>(null);
+  const [quoteRects, setQuoteRects] = useState<PageRect[] | null>(null);
+  const shownQuote = useRef(false);
 
   const margin = view.width < 640 ? 8 : 24;
   const width = Math.max(0, Math.floor(Math.min(view.width - 2 * margin, MAX_FIT_WIDTH) * zoom));
@@ -107,6 +113,18 @@ export default function PdfPages({ ref, pages, firstSize, start, zoom, highlight
     el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
     follow();
   }, [tops, heights, width, follow]);
+
+  const onFound = useCallback((rects: PageRect[] | null) => {
+    setQuoteRects(rects);
+    onQuote?.(!!rects);
+  }, [onQuote]);
+  // Once: after that the student is reading.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !quote || !quoteRects || shownQuote.current) return;
+    shownQuote.current = true;
+    if (quote.index === start) el.scrollTop = tops[start] + quoteRects[0][1] * heights[start] - el.clientHeight / 3;
+  }, [quote, quoteRects, start, tops, heights]);
 
   useImperativeHandle(ref, () => ({
     goTo: index => {
@@ -241,8 +259,11 @@ export default function PdfPages({ ref, pages, firstSize, start, zoom, highlight
               height={heights[index]}
               scale={width / (sizes[index] ?? firstSize).width}
               highlights={onPage(page)}
+              quote={quote?.index === index ? quote.text : undefined}
+              quoteRects={quote?.index === index ? quoteRects : undefined}
               onSize={onSize}
               onText={onText}
+              onQuote={onFound}
               onHighlight={openHighlight}
             />
           );

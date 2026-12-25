@@ -2,6 +2,10 @@
 from app.rewards import item_key
 
 MAX_CARD_TEXT = 4000
+# An unsaved quiz older than this is not offered for resuming (the nightly job deletes drafts after 2 days).
+RESUME_WINDOW_HOURS = 24
+# Client-measured time on one question or card is clamped to this; longer means the student walked away.
+MAX_LATENCY_MS = 10 * 60 * 1000
 
 
 def _card_bloom(card: dict) -> int:

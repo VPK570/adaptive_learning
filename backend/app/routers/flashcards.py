@@ -206,6 +206,7 @@ async def _review_card(flashcard_set: dict, card_index: int, known: bool, user: 
         "set_id": str(flashcard_set.get("id")), "card_index": card_index, "item_id": iid,
         "session_id": session_id, "topic": topic, "bloom": bloom, "rating": "good" if known else "again",
         "known": known, "client_latency_ms": latency_ms, "client_ts": client_ts,
+        **({"unit_id": flashcard_set["unit_id"]} if flashcard_set.get("unit_id") else {}),
     })
     if not first:
         return {"card_index": card_index, "recorded": False, "rewards": None}

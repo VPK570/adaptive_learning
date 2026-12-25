@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { History } from 'lucide-react';
 import { StudyText } from '@/app/components/Markdown';
 import { Button } from '@/app/components/ui';
 import styles from './Flashcards.module.css';
@@ -8,7 +9,8 @@ import styles from './Flashcards.module.css';
  * a new one mounts face-up without animating back, which would show its answer mid-flip.
  */
 export default function StudyCard({ card, index, flipped, onFlip, onRate, busy = false }: {
-  card: { question: string; answer: string };
+  /** `from_unit`: an old mistake from this earlier unit (#208). */
+  card: { question: string; answer: string; from_unit?: string | null };
   index: number;
   flipped: boolean;
   onFlip: (flipped: boolean) => void;
@@ -52,6 +54,10 @@ export default function StudyCard({ card, index, flipped, onFlip, onRate, busy =
     return () => window.removeEventListener('keydown', handler);
   }, []);
 
+  const origin = card.from_unit && (
+    <p className={styles.origin}><History size={15} aria-hidden="true" />An old mistake, from “{card.from_unit}”</p>
+  );
+
   return (
     <>
       <div
@@ -71,10 +77,12 @@ export default function StudyCard({ card, index, flipped, onFlip, onRate, busy =
       >
         <div key={index} className={`${styles.inner} ${flipped ? styles.flipped : ''}`}>
           <div className={styles.front} aria-hidden={flipped}>
+            {origin}
             <div className={styles.face}><StudyText text={card.question} /></div>
             <p className={styles.turn}>Turn the card to check</p>
           </div>
           <div className={styles.back} aria-hidden={!flipped}>
+            {origin}
             <p className={styles.asked}><StudyText text={card.question} /></p>
             <div className={styles.face}><StudyText text={card.answer} /></div>
           </div>

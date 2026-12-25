@@ -4,7 +4,7 @@ import { apiPath, loadRun } from './support';
 const UNIT = 'unit:u1';
 const course = () => loadRun().courses[0].code;
 const path = (rest: string) => apiPath(`/courses/${course()}/units/unit%3Au1/${rest}`);
-const card = (n: number) => ({ question: `Question ${n}?`, answer: `Answer ${n}` });
+const card = (n: number) => ({ question: `Question ${n}?`, answer: `Answer ${n}`, from_unit: null, source: null });
 
 /** Two cards in round 1 and one new one in round 2, answered as the server would. */
 async function setUpCards(page: Page) {
@@ -18,6 +18,7 @@ async function setUpCards(page: Page) {
       status: 'ready', unit: { id: UNIT, title: 'Junctions' }, lap: laps.length - 1, round: lap.round, redo: lap.redo,
       cards: lap.cards.map(card), results: lap.results, wrong: over ? wrong(lap).length : 0,
       round_2: over && !second ? { wrong: wrong(laps[0]).length, new: 1 } : null, finished: over && second,
+      scoreboard: over && second ? { ms: 5000, cards: [1, 2, 3].map(n => ({ ...card(n), topic: 'Junctions', rounds: [n === 3 ? null : n > 1, n === 2 ? null : true], result: n === 1 ? 'corrected' : 'right', redone: false })) } : null,
     };
   };
   const latencies: number[] = [];

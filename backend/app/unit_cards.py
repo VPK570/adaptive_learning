@@ -1,8 +1,11 @@
 """A student's flashcard rounds in a unit (#203).
 
-Round 1 is the unit's first set of cards, round 2 the cards that were wrong in round 1 plus new ones.
-After either round the student can go over only the wrong cards again; a redo changes nothing about what
-counts as wrong in round 1. Finishing round 2 finishes the step. Every rating is stored as it is given.
+Round 1 is the unit's first set of cards with a few old mistakes from other units among them (#208),
+round 2 the cards that were wrong in round 1 plus new ones. After either round the student can go over
+only the wrong cards again; a redo changes nothing about what counts as wrong in round 1. Finishing
+round 2 finishes the step and gives the scoreboard (#204). Every rating is stored as it is given.
+
+An old card has `unit_id` and `unit_title`: the unit it is from. Its ratings count for its own topic.
 """
 import hashlib
 from datetime import datetime, timezone
@@ -10,6 +13,8 @@ from typing import Any
 
 from app.courses import run_transaction
 from app.db import get_db
+from app.old_mistakes import old_mistakes
+from app.practice_items import MAX_LATENCY_MS
 from app.roadmap import finish_step, require_step
 from app.routers.flashcards import _review_card
 from app.unit_content import load_unit, unit_items, waiting
@@ -60,6 +65,35 @@ async def _new_cards(run: dict[str, Any]) -> list[dict[str, Any]]:
             if i["round"] == 2 and str(i["id"]) not in ids and i["question"] not in questions]
 
 
+def _mix(own: int, old: int) -> list[int]:
+    """The order of round 1: the old cards, stored after the unit's own, spread evenly between them."""
+    order = list(range(own))
+    for i in range(old):
+        order.insert((i + 1) * own // (old + 1) + i, own + i)
+    return order
+
+
+def _scoreboard(run: dict[str, Any]) -> dict[str, Any]:
+    """How both rounds went, from the saved ratings. A card's result is its last one in a round: right,
+    wrong, or corrected when it was wrong in round 1 and right in round 2. A redo changes no result;
+    `redone` says that it went right in one afterwards. The page keeps old cards apart by `from_unit`."""
+    rounds = [lap for lap in (_round(run["laps"], 1), _round(run["laps"], 2)) if lap]
+    known = [{card: r["known"] for card, r in zip(lap["cards"], lap["ratings"])} for lap in rounds]
+    after = run["laps"][run["laps"].index(rounds[-1]) + 1:]
+    redone = {card for lap in after for card, r in zip(lap["cards"], lap["ratings"]) if r["known"]}
+    cards = []
+    for i, card in enumerate(run["cards"]):
+        given = [k.get(i) for k in known]
+        last = [g for g in given if g is not None]
+        cards.append({
+            "question": card["question"], "answer": card["answer"], "topic": card["topic"],
+            "source": card.get("source"), "from_unit": card.get("unit_title"), "rounds": given,
+            "result": "wrong" if not last[-1] else "right" if all(last) else "corrected",
+            "redone": not last[-1] and i in redone,
+        })
+    return {"cards": cards, "ms": sum(min(r["latency_ms"] or 0, MAX_LATENCY_MS) for lap in rounds for r in lap["ratings"])}
+
+
 async def _shown(run: dict[str, Any], unit: dict[str, Any]) -> dict[str, Any]:
     """The run as the page needs it. Finishes the step when the rounds are over, here rather than only
     after the last rating, so that a request that was cut short is made up for by the next one."""
@@ -78,11 +112,15 @@ async def _shown(run: dict[str, Any], unit: dict[str, Any]) -> dict[str, Any]:
     return {
         "status": "ready", "unit": {"id": run["unit_id"], "title": unit["title"]},
         "lap": len(laps) - 1, "round": lap["round"], "redo": lap["redo"],
-        "cards": [{k: run["cards"][i][k] for k in ("question", "answer")} for i in lap["cards"]],
+        # The source has a quote that can give the answer away, so not before the card is rated.
+        "cards": [{**{k: run["cards"][i][k] for k in ("question", "answer")},
+                   "from_unit": run["cards"][i].get("unit_title"),
+                   "source": run["cards"][i].get("source") if at < len(lap["ratings"]) else None}
+                  for at, i in enumerate(lap["cards"])],
         "results": [r["known"] for r in lap["ratings"]],
         # What can come after this lap, once it is finished.
         "wrong": len(_wrong(lap)) if _finished(lap) else 0,
-        "round_2": second, "finished": over,
+        "round_2": second, "finished": over, "scoreboard": _scoreboard(run) if over else None,
     }
 
 
@@ -99,6 +137,7 @@ async def get_cards(course_code: str, user_email: str, unit_id: str) -> dict[str
         first = [i for i in await unit_items(unit_id, "card") if i["round"] == 1] or await unit_items(unit_id, "card")
         if not first:
             return {**await waiting(course_code, unit_id), "unit": {"id": unit_id, "title": unit["title"]}}
+        old = await old_mistakes(user_email, course_code, unit_id)
         # Two tabs at once: the second one gets what the first one made.
         await run_transaction(
             await get_db(),
@@ -107,8 +146,8 @@ async def get_cards(course_code: str, user_email: str, unit_id: str) -> dict[str
                 cards = cards ?? $cards, laps = laps ?? $laps;
             COMMIT TRANSACTION;""",
             {"key": _key(user_email, unit_id), "uid": user_email, "cc": course_code, "unit": unit_id,
-             "cards": [_copy(i) for i in first],
-             "laps": [{"round": 1, "redo": False, "cards": list(range(len(first))), "ratings": []}]})
+             "cards": [*(_copy(i) for i in first), *old],
+             "laps": [{"round": 1, "redo": False, "cards": _mix(len(first), len(old)), "ratings": []}]})
         run = await _load(user_email, unit_id)
     return await _shown(run, unit)
 
@@ -130,9 +169,10 @@ async def rate_card(course_code: str, user: dict[str, Any], unit_id: str, lap_no
         if saved:
             run = saved
             index = laps[-1]["cards"][position]
-            # The same mastery, XP and event log as a card of a saved deck; the topic is the card's own.
-            deck = {"id": str(run["id"]), "course_code": course_code, "topic": run["cards"][index]["topic"],
-                    "cards": run["cards"]}
+            # The same mastery, XP and event log as a card of a saved deck; topic and unit are the card's own.
+            card = run["cards"][index]
+            deck = {"id": str(run["id"]), "course_code": course_code, "topic": card["topic"], "cards": run["cards"],
+                    "unit_id": card.get("unit_id") or unit_id}
             rewards = (await _review_card(deck, index, known, user, f"{run['id']}|{lap_no}", latency_ms=latency_ms))["rewards"]
             break
         run = await _load(user["email"], unit_id)

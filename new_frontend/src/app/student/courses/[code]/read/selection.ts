@@ -18,7 +18,7 @@ function rangeText(range: Range): string {
 }
 
 /** One box per line of selected text, as fractions of the page. */
-function rangeRects(range: Range, page: DOMRect): PageRect[] {
+export function rangeRects(range: Range, page: DOMRect): PageRect[] {
   const lines: Box[] = [];
   const root = range.commonAncestorContainer;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);

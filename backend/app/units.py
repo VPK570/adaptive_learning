@@ -189,7 +189,8 @@ async def faculty_units(course_code: str) -> dict[str, Any]:
     order = _document_order(documents)
     units = await _units(course_code)
     started = {r["unit_id"]: r["students"] for r in await (await get_db()).query(
-        "SELECT unit_id, count() AS students FROM unit_progress WHERE course_code = $cc GROUP BY unit_id",
+        "SELECT unit_id, count() AS students FROM unit_progress WHERE course_code = $cc "
+        "AND (read_at OR flashcards_at OR quiz_at) GROUP BY unit_id",
         {"cc": course_code}) or []}
 
     content = await content_states(course_code)
@@ -301,9 +302,10 @@ async def save_module(course_code: str, module_no: int, wanted: list[dict[str, A
         IF array::sort($now) != $before { THROW 'units changed'; };
         LET $progress = SELECT * FROM unit_progress WHERE unit_id IN $copies.source;
         FOR $c IN $copies {
-            FOR $p IN (SELECT * FROM $progress WHERE unit_id = $c.source) {
+            FOR $p IN $progress[WHERE unit_id = $c.source] {
                 UPSERT type::record('unit_progress', crypto::sha256(string::concat($p.user_id, '|', $c.target)))
                     SET user_id = $p.user_id, course_code = $cc, unit_id = $c.target,
+                        skipped_at = IF quiz_at { skipped_at } ELSE { $p.skipped_at },
                         read_at = read_at ?? $p.read_at, flashcards_at = flashcards_at ?? $p.flashcards_at,
                         quiz_at = quiz_at ?? $p.quiz_at;
             };

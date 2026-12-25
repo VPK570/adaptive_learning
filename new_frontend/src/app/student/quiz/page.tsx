@@ -9,19 +9,21 @@ import AppShell from '@/app/components/AppShell';
 import Combobox from '@/app/components/Combobox';
 import { StudyText } from '@/app/components/Markdown';
 import Modal from '@/app/components/Modal';
+import SourceLink, { isReturning } from '@/app/components/SourceLink';
 import { useToast } from '@/app/components/ToastContext';
 import { Button, ButtonLink, CoursePicker, Empty, Loading, Mark, Notice, PageHead, Stepper, Tag, ToggleChips } from '@/app/components/ui';
 import { analyticsApi } from '@/lib/api/analytics';
 import { quizApi, type SavedQuizSummary } from '@/lib/api/quiz';
 import { roadmapApi } from '@/lib/api/roadmap';
-import type { GeneratedQuiz, QuizQuestion } from '@/lib/api/types';
+import type { GeneratedQuiz, QuizQuestion, SkipResult } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
-import { curriculumQuery, reviewQueueQuery, roadmapHref, roadmapQuery, setUrlParams, useCourseChoice, useCourses } from '@/lib/queries';
+import { curriculumQuery, reviewQueueQuery, roadmapHref, roadmapQuery, setUrlParams, unitCardsHref, unitHref, unitQuizHref, useCourseChoice, useCourses } from '@/lib/queries';
 import { refreshRewards, rewardsText } from '@/lib/rewards';
 import { askHref, BLOOM_LEVELS, bloomName, DIFFICULTIES, difficultyName, duration, friendlyDate, MAX_TOPIC_LENGTH } from '@/lib/study';
 import { curriculumTopicOptions, findTopicOption } from '@/lib/topics';
 import { useStudyTime } from '@/lib/useStudyTime';
+import SkipSlip from './SkipSlip';
 import styles from './Quiz.module.css';
 
 // Must match the backend limit (schemas.QuizRequest.count).
@@ -73,6 +75,10 @@ export default function QuizPage() {
   // ?unit= is the quiz of a roadmap unit (#206): its questions are ready-made, and it goes back to the roadmap.
   const unitId = searchParams.get('unit');
   const roadmap = unitId ? roadmapHref(searchParams.get('course') ?? '', searchParams.get('exam'), unitId) : null;
+  // &skip=1 is "I already know this" (#207): the quiz that can skip that unit. It is explained before it starts.
+  const skipping = !!unitId && searchParams.get('skip') === '1';
+  const roadmapData = useQuery({ ...roadmapQuery(searchParams.get('course') ?? ''), enabled: skipping });
+  const skipUnit = skipping ? roadmapData.data?.modules.flatMap(m => m.units).find(u => u.id === unitId) : undefined;
   const topicParam = (searchParams.get('topic') || '').slice(0, MAX_TOPIC_LENGTH);
 
   // Topic and Bloom choices belong to one course; switching course drops them.
@@ -103,9 +109,15 @@ export default function QuizPage() {
   const [confirmExit, setConfirmExit] = useState(false);
   // ?quiz= is there while a quiz runs, so after a refresh it names the one to pick up.
   const [interruptedId] = useState(() => searchParams.get('quiz') || '');
-  const [resuming, setResuming] = useState(!!interruptedId);
+  // ?result= is there while results are shown, so that a refresh or a look at the notes comes back to them.
+  const [resultId] = useState(() => searchParams.get('result') || '');
+  const [resuming, setResuming] = useState(!!interruptedId || !!resultId);
+  const [skipResult, setSkipResult] = useState<SkipResult | null>(null);
+  /** These results have just come in, as opposed to being opened again. */
+  const [fresh, setFresh] = useState(false);
+  const [starting, setStarting] = useState(false);
   /** Why the quiz of a unit can't be shown: it isn't made yet, or an error. */
-  const [unitProblem, setUnitProblem] = useState<{ status?: 'making' | 'failed'; error?: string } | null>(null);
+  const [unitProblem, setUnitProblem] = useState<{ status?: 'making' | 'failed'; error?: string; gone?: boolean } | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const [toDelete, setToDelete] = useState<SavedQuizSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -122,6 +134,7 @@ export default function QuizPage() {
   const shownAtRef = useRef(0);
   const resumeTriedRef = useRef(false);
   const resultsHeadingRef = useRef<HTMLHeadingElement>(null);
+  const returningRef = useRef(isReturning(searchParams));
 
   const coursesQuery = useCourses();
   const courses = coursesQuery.data ?? [];
@@ -228,8 +241,10 @@ export default function QuizPage() {
 
   // The button that opened the results is gone; take focus to the score.
   useEffect(() => {
-    if (showResults) resultsHeadingRef.current?.focus();
-  }, [showResults]);
+    if (!showResults) return;
+    if (!returningRef.current) resultsHeadingRef.current?.focus();
+    returningRef.current = false;
+  }, [showResults, skipResult]);   // the verdict on a skipped unit comes with a heading of its own
 
   /** `answered` keeps the answers of a quiz being picked up again; otherwise every question starts blank. */
   const startQuiz = (
@@ -253,8 +268,9 @@ export default function QuizPage() {
     setShowResults(false);
     setSaved(false);
     setSaveFailed(false);
+    setSkipResult(null);
     setTimer(Math.floor(elapsedRef.current / 1000));
-    setUrlParams({ quiz: next < 0 ? null : data.quiz_id });
+    setUrlParams({ quiz: data.quiz_id, result: null });
     if (next < 0) {
       // Every question was already answered: go straight to the results.
       setShowResults(true);
@@ -369,7 +385,10 @@ export default function QuizPage() {
         if (res.id) setQuizId(res.id);
         // show the server's grading, not anything computed locally
         if (res.questions?.length === finished.length) setQuestions(res.questions);
+        setSkipResult(res.skip ?? null);
+        setFresh(true);
         setSaved(true);
+        setUrlParams({ quiz: null, result: res.id });
       }
       queryClient.invalidateQueries({ queryKey: ['quiz-saved', forCourse] });
       queryClient.invalidateQueries({ queryKey: ['quiz-open', forCourse] });
@@ -394,7 +413,6 @@ export default function QuizPage() {
       setAnswered(false);
     } else if (!showResults) {
       setShowResults(true);
-      setUrlParams({ quiz: null });
       void saveResults(questions);
     }
   };
@@ -418,7 +436,7 @@ export default function QuizPage() {
     setAnswered(false);
     setAnswerPending(false);
     setTimer(0);
-    setUrlParams({ quiz: null });
+    setUrlParams({ quiz: null, result: null });
     // An unfinished quiz left now is offered again.
     queryClient.invalidateQueries({ queryKey: ['quiz-open'] });
   }, [queryClient, roadmap, router]);
@@ -447,24 +465,49 @@ export default function QuizPage() {
     }
   };
 
+  /** Results that were shown before. */
+  const openResult = () => quizApi.getResult(resultId).then(data => {
+    runRef.current++;
+    if (!unitId) selectCourse(data.course_code);
+    setQuizCourse(data.course_code);
+    setQuizId(data.id);
+    setQuestions(data.questions);
+    setQuizTopic(data.topic);
+    setQuizBloomLevels(data.bloom_levels);
+    setSkipResult(data.skip ?? null);
+    setTimer(Math.floor(data.questions.reduce((sum, item) => sum + (item.latency_ms || 0), 0) / 1000));
+    setSaved(true);
+    setShowResults(true);
+  }).catch(e => {
+    const gone = axios.isAxiosError(e) && e.response?.status === 404;
+    const message = gone ? 'These results were deleted.' : getErrorMessage(e, 'Couldn’t open the results.');
+    if (unitId) return setUnitProblem({ error: message, gone });
+    setUrlParams({ result: null });
+    showToast(message, 'error');
+  }).finally(() => setResuming(false));
+
   /** The quiz of the unit: the server picks up the one left open, or starts another. */
-  const openUnitQuiz = async () => {
+  const openUnitQuiz = () => {
     const forCourse = searchParams.get('course') ?? '';
-    setUnitProblem(null);
-    try {
-      const data = await roadmapApi.startQuiz(forCourse, unitId!);
+    return roadmapApi.startQuiz(forCourse, unitId!, skipping).then(data => {
+      // The try is used up from here on.
+      if (skipping) void queryClient.invalidateQueries({ queryKey: roadmapQuery(forCourse).queryKey });
       if (data.status === 'ready') startQuiz(data, forCourse, [], null, true);
       else setUnitProblem({ status: data.status });
-    } catch (e) {
-      setUnitProblem({ error: getErrorMessage(e, 'Couldn’t open the quiz.') });
-    }
+    }).catch(e => setUnitProblem({ error: getErrorMessage(e, 'Couldn’t open the quiz.') })).finally(() => setStarting(false));
+  };
+  const openAgain = () => {
+    setUnitProblem(null);
+    setStarting(!resultId);
+    void (resultId ? openResult() : openUnitQuiz());
   };
   useEffect(() => {
-    if (!unitId || resumeTriedRef.current) return;
+    if ((!unitId && !resultId) || resumeTriedRef.current) return;
     resumeTriedRef.current = true;
-    void openUnitQuiz();
+    if (resultId) void openResult();
+    else if (!skipping) void openUnitQuiz();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [unitId]);
+  }, [unitId, resultId]);
 
   // A refresh in the middle of a quiz lands here with ?quiz=.
   useEffect(() => {
@@ -551,6 +594,11 @@ export default function QuizPage() {
   }).filter(b => b.total > 0);
   const scorePct = questions.length ? Math.round((correctCount / questions.length) * 100) : 0;
 
+  /** What a student who didn't get to skip the unit does next. */
+  const studyHref = skipUnit?.steps.read === 'done' ? unitCardsHref : unitHref;
+  const studyLabel = skipUnit?.steps.read === 'done' ? 'Go to the flashcards' : 'Start reading';
+  const exam = searchParams.get('exam');
+
   const q = questions[currentIndex];
   const running = questions.length > 0 && !showResults && !!q;
   const isLast = currentIndex === questions.length - 1;
@@ -572,14 +620,36 @@ export default function QuizPage() {
 
   return (
     <AppShell role="student" nav={roadmap ? 'home' : 'quiz'} back={roadmap ? { href: roadmap, label: 'Back to the roadmap' } : undefined}>
-      {questions.length === 0 && (unitId ? !unitProblem : resuming && interruptedId) && <Loading label="Opening your quiz" lines={6} />}
+      {questions.length === 0 && (unitId && (!skipping || resultId || (!skipUnit && !roadmapData.isError)) ? !unitProblem : resuming && (interruptedId || resultId)) && <Loading label="Opening your quiz" lines={6} />}
       {questions.length === 0 && unitProblem && (unitProblem.error
-        ? <Notice onRetry={() => void openUnitQuiz()}>{unitProblem.error}</Notice>
+        ? <Notice onRetry={unitProblem.gone ? undefined : openAgain}>{unitProblem.error}</Notice>
         : unitProblem.status === 'making'
-          ? <Empty title="The quiz is being made" action={<Button onClick={() => void openUnitQuiz()}>Check again</Button>}>This takes a few minutes.</Empty>
+          ? <Empty title="The quiz is being made" action={<Button onClick={openAgain}>Check again</Button>}>This takes a few minutes.</Empty>
           : <Empty title="The quiz isn’t ready">Something went wrong while making it. Your faculty can see this and make it again.</Empty>)}
 
-      {questions.length === 0 && !unitId && !(resuming && interruptedId) && (
+      {skipping && questions.length === 0 && !unitProblem && !resultId && (roadmapData.isError && !skipUnit ? (
+        <Notice onRetry={() => void roadmapData.refetch()} retrying={roadmapData.isFetching}>{getErrorMessage(roadmapData.error, 'Couldn’t open the unit.')}</Notice>
+      ) : skipUnit && (skipUnit.skip || starting ? (
+        <div className={styles.skip}>
+          <div className={styles.skipText}>
+            <h1 className={styles.score}>Already know this unit?</h1>
+            <p>Take a short quiz on it now. Get 60% or more right and the unit is stamped as skipped: no reading, no flashcards, and the next unit opens.</p>
+            <p>You have one try. If it doesn’t work out nothing is lost: you study the unit as usual, and the questions you missed are kept for revision.</p>
+            <div className={styles.actions}>
+              <Button variant="primary" busy={starting} disabled={starting} onClick={() => { setStarting(true); void openUnitQuiz(); }}>{skipUnit.skip === 'started' ? 'Go on with the quiz' : 'Start the quiz'}</Button>
+              <ButtonLink href={studyHref(quizCourse || searchParams.get('course')!, unitId!, exam)}>{skipUnit.steps.read === 'done' ? studyLabel : 'Read it instead'}</ButtonLink>
+            </div>
+          </div>
+          <SkipSlip title={skipUnit.title} steps={skipUnit.steps} />
+        </div>
+      ) : (
+        <Empty title={skipUnit.skipped ? 'You’ve skipped this unit' : skipUnit.steps.quiz !== 'locked' ? 'You’ve already studied this unit' : 'You’ve used your try at skipping this unit'}
+          action={skipUnit.steps.quiz === 'open'
+            ? <ButtonLink variant="primary" href={unitQuizHref(searchParams.get('course')!, unitId!, exam)}>Take the quiz</ButtonLink>
+            : <ButtonLink variant="primary" href={roadmap!}>Back to the roadmap</ButtonLink>} />
+      )))}
+
+      {questions.length === 0 && !unitId && !(resuming && (interruptedId || resultId)) && (
         <>
           <PageHead title="Quiz">Multiple-choice questions written from your course notes, with an explanation after each one.</PageHead>
 
@@ -759,25 +829,39 @@ export default function QuizPage() {
 
       {showResults && (
         <div className={styles.run}>
-          <header>
+          {skipResult ? (
+            <div className={styles.skip}>
+              <div className={styles.skipText}>
+                <h1 ref={resultsHeadingRef} tabIndex={-1} className={styles.score}>{skipResult.passed ? 'You know this unit' : 'This one needs a bit of study'}</h1>
+                <p>{skipResult.passed
+                  ? 'It’s skipped, and the next unit is open. You can still read it and use its flashcards whenever you like.'
+                  : 'Nothing is lost. Go through the unit as usual, starting with what you see circled. The questions you missed are below, with their answers. They are kept for revision too.'}</p>
+                <div className={styles.actions}>
+                  {!skipResult.passed && <ButtonLink variant="primary" href={studyHref(quizCourse, unitId!, exam)}>{studyLabel}</ButtonLink>}
+                  <ButtonLink variant={skipResult.passed ? 'primary' : 'secondary'} href={roadmap!}>Back to the roadmap</ButtonLink>
+                </div>
+              </div>
+              <SkipSlip title={quizTopic} steps={skipUnit?.steps} result={{ ...skipResult, score: correctCount, total: questions.length }} fresh={fresh} />
+            </div>
+          ) : <header>
             <h1 ref={resultsHeadingRef} tabIndex={-1} className={styles.score}>
               <Mark value={scorePct / 100} colour={colour}>{correctCount} of {questions.length} correct</Mark>
             </h1>
             <p className={styles.scoreText}>
               {quizTopic}, in {duration(timer)}{averageTime != null && questions.length > 1 && `, about ${duration(averageTime)} a question`}.{' '}
-              {scorePct >= 80 ? 'You know this well.' : scorePct >= 60 ? 'Nearly there. Look over the ones you missed.' : 'Read the explanations, ask the tutor, then try again.'}
+              {skipping ? '' : scorePct >= 80 ? 'You know this well.' : scorePct >= 60 ? 'Nearly there. Look over the ones you missed.' : 'Read the explanations, ask the tutor, then try again.'}
             </p>
-          </header>
+          </header>}
 
-          <div className={styles.actions}>
+          {!skipping && <div className={styles.actions}>
             {roadmap && <ButtonLink variant="primary" href={roadmap}>Back to the roadmap</ButtonLink>}
             <Button variant={roadmap ? 'secondary' : 'primary'} onClick={handlePracticeAgain} busy={retakePending} disabled={!saved || retakePending}>Retake this quiz</Button>
             {!roadmap && <Button onClick={handleExitToBuilder}>New quiz</Button>}
             {!roadmap && correctCount < questions.length && (
               <ButtonLink href={`/student/flashcards?course=${encodeURIComponent(quizCourse)}&topic=${encodeURIComponent(quizTopic)}`}>Make flashcards on this</ButtonLink>
             )}
-            {saving && <span className={styles.small} role="status">Saving your results…</span>}
-          </div>
+          </div>}
+          {saving && <span className={styles.small} role="status">Saving your results…</span>}
           {saveFailed && !saving && (
             <Notice onRetry={() => void saveResults(questions)}>Your results weren’t saved, so they don’t count towards your progress yet.</Notice>
           )}
@@ -808,9 +892,13 @@ export default function QuizPage() {
                     )}
                     {item.explanation && <div className={styles.explanation}><StudyText text={item.explanation} /></div>}
                     {!item.is_correct && (
-                      <ButtonLink size="sm" variant="quiet" className={styles.askLink} href={askHref(quizCourse, `Help me understand this quiz question I got wrong: ${item.question}`)}>
-                        Ask the tutor about this
-                      </ButtonLink>
+                      <div className={styles.actions}>
+                        {/* Once saved, the results can be opened again on the way back. */}
+                        {saved && <SourceLink course={quizCourse} source={item.source} id={`question-${idx}`} about={item.question} />}
+                        <ButtonLink size="sm" variant="quiet" href={askHref(quizCourse, `Help me understand this quiz question I got wrong: ${item.question}`)}>
+                          Ask the tutor about this
+                        </ButtonLink>
+                      </div>
                     )}
                   </div>
                 </li>
@@ -831,7 +919,7 @@ export default function QuizPage() {
           </>
         }
       >
-        <p>Your answers so far are kept. You can continue this quiz for 24 hours. It’s scored once you finish it.</p>
+        <p>Your answers so far are kept. You can continue this quiz for 24 hours. It’s scored once you finish it.{skipping && ' There is no second try after that.'}</p>
       </Modal>
       <Modal
         isOpen={!!toDelete}
