@@ -1,7 +1,7 @@
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
 from app.auth import require_role
 from app.courses import ensure_course_access
@@ -23,6 +23,7 @@ from app.unit_content import (
     unit_items,
     waiting,
 )
+from app.unit_personal import queue_personal
 from app.units import UnitConflictError, UnitError, faculty_units, publish_module, save_module, split_course
 from app.validation import sanitize_text, validate_course_code
 
@@ -207,9 +208,12 @@ async def done_reading(course_code: str, unit_id: str, user: dict = Depends(stud
 
 
 @router.get("/courses/{course_code}/units/{unit_id}/flashcards")
-async def unit_flashcards(course_code: str, unit_id: str, user: dict = Depends(student)):
+async def unit_flashcards(course_code: str, unit_id: str, after: BackgroundTasks, user: dict = Depends(student)):
     course_code = await _course(course_code, user)
-    return await _step(get_cards(course_code, user["email"], unit_id))
+    cards = await _step(get_cards(course_code, user["email"], unit_id))
+    # Too late for these cards if it wasn't asked for before, but in time for the quiz (#211).
+    after.add_task(queue_personal, course_code, user["email"], unit_id)
+    return cards
 
 
 @router.post("/courses/{course_code}/units/{unit_id}/flashcards/rate")

@@ -6,6 +6,8 @@ only the wrong cards again; a redo changes nothing about what counts as wrong in
 round 2 finishes the step and gives the scoreboard (#204). Every rating is stored as it is given.
 
 An old card has `unit_id` and `unit_title`: the unit it is from. Its ratings count for its own topic.
+With a personal version (#211) that is ready when round 1 starts, the unit's own cards come in its order and
+words, in both rounds. A run that started without one stays without one.
 A card with `gone` was taken out by faculty (#209): it keeps its place and ratings, but isn't asked again.
 """
 import hashlib
@@ -14,13 +16,14 @@ from typing import Any
 
 from app.courses import run_transaction
 from app.db import get_db
-from app.item_updates import copy_item, current_items, follow_cards
+from app.item_updates import current_items, follow_cards
 from app.old_mistakes import old_mistakes
 from app.practice_items import MAX_LATENCY_MS, shared_text
 from app.rewards import merge_summaries
 from app.roadmap import finish_step, require_step
 from app.routers.flashcards import _review_card
 from app.unit_content import load_unit, unit_items, waiting
+from app.unit_personal import personal_copies, personal_version
 
 _ATTEMPTS = 5
 
@@ -153,7 +156,10 @@ async def get_cards(course_code: str, user_email: str, unit_id: str) -> dict[str
     """Where the student is in the flashcards; starts round 1 the first time."""
     unit, run = await _open(course_code, user_email, unit_id)
     if run is None:
-        first = [i for i in await unit_items(unit_id, "card") if i["round"] == 1] or await unit_items(unit_id, "card")
+        items = await unit_items(unit_id, "card")
+        personal = await personal_version(user_email, unit_id)
+        early = personal["early"] if personal else []
+        first = [i for i in items if i["round"] == 1 or str(i["id"]) in early] or items
         if not first:
             return {**await waiting(course_code, unit_id), "unit": {"id": unit_id, "title": unit["title"]}}
         old = await old_mistakes(user_email, course_code, unit_id)
@@ -161,11 +167,12 @@ async def get_cards(course_code: str, user_email: str, unit_id: str) -> dict[str
         await run_transaction(
             await get_db(),
             """BEGIN TRANSACTION;
-            UPSERT type::record('unit_cards', $key) SET user_id = $uid, course_code = $cc, unit_id = $unit,
-                cards = cards ?? $cards, laps = laps ?? $laps;
+            UPSERT type::record('unit_cards', $key) SET
+                personal = IF cards = NONE { $personal } ELSE { personal },
+                user_id = $uid, course_code = $cc, unit_id = $unit, cards = cards ?? $cards, laps = laps ?? $laps;
             COMMIT TRANSACTION;""",
             {"key": _key(user_email, unit_id), "uid": user_email, "cc": course_code, "unit": unit_id,
-             "cards": [*(copy_item(i) for i in first), *old],
+             "personal": personal is not None, "cards": [*personal_copies(first, personal), *old],
              "laps": [{"round": 1, "redo": False, "cards": _mix(len(first), len(old)), "ratings": []}]})
         run = await _load(user_email, unit_id)
         if run is None:  # faculty took these cards out at this very moment
@@ -220,7 +227,8 @@ async def next_lap(course_code: str, user_email: str, unit_id: str, after: int, 
         else:
             new = await _new_cards(run)
             wanted = [*_wrong(run, _round(laps, 1)), *range(len(cards), len(cards) + len(new))]
-            cards = [*cards, *(copy_item(i) for i in new)]
+            personal = await personal_version(user_email, unit_id) if run.get("personal") else None
+            cards = [*cards, *personal_copies(new, personal)]
         if wanted:
             lap = {"round": laps[-1]["round"] if redo else 2, "redo": redo, "cards": wanted, "ratings": []}
             run = await _store(run, cards, [*laps, lap]) or await _load(user_email, unit_id)

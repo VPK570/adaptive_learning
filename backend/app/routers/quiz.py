@@ -18,7 +18,7 @@ from app.courses import (
 )
 from app.db import get_db
 from app.events import log_event
-from app.item_updates import copy_item, current_items, follow_questions
+from app.item_updates import current_items, follow_questions
 from app.knowledge_state import BLOOM_LABELS, _as_dt
 from app.llm_calls import bind_llm_context
 from app.llm_json import safe_json_parse
@@ -29,6 +29,7 @@ from app.provider_router import router as client
 from app.rewards import award, item_key, merge_summaries, quiz_points
 from app.roadmap import StepLockedError, finish_step, progress_key, require_skip, skip_needs, skip_unit
 from app.schemas import AdaptiveQuizRequest, AnswerQuestionRequest, QuizRequest, SaveQuizRequest
+from app.unit_personal import personal_copies, personal_version
 from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
 
 logger = logging.getLogger(__name__)
@@ -605,9 +606,10 @@ def _resume_payload(row: dict) -> dict:
     }
 
 
-def _copies(items: list[dict]) -> list[dict]:
-    """Questions of a unit as a quiz stores them, easy ones first."""
-    return [copy_item(i) for i in sorted(items, key=lambda i: i["bloom_level"])]
+def _copies(items: list[dict], personal: dict | None = None) -> list[dict]:
+    """Questions of a unit as a quiz stores them, easy ones first. The student's own version (#211) can
+    change their words and the order within a level."""
+    return sorted(personal_copies(items, personal), key=lambda q: q["bloom_level"])
 
 
 _MY_UNIT = "WHERE user_id = $uid AND course_code = $cc AND unit_id = $unit"
@@ -655,7 +657,8 @@ async def start_unit_quiz(user_email: str, course_code: str, unit_id: str, title
         new = [i for i in items if str(i["id"]) not in seen and i["question"] not in seen]
         if len(new) >= MIN_UNIT_QUESTIONS:
             items = new
-        await _store_draft(user_email, course_code, title[:MAX_TOPIC_LENGTH], _copies(items), adaptive=False,
+        await _store_draft(user_email, course_code, title[:MAX_TOPIC_LENGTH],
+                           _copies(items, await personal_version(user_email, unit_id)), adaptive=False,
                            retake_of=str(before[0]["id"]) if before and items is not new else None, unit_id=unit_id)
         row = (await db.query(_LEFT_OPEN, params))[0]
     return _resume_payload(row)

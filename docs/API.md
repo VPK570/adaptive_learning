@@ -465,7 +465,7 @@ Students only: "Done reading". Opens the unit's flashcards and returns the roadm
 
 **`GET /courses/{course_code}/units/{unit_id}/flashcards`**
 
-Students only: where they are in the unit's flashcards. The first call starts round 1. `403` while the step is locked. A lap is a round, or its wrong cards once more; `results` has the ratings so far.
+Students only: where they are in the unit's flashcards. The first call starts round 1. `403` while the step is locked. The order, up to two extra cards in round 1 and the wording of some questions can be the student's own; `item_id` is always the shared item. A lap is a round, or its wrong cards once more; `results` has the ratings so far.
 
 ```json
 {"status": "ready", "unit": {"id": "unit:abc", "title": "Junctions"}, "lap": 0, "round": 1, "redo": false,

@@ -39,7 +39,7 @@ _CLEANUP_TABLES = ("enrollment", "course", "text_chunk", "image_chunk", "chat_me
                    "learning_event", "llm_call", "reward_event", "student_reward", "user_badge", "quiz_draft", "learner_profile",
                    "project", "project_member", "notification", "question_paper",
                    "unit", "exam", "unit_progress", "highlight", "study_time", "study_clock",
-                   "unit_content", "unit_item", "unit_cards", "item_report")
+                   "unit_content", "unit_item", "unit_cards", "item_report", "unit_personal")
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +65,16 @@ def no_background_content(monkeypatch):
 
     queued = AsyncMock()
     monkeypatch.setattr("app.unit_content._enqueue", queued)
+    return queued
+
+
+@pytest.fixture(autouse=True)
+def no_background_personal(monkeypatch):
+    """The same for opening a unit."""
+    from unittest.mock import AsyncMock
+
+    queued = AsyncMock()
+    monkeypatch.setattr("app.unit_personal._enqueue", queued)
     return queued
 
 

@@ -566,6 +566,28 @@ def make_unit_content_task(self, course_code: str, unit_id: str, run: str, owner
         raise
 
 
+PERSONAL_TIME_LIMIT_S = 3 * 60
+
+
+# Not retried: the student has the shared version, and will have started before a second try is through.
+@celery_app.task
+def make_unit_personal_task(course_code: str, unit_id: str, user_email: str) -> dict:
+    from app.llm_calls import llm_context
+    from app.unit_personal import fail_personal, make_personal
+
+    async def work() -> bool:
+        async with asyncio.timeout(PERSONAL_TIME_LIMIT_S):
+            return await make_personal(course_code, user_email, unit_id)
+
+    try:
+        with llm_context(user_email, course_code):
+            return {"personal": _worker_loop.run_until_complete(work())}
+    except Exception:
+        logger.exception("Could not make a personal version of %s", unit_id)
+        _worker_loop.run_until_complete(fail_personal(user_email, unit_id))
+        return {"personal": False}
+
+
 @celery_app.task(name="app.tasks.nightly_scheduler_task")
 def nightly_scheduler_task() -> dict:
     from app.scheduler import run_nightly_scheduler
