@@ -10,6 +10,7 @@ from typing import Any
 from app.courses import run_transaction
 from app.db import get_db
 from app.practice_items import RESUME_WINDOW_HOURS
+from app.rewards import award_step, current_streak, get_rollup, today_utc
 from app.units import NO_MODULE, course_modules
 
 EXAMS = ("CAT1", "CAT2", "FAT")
@@ -125,11 +126,13 @@ async def require_step(course_code: str, user_email: str, unit_id: str, step: st
     return state
 
 
-async def finish_step(course_code: str, user_email: str, unit_id: str, step: str) -> None:
+async def finish_step(course_code: str, user_email: str, unit_id: str, step: str) -> dict[str, Any] | None:
     """Mark a step as done; once done it stays so. Raises like ``require_step``. The flashcards and quiz
-    of a unit call this when the student finishes them: there is no way to just say so."""
+    of a unit call this when the student finishes them: there is no way to just say so.
+    Returns what it earned (#210), or None when it was done already."""
     if await require_step(course_code, user_email, unit_id, step) == "done":
-        return
+        return None
+    reward = await award_step(user_email, course_code, step, unit_id)
     await run_transaction(
         await get_db(),
         f"""BEGIN TRANSACTION;
@@ -137,6 +140,7 @@ async def finish_step(course_code: str, user_email: str, unit_id: str, step: str
             {STEPS[STEPS.index(step)]}_at = {STEPS[STEPS.index(step)]}_at ?? time::now();
         COMMIT TRANSACTION;""",
         {"key": progress_key(user_email, unit_id), "uid": user_email, "cc": course_code, "unit": unit_id})
+    return reward
 
 
 async def require_skip(course_code: str, user_email: str, unit_id: str) -> None:
@@ -155,9 +159,11 @@ def skip_needs(total: int) -> int:
     return -(-SKIP_PERCENT * total // 100)
 
 
-async def skip_unit(course_code: str, user_email: str, unit_id: str) -> None:
+async def skip_unit(course_code: str, user_email: str, unit_id: str) -> dict[str, Any] | None:
     """The student passed the skip quiz. That is the unit's quiz done; reading and flashcards count as
-    skipped unless they were done."""
+    skipped unless they were done. So it earns the quiz step's XP and nothing for the other two, which
+    can still be done, and earn theirs, later. Returns like ``finish_step``."""
+    reward = await award_step(user_email, course_code, "quiz", unit_id)
     await run_transaction(
         await get_db(),
         """BEGIN TRANSACTION;
@@ -165,11 +171,12 @@ async def skip_unit(course_code: str, user_email: str, unit_id: str) -> None:
             skipped_at = skipped_at ?? time::now(), quiz_at = quiz_at ?? time::now() WHERE skip_items != NONE;
         COMMIT TRANSACTION;""",
         {"key": progress_key(user_email, unit_id)})
+    return reward
 
 
 async def get_roadmap(course_code: str, user_email: str) -> dict[str, Any]:
-    """Every module with the student's steps, and which modules each exam covers. The modules of an exam
-    that isn't confirmed are left out: they may still change."""
+    """Every module with the student's steps, which modules each exam covers, and the student's XP and streak
+    in the course. The modules of an exam that isn't confirmed are left out: they may still change."""
     modules = await course_modules(course_code)
     units = await _with_states(course_code, user_email)
     exams = await _exams(course_code, {m["module_no"] for m in modules})
@@ -186,4 +193,7 @@ async def get_roadmap(course_code: str, user_email: str) -> dict[str, Any]:
             "units": [{"id": str(u["id"]), "title": u["title"], "topics": u["topics"], "steps": u["steps"],
                        "skipped": u["skipped"], "skip": u["skip"]} for u in mine],
         })
-    return {"modules": out, "exams": [e if e["confirmed"] else {**e, "modules": []} for e in exams]}
+    row = await get_rollup(user_email, course_code) or {}
+    return {"modules": out, "exams": [e if e["confirmed"] else {**e, "modules": []} for e in exams],
+            "rewards": {"xp_total": int(row.get("xp_total") or 0), "streak_days": current_streak(row),
+                        "active_today": row.get("last_active_date") == today_utc().isoformat()}}

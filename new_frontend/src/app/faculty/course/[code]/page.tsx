@@ -23,6 +23,7 @@ import { curriculumTopicOptions } from '@/lib/topics';
 import { usePageTitle } from '@/lib/usePageTitle';
 import CourseHeaderActions from './CourseHeaderActions';
 import GuardrailLogPanel from './GuardrailLogPanel';
+import { reportsQuery } from './ReportedItems';
 import RoadmapPanel from './RoadmapPanel';
 import styles from './UploadMaterials.module.css';
 
@@ -168,6 +169,8 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       return status !== 404 && status !== 403 && count < 2;
     },
   });
+
+  const { data: reports = [] } = useQuery(reportsQuery(courseCode));
 
   // Only the course list counts students.
   const { data: allCourses = [] } = useCourses();
@@ -682,7 +685,7 @@ export default function UploadMaterials({ params }: { params: Promise<{ code: st
       <Tabs
         label="Course sections"
         idPrefix="course"
-        items={TABS.map(t => ({ key: t.key, label: t.key === 'curriculum' && draft ? <>{t.label} <Tag tone="warn">To review</Tag></> : t.label }))}
+        items={TABS.map(t => ({ key: t.key, label: t.key === 'curriculum' && draft ? <>{t.label} <Tag tone="warn">To review</Tag></> : t.key === 'roadmap' && reports.length ? <>{t.label} <Tag tone="warn">{reports.length} reported</Tag></> : t.label }))}
         active={activeTab}
         onChange={setActiveTab}
       />

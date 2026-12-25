@@ -39,6 +39,7 @@ export default function Scoreboard({ board, course, colour, fresh }: {
         <li key={board.cards.indexOf(card)}>
           <p className={styles.question}><StudyText text={card.question} /></p>
           <div className={styles.answer}><StudyText text={card.answer} /></div>
+          {card.gone && <p className={styles.note}>Your faculty has taken this card out since. You won’t be asked it again.</p>}
           {card.redone && <p className={styles.note}>You got it when you went over it again.</p>}
           <SourceLink course={course} source={card.source} id={`board-${board.cards.indexOf(card)}`} about={card.question} />
         </li>

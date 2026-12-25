@@ -14,6 +14,7 @@ import { roadmapApi } from '@/lib/api/roadmap';
 import type { Highlight, Passage } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { courseHref, rememberCourse, roadmapHref, roadmapQuery, setUrlParams } from '@/lib/queries';
+import { refreshRewards } from '@/lib/rewards';
 import { usePageTitle } from '@/lib/usePageTitle';
 import { useStudyTime } from '@/lib/useStudyTime';
 import PdfPages, { type Marked, type PagesHandle } from './PdfPages';
@@ -116,6 +117,7 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
     onSuccess: roadmap => {
       queryClient.setQueryData(roadmapQuery(code).queryKey, roadmap);
       void queryClient.invalidateQueries({ queryKey: ['unit', code, target.unit] });
+      void refreshRewards(queryClient);
       showToast('Reading done. The flashcards are open.', 'success');
       leaving.current = true;
       router.push(back.href);

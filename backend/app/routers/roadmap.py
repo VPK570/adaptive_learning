@@ -1,14 +1,15 @@
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
 from app.auth import require_role
 from app.courses import ensure_course_access
+from app.item_reports import dismiss_reports, my_reports, report_item, reported_items
 from app.llm_calls import bind_llm_context
 from app.roadmap import StepLockedError, finish_step, get_exams, get_roadmap, require_step, set_exam
 from app.routers.quiz import start_skip_quiz, start_unit_quiz
-from app.schemas import CardRating, ExamPortions, ModuleUnits, NextLap, UnitItemEdit
+from app.schemas import CardRating, ExamPortions, ItemReport, ModuleUnits, NextLap, UnitItemEdit
 from app.unit_cards import get_cards, next_lap, rate_card
 from app.unit_content import (
     ContentError,
@@ -22,6 +23,7 @@ from app.unit_content import (
     unit_items,
     waiting,
 )
+from app.unit_personal import queue_personal
 from app.units import UnitConflictError, UnitError, faculty_units, publish_module, save_module, split_course
 from app.validation import sanitize_text, validate_course_code
 
@@ -137,6 +139,36 @@ async def remake_unit_item(course_code: str, unit_id: str, item_id: str, user: d
     return await _content(course_code, unit_id, user, change)
 
 
+# ── Reports ──
+
+@router.get("/courses/{course_code}/reports")
+async def list_reports(course_code: str, user: dict = Depends(staff)):
+    return await reported_items(await _course(course_code, user))
+
+
+@router.post("/courses/{course_code}/reports/{item_id}/dismiss")
+async def dismiss_item_reports(course_code: str, item_id: str, user: dict = Depends(staff)):
+    course_code = await _course(course_code, user)
+    await dismiss_reports(course_code, item_id)
+    return await reported_items(course_code)
+
+
+@router.get("/courses/{course_code}/reports/mine")
+async def list_my_reports(course_code: str, user: dict = Depends(student)):
+    return await my_reports(await _course(course_code, user), user["email"])
+
+
+@router.post("/courses/{course_code}/items/{item_id}/report")
+async def report(course_code: str, item_id: str, body: ItemReport, user: dict = Depends(student)):
+    course_code = await _course(course_code, user)
+    if body.reason == "other" and not body.note.strip():
+        raise HTTPException(422, "Write a few words about what is wrong")
+    try:
+        return {"status": await report_item(course_code, user["email"], item_id, body.reason, body.note)}
+    except LookupError:
+        raise HTTPException(404, "You can only report cards and questions you were given") from None
+
+
 @router.get("/courses/{course_code}/exams")
 async def list_exams(course_code: str, user: dict = Depends(staff)):
     return await get_exams(await _course(course_code, user))
@@ -171,20 +203,24 @@ async def _step(work):
 @router.post("/courses/{course_code}/units/{unit_id}/read")
 async def done_reading(course_code: str, unit_id: str, user: dict = Depends(student)):
     course_code = await _course(course_code, user)
-    await _step(finish_step(course_code, user["email"], unit_id, "read"))
-    return await get_roadmap(course_code, user["email"])
+    reward = await _step(finish_step(course_code, user["email"], unit_id, "read"))
+    return {**await get_roadmap(course_code, user["email"]), "step_reward": reward}
 
 
 @router.get("/courses/{course_code}/units/{unit_id}/flashcards")
-async def unit_flashcards(course_code: str, unit_id: str, user: dict = Depends(student)):
+async def unit_flashcards(course_code: str, unit_id: str, after: BackgroundTasks, user: dict = Depends(student)):
     course_code = await _course(course_code, user)
-    return await _step(get_cards(course_code, user["email"], unit_id))
+    cards = await _step(get_cards(course_code, user["email"], unit_id))
+    # Too late for these cards if it wasn't asked for before, but in time for the quiz (#211).
+    after.add_task(queue_personal, course_code, user["email"], unit_id)
+    return cards
 
 
 @router.post("/courses/{course_code}/units/{unit_id}/flashcards/rate")
 async def rate_unit_card(course_code: str, unit_id: str, body: CardRating, user: dict = Depends(student)):
     course_code = await _course(course_code, user)
-    return await _step(rate_card(course_code, user, unit_id, body.lap, body.position, body.known, body.latency_ms))
+    return await _step(rate_card(course_code, user, unit_id, body.lap, body.position, body.known, body.latency_ms,
+                                 (body.item_id, body.rev)))
 
 
 @router.post("/courses/{course_code}/units/{unit_id}/flashcards/next")

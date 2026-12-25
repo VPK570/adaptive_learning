@@ -156,7 +156,11 @@ export interface QuizQuestion {
   user_answer_index?: number;
   is_correct?: boolean;
   bloom_level?: number;
+  /** Its place in the quiz as the server keeps it. Not the place in this list: questions can be taken out. */
   q_index?: number;
+  /** For a question of a unit: the shared question this is a copy of, and its version (#209). */
+  item_id?: string;
+  rev?: number;
   /** Absent until the question is answered, and on quizzes made before it was recorded. */
   source?: NoteSource | null;
   /** Time on the question in ms (from showing it to answering), as recorded by the server. */
@@ -193,12 +197,13 @@ export interface SaveQuizResponse {
   rewards?: RewardSummary | null;
   /** Only for the quiz that can skip a unit (#207): did it, and how many right answers that takes. */
   skip?: SkipResult | null;
+  step_reward?: StepReward | null;
 }
 
 export interface SkipResult { passed: boolean; needed: number }
 
 /** A quiz that was handed in, to look at again. */
-export interface QuizResult extends Omit<SaveQuizResponse, 'status' | 'rewards'> {
+export interface QuizResult extends Omit<SaveQuizResponse, 'status' | 'rewards' | 'step_reward'> {
   id: string;
   course_code: string;
   topic: string;
@@ -422,6 +427,18 @@ export interface UnitContent extends ContentState { cards: UnitCard[]; questions
 /** A card has an answer, a question the rest. */
 export interface UnitItemEdit { question: string; answer?: string; options?: string[]; correct_index?: number; explanation?: string }
 
+export type ReportReason = 'wrong_answer' | 'ambiguous' | 'unclear' | 'not_in_notes' | 'typo' | 'other';
+/** What students reported about a card or question (#209). Nothing in it says who they are. */
+export interface ReportedItem {
+  item: UnitCard | UnitQuestion;
+  unit: { id: string; title: string };
+  reports: number;
+  reasons: { reason: ReportReason; count: number }[];
+  notes: string[];
+  /** Other words in which some students read the question. */
+  wordings: string[];
+}
+
 /** A student's flashcard rounds in a unit. A lap is a round, or its wrong cards once more. */
 export interface UnitCardsRun {
   status: 'ready';
@@ -438,10 +455,14 @@ export interface UnitCardsRun {
   round_2: { wrong: number; new: number } | null;
   /** Both rounds are over and the quiz is open. */
   finished: boolean;
+  step_reward?: StepReward | null;
   /** Once finished. A redo doesn't change it. */
   scoreboard: Scoreboard | null;
 }
 export interface RoundCard {
+  /** The shared card this is a copy of, and its version (#209). */
+  item_id: string;
+  rev: number;
   question: string;
   answer: string;
   /** Title of the earlier unit this old mistake is from (#208). */
@@ -449,13 +470,15 @@ export interface RoundCard {
   /** Only once the card is rated. */
   source: NoteSource | null;
 }
-export interface ScoredCard extends RoundCard {
+export interface ScoredCard extends Omit<RoundCard, 'item_id' | 'rev'> {
   topic: string;
   /** Known in round 1 and in round 2; null when the card wasn't in it. */
   rounds: (boolean | null)[];
   result: 'right' | 'corrected' | 'wrong';
   /** Still wrong after round 2, but right when the student went over it again. */
   redone: boolean;
+  /** Faculty have taken it out since (#209). */
+  gone?: boolean;
 }
 export interface Scoreboard { cards: ScoredCard[]; ms: number }
 export type UnitCards = UnitCardsRun | { status: 'making' | 'failed'; unit: { id: string; title: string } };
@@ -493,7 +516,14 @@ export interface RoadmapUnit {
 }
 export interface RoadmapModule { module_no: number; title: string; percent: number; units: RoadmapUnit[] }
 /** The modules of an exam that isn't confirmed are empty. */
-export interface Roadmap { modules: RoadmapModule[]; exams: Exam[] }
+export interface Roadmap {
+  modules: RoadmapModule[];
+  exams: Exam[];
+  /** The student's XP and streak in this course. */
+  rewards?: { xp_total: number; streak_days: number; active_today: boolean };
+  /** Only right after "Done reading". */
+  step_reward?: StepReward | null;
+}
 
 export interface ChatSession {
   session_id: string;
@@ -771,6 +801,9 @@ export interface RewardSummary {
   duplicate: boolean;
   capped: boolean;
 }
+
+/** What finishing a step of the roadmap earned (#210). Only in the answer that finished it. */
+export interface StepReward extends RewardSummary { step: Step | 'module_test' }
 
 export interface BadgeInfo extends NewBadge {
   /** Only on badges earned step by step, and not earned yet. */

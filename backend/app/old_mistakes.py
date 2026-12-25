@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.db import get_db
+from app.item_updates import copy_item, current_items
 from app.knowledge_state import KnowledgeStateManager, _as_dt
 from app.roadmap import published_units
 
@@ -52,14 +53,12 @@ async def old_mistakes(user_email: str, course_code: str, unit_id: str) -> list[
     if not mine:
         return []
     # As it is now: a card that faculty corrected comes back corrected, one they took out or replaced doesn't.
-    now_in = {str(i["id"]): i for i in await db.query(
-        "SELECT * FROM unit_item WHERE course_code = $cc AND kind = 'card' AND unit_id IN $units",
-        {**params, "units": sorted({c["unit_id"] for c in mine})}) or []}
+    now_in = await current_items(mine)
     cards = []
     for card in mine:
         item = now_in.get(card["item_id"])
-        if item and (item["edited"] or item["question"] == card["question"]):
-            cards.append({**card, "question": item["question"], "answer": item["answer"], "source": item["source"]})
+        if item and not item.get("removed_at") and (item.get("made") or 0) == card.get("made", 0):
+            cards.append({**copy_item(item), "unit_id": card["unit_id"], "unit_title": card["unit_title"]})
     states = await KnowledgeStateManager().get_student_course_states(user_email, course_code)
     due_at = {(s["topic_id"], int(s["bloom_level"])): _as_dt(s.get("next_review_at")) for s in states}
     return pick(cards, _histories(runs), due_at, datetime.now(timezone.utc))

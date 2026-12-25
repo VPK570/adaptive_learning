@@ -9,13 +9,15 @@ import AppShell from '@/app/components/AppShell';
 import Combobox from '@/app/components/Combobox';
 import { StudyText } from '@/app/components/Markdown';
 import Modal from '@/app/components/Modal';
+import ReportItem from '@/app/components/ReportItem';
 import SourceLink, { isReturning } from '@/app/components/SourceLink';
+import StepReward from '@/app/components/StepReward';
 import { useToast } from '@/app/components/ToastContext';
 import { Button, ButtonLink, CoursePicker, Empty, Loading, Mark, Notice, PageHead, Stepper, Tag, ToggleChips } from '@/app/components/ui';
 import { analyticsApi } from '@/lib/api/analytics';
 import { quizApi, type SavedQuizSummary } from '@/lib/api/quiz';
 import { roadmapApi } from '@/lib/api/roadmap';
-import type { GeneratedQuiz, QuizQuestion, SkipResult } from '@/lib/api/types';
+import type { GeneratedQuiz, QuizQuestion, SkipResult, StepReward as Reward } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { markerFor } from '@/lib/markers';
 import { curriculumQuery, reviewQueueQuery, roadmapHref, roadmapQuery, setUrlParams, unitCardsHref, unitHref, unitQuizHref, useCourseChoice, useCourses } from '@/lib/queries';
@@ -113,6 +115,7 @@ export default function QuizPage() {
   const [resultId] = useState(() => searchParams.get('result') || '');
   const [resuming, setResuming] = useState(!!interruptedId || !!resultId);
   const [skipResult, setSkipResult] = useState<SkipResult | null>(null);
+  const [stepReward, setStepReward] = useState<Reward | null>(null);
   /** These results have just come in, as opposed to being opened again. */
   const [fresh, setFresh] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -269,6 +272,7 @@ export default function QuizPage() {
     setSaved(false);
     setSaveFailed(false);
     setSkipResult(null);
+    setStepReward(null);
     setTimer(Math.floor(elapsedRef.current / 1000));
     setUrlParams({ quiz: data.quiz_id, result: null });
     if (next < 0) {
@@ -335,6 +339,7 @@ export default function QuizPage() {
   const cancelGenerate = () => generateAbortRef.current?.abort();
 
   // The answer key never reaches the client before an answer: the server grades and reveals it.
+  const reopenRef = useRef<() => void>(() => {});
   const handleSelectOption = async (index: number) => {
     if (answered || answerPending || !quizId) return;
     const questionIndex = currentIndex;
@@ -343,7 +348,7 @@ export default function QuizPage() {
     setSelectedOption(index);
     setAnswerPending(true);
     try {
-      const res = await quizApi.answer(quizId, questionIndex, index, latency);
+      const res = await quizApi.answer(quizId, questions[questionIndex].q_index ?? questionIndex, index, latency, questions[questionIndex].rev);
       if (run !== runRef.current) return;
       setQuestions(prev => prev.map((item, i) => i === questionIndex ? {
         ...item,
@@ -358,7 +363,10 @@ export default function QuizPage() {
     } catch (e) {
       if (run !== runRef.current) return;
       setSelectedOption(null);
-      showToast(getErrorMessage(e, 'Could not check your answer. Please try again.'), 'error');
+      // Faculty corrected this question or took it out: go on with the quiz as it is now.
+      const changed = axios.isAxiosError(e) && e.response?.status === 409;
+      showToast(getErrorMessage(e, 'Could not check your answer. Please try again.'), changed ? 'info' : 'error');
+      if (changed) reopenRef.current();
     } finally {
       if (run === runRef.current) setAnswerPending(false);
     }
@@ -384,8 +392,9 @@ export default function QuizPage() {
         // later retakes of these questions are graded against the saved copy
         if (res.id) setQuizId(res.id);
         // show the server's grading, not anything computed locally
-        if (res.questions?.length === finished.length) setQuestions(res.questions);
+        if (res.questions?.length) setQuestions(res.questions);
         setSkipResult(res.skip ?? null);
+        setStepReward(res.step_reward ?? null);
         setFresh(true);
         setSaved(true);
         setUrlParams({ quiz: null, result: res.id });
@@ -606,6 +615,8 @@ export default function QuizPage() {
 
   // A-F or 1-6 answers the question. Enter works through the focused Next button.
   const pickRef = useRef<(index: number) => void>(() => {});
+  // The running quiz once more from the server, at the first question without an answer.
+  useEffect(() => { reopenRef.current = () => { if (unitId) void openUnitQuiz(); else if (quizId) void resumeQuiz(quizId); }; });
   useEffect(() => { pickRef.current = i => { if (q && i < q.options.length) void handleSelectOption(i); }; });
   useEffect(() => {
     if (!inProgress) return;
@@ -824,6 +835,7 @@ export default function QuizPage() {
               <p className={styles.keys}>Press A to {String.fromCharCode(64 + q.options.length)} to answer.</p>
             )}
           </div>
+          {q.item_id && <div><ReportItem key={q.item_id} course={quizCourse} itemId={q.item_id} kind="question" onFixed={answered ? undefined : () => reopenRef.current()} /></div>}
         </div>
       )}
 
@@ -852,6 +864,8 @@ export default function QuizPage() {
               {skipping ? '' : scorePct >= 80 ? 'You know this well.' : scorePct >= 60 ? 'Nearly there. Look over the ones you missed.' : 'Read the explanations, ask the tutor, then try again.'}
             </p>
           </header>}
+
+          {stepReward && <StepReward reward={stepReward} />}
 
           {!skipping && <div className={styles.actions}>
             {roadmap && <ButtonLink variant="primary" href={roadmap}>Back to the roadmap</ButtonLink>}
@@ -891,13 +905,16 @@ export default function QuizPage() {
                       <p><span className="sr-only">Correct answer: </span><Mark value={1} colour="green"><StudyText text={right} /></Mark></p>
                     )}
                     {item.explanation && <div className={styles.explanation}><StudyText text={item.explanation} /></div>}
-                    {!item.is_correct && (
+                    {(!item.is_correct || item.item_id) && (
                       <div className={styles.actions}>
                         {/* Once saved, the results can be opened again on the way back. */}
-                        {saved && <SourceLink course={quizCourse} source={item.source} id={`question-${idx}`} about={item.question} />}
-                        <ButtonLink size="sm" variant="quiet" href={askHref(quizCourse, `Help me understand this quiz question I got wrong: ${item.question}`)}>
-                          Ask the tutor about this
-                        </ButtonLink>
+                        {saved && !item.is_correct && <SourceLink course={quizCourse} source={item.source} id={`question-${idx}`} about={item.question} />}
+                        {!item.is_correct && (
+                          <ButtonLink size="sm" variant="quiet" href={askHref(quizCourse, `Help me understand this quiz question I got wrong: ${item.question}`)}>
+                            Ask the tutor about this
+                          </ButtonLink>
+                        )}
+                        {item.item_id && <ReportItem course={quizCourse} itemId={item.item_id} kind="question" about={item.question} />}
                       </div>
                     )}
                   </div>

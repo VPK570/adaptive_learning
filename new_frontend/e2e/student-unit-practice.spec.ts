@@ -1,10 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
-import { apiPath, loadRun } from './support';
+import { apiPath, loadRun, shots } from './support';
 
 const UNIT = 'unit:u1';
 const course = () => loadRun().courses[0].code;
 const path = (rest: string) => apiPath(`/courses/${course()}/units/unit%3Au1/${rest}`);
-const card = (n: number) => ({ question: `Question ${n}?`, answer: `Answer ${n}`, from_unit: null, source: null });
+const card = (n: number) => ({ item_id: `unit_item:c${n}`, rev: 0, question: `Question ${n}?`, answer: `Answer ${n}`, from_unit: null, source: null });
 
 /** Two cards in round 1 and one new one in round 2, answered as the server would. */
 async function setUpCards(page: Page) {
@@ -28,7 +28,8 @@ async function setUpCards(page: Page) {
     expect([lap, position]).toEqual([laps.length - 1, laps.at(-1)!.results.length]);
     latencies.push(latency_ms);
     laps.at(-1)!.results.push(known);
-    return route.fulfill({ json: { ...state(), rewards: null } });
+    const step_reward = state().finished ? { step: 'flashcards', xp_awarded: 5, xp_total: 60, level: 1, streak_days: 4, new_badges: [], duplicate: false, capped: false } : null;
+    return route.fulfill({ json: { ...state(), step_reward, rewards: step_reward && { ...step_reward, xp_awarded: 6 } } });
   });
   await page.route(path('flashcards/next'), route => {
     const { redo } = route.request().postDataJSON();
@@ -73,6 +74,13 @@ test.describe('Practice of a unit', () => {
       await page.keyboard.press('ArrowRight');
     }
     await expect(page.getByRole('link', { name: 'Take the quiz' })).toHaveAttribute('href', /\/student\/quiz\?course=.+&unit=unit%3Au1&exam=CAT1$/);
+    // Finishing pays once: not when the page is opened again.
+    await expect(page.getByText('5 XP for finishing the flashcards')).toBeVisible();
+    await expect(page.getByText('4 days in a row')).toBeVisible();
+    await shots(page, 'step-reward-flashcards');
+    await page.reload();
+    await expect(page.getByRole('link', { name: 'Take the quiz' })).toBeVisible();
+    await expect(page.getByText('5 XP for finishing the flashcards')).toHaveCount(0);
     expect(latencies).toHaveLength(5);
     expect(latencies.every(ms => ms >= 0 && ms < 60_000)).toBe(true);
   });
@@ -103,7 +111,8 @@ test.describe('Practice of a unit', () => {
       return route.fulfill({ json: { q_index, user_answer_index: answer_index, is_correct: answer_index === 0, correct_index: 0, explanation: 'Because.', source: null } });
     });
     await page.route(apiPath('/quiz/save'), route => route.fulfill({ json: {
-      id: 'quiz:q1', status: 'saved', score: 2, total: 3, questions: route.request().postDataJSON().questions, rewards: null } }));
+      id: 'quiz:q1', status: 'saved', score: 2, total: 3, questions: route.request().postDataJSON().questions, rewards: null,
+      step_reward: { step: 'quiz', xp_awarded: 0, xp_total: 200, level: 2, streak_days: 1, new_badges: [], duplicate: false, capped: true } } }));
 
     await page.goto(`/student/quiz?course=${course()}&unit=${encodeURIComponent(UNIT)}&exam=CAT1`);
     await expect(page.getByRole('heading', { name: 'Quiz question 2?' })).toBeVisible({ timeout: 15000 });
@@ -114,6 +123,9 @@ test.describe('Practice of a unit', () => {
     await page.keyboard.press('b');
     await page.getByRole('button', { name: 'See results' }).click();
     await expect(page.getByRole('heading', { name: '2 of 3 correct' })).toBeVisible();
+    await expect(page.getByText('You’ve finished the quiz')).toBeVisible();
+    await expect(page.getByText('That’s all the XP for today in this course')).toBeVisible();
+    await shots(page, 'step-reward-quiz-capped');
     await expect(page.getByLabel('Score by kind of question')).toContainText('Easy');
     await expect(page.getByRole('button', { name: 'New quiz' })).toHaveCount(0);
     await expect(page.locator('main').getByRole('link', { name: 'Back to the roadmap' }).last()).toHaveAttribute('href', /\/roadmap\?exam=CAT1&unit=unit%3Au1$/);

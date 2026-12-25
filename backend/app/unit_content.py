@@ -1,14 +1,15 @@
 """The flashcards and quiz of a unit, made once in the background and the same for every student (#202).
 
 They are made from the pages the unit tells students to read. Each item keeps its place in the notes; one
-the model can't place is dropped. Faculty can change single items. What a student has answered is a copy
-(`unit_cards`, `quiz_draft`, `quiz`), so that never changes with them.
+the model can't place is dropped. Faculty can change single items. Students work on copies (`unit_cards`,
+`quiz_draft`, `quiz`); `item_updates` says which changes reach them.
 """
 import asyncio
 import hashlib
 import json
 import logging
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from app.config import settings
@@ -148,12 +149,14 @@ async def _write_items(course_code: str, unit: dict) -> list[dict[str, Any]]:
     if not passages:
         raise ContentError("The pages of this unit have no text to make cards and questions from")
     made: list[dict[str, Any]] = []
+    # What faculty took out must not come back.
+    removed = await _removed(str(unit["id"]))
 
     async def batch(kind: str, count: int, levels: tuple[int, ...], offset: float, **extra) -> None:
         got: list[dict] = []
         # Once more, with other passages, when much of it could not be used.
         for shift in (0.0, 0.5):
-            avoid = [m["question"] for m in [*made, *got] if kind == ("card" if "answer" in m else "question")]
+            avoid = [m["question"] for m in [*removed, *made, *got] if kind == ("card" if m.get("answer") else "question")]
             got += await _ask(course_code, unit, kind, count - len(got), levels,
                               _spread(passages, (offset + shift) % 1), avoid)
             if len(got) * 2 > count:
@@ -228,7 +231,7 @@ async def make_content(course_code: str, unit_id: str, run: str) -> int:
             LET $ours = UPDATE type::record('unit_content', $key) SET status = 'ready', error = NONE, basis = $basis
                 WHERE run = $run;
             IF array::len($ours) = 0 { THROW 'replaced'; };
-            DELETE unit_item WHERE unit_id = $unit;
+            DELETE unit_item WHERE unit_id = $unit AND removed_at = NONE;
             INSERT INTO unit_item $items;
             COMMIT TRANSACTION;""",
             {"key": record_key(unit_id, "unit"), "run": run, "unit": unit_id, "basis": basis_of(unit), "items": items})
@@ -256,8 +259,13 @@ async def _state(unit_id: str) -> dict[str, Any] | None:
 
 async def unit_items(unit_id: str, kind: str | None = None) -> list[dict[str, Any]]:
     return await (await get_db()).query(
-        "SELECT * FROM unit_item WHERE unit_id = $unit AND ($kind = NONE OR kind = $kind) ORDER BY position, id",
-        {"unit": unit_id, "kind": kind}) or []
+        "SELECT * FROM unit_item WHERE unit_id = $unit AND removed_at = NONE AND ($kind = NONE OR kind = $kind) "
+        "ORDER BY position, id", {"unit": unit_id, "kind": kind}) or []
+
+
+async def _removed(unit_id: str) -> list[dict[str, Any]]:
+    return await (await get_db()).query(
+        "SELECT question, answer FROM unit_item WHERE unit_id = $unit AND removed_at != NONE", {"unit": unit_id}) or []
 
 
 async def content_states(course_code: str) -> dict[str, dict[str, Any]]:
@@ -287,7 +295,7 @@ def _difficulty(bloom_level: int) -> str:
     return next(name for name, levels in DIFFICULTIES if bloom_level in levels)
 
 
-def _shown_item(row: dict[str, Any]) -> dict[str, Any]:
+def shown_item(row: dict[str, Any]) -> dict[str, Any]:
     out = {"id": str(row["id"]), "topic": row["topic"], "question": row["question"], "source": row["source"],
            "edited": row["edited"]}
     if row["kind"] == "card":
@@ -299,25 +307,40 @@ def _shown_item(row: dict[str, Any]) -> dict[str, Any]:
 async def faculty_content(unit: dict[str, Any]) -> dict[str, Any]:
     items = await unit_items(str(unit["id"]))
     return {**shown_state(unit, await _state(str(unit["id"]))),
-            "cards": [_shown_item(r) for r in items if r["kind"] == "card"],
-            "questions": [_shown_item(r) for r in items if r["kind"] == "question"]}
+            "cards": [shown_item(r) for r in items if r["kind"] == "card"],
+            "questions": [shown_item(r) for r in items if r["kind"] == "question"]}
 
 
 async def _item(unit_id: str, item_id: str) -> dict[str, Any]:
     key = record_key(item_id, "unit_item")
     rows = await (await get_db()).query(
-        "SELECT * FROM type::record('unit_item', $key) WHERE unit_id = $unit", {"key": key, "unit": unit_id}) if key else []
+        "SELECT * FROM type::record('unit_item', $key) WHERE unit_id = $unit AND removed_at = NONE",
+        {"key": key, "unit": unit_id}) if key else []
     if not rows:
         raise LookupError(item_id)
     return rows[0]
 
 
-async def _change_item(row: dict[str, Any], values: dict[str, Any]) -> None:
-    changed = await (await get_db()).query(
-        "UPDATE $id MERGE $values WHERE rev = $rev",
-        {"id": row["id"], "values": {**values, "rev": row["rev"] + 1}, "rev": row["rev"]})
-    if not changed:
-        raise ContentError("Someone else changed this in the meantime. Reload the page to see it.")
+# What a change does to the reports about the item (#209). Another question in its place can be reported anew.
+_REPORTS_FIXED = "UPDATE item_report SET status = 'fixed' WHERE item_id = $item AND status = 'open';"
+_REPORTS_OVER = "DELETE item_report WHERE item_id = $item;"
+
+
+async def _change_item(row: dict[str, Any], values: dict[str, Any], reports: str = _REPORTS_FIXED) -> None:
+    """Every change counts up `rev`: that is how copies notice it (see `item_updates`)."""
+    try:
+        await run_transaction(
+            await get_db(),
+            f"""BEGIN TRANSACTION;
+            LET $changed = UPDATE $id MERGE $values WHERE rev = $rev;
+            IF array::len($changed) = 0 {{ THROW 'item_changed'; }};
+            {reports}
+            COMMIT TRANSACTION;""",
+            {"id": row["id"], "item": str(row["id"]), "values": {**values, "rev": row["rev"] + 1}, "rev": row["rev"]})
+    except TransactionError as e:
+        if "item_changed" not in str(e):
+            raise
+        raise ContentError("Someone else changed this in the meantime. Reload the page to see it.") from None
 
 
 async def edit_item(unit_id: str, item_id: str, values: dict[str, Any]) -> None:
@@ -338,11 +361,12 @@ async def edit_item(unit_id: str, item_id: str, values: dict[str, Any]) -> None:
 
 
 async def delete_item(unit_id: str, item_id: str) -> None:
+    """Nobody gets it any more, except in the results of those who answered it."""
     row = await _item(unit_id, item_id)
     others = [r for r in await unit_items(unit_id, row["kind"]) if r["id"] != row["id"]]
     if not others:
         raise ContentError(f"This is the unit's last {row['kind']}. Edit it or write a new one instead.")
-    await (await get_db()).query("DELETE $id", {"id": row["id"]})
+    await _change_item(row, {"removed_at": datetime.now(timezone.utc)})
 
 
 async def remake_item(course_code: str, unit: dict[str, Any], item_id: str) -> None:
@@ -353,8 +377,8 @@ async def remake_item(course_code: str, unit: dict[str, Any], item_id: str) -> N
     if not passages:
         raise ContentError("The pages of this unit have no text to make it from")
     levels = (1, 2, 3) if row["kind"] == "card" else next(ls for _, ls in DIFFICULTIES if row["bloom_level"] in ls)
-    avoid = [r["question"] for r in await unit_items(unit_id, row["kind"])]
+    avoid = [r["question"] for r in [*await unit_items(unit_id, row["kind"]), *await _removed(unit_id)]]
     got = await _ask(course_code, unit, row["kind"], 2, levels, _spread(passages, uuid.uuid4().int % 100 / 100), avoid)
     if not got:
         raise ContentError("Nothing new came out of the notes. Try again, or edit it yourself.")
-    await _change_item(row, {**_row(got[0], row["kind"]), "edited": False})
+    await _change_item(row, {**_row(got[0], row["kind"]), "edited": False, "made": (row.get("made") or 0) + 1}, _REPORTS_OVER)

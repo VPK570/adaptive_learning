@@ -349,6 +349,8 @@ Daily cap: 200 XP per student per course per UTC day. Every award is one row in 
 
 Actions that earn XP return a summary: `{xp_awarded, xp_total, level, streak_days, new_badges, duplicate, capped}`.
 
+A step of the roadmap pays once per student when it is finished: reading 10 XP, flashcards 5, quiz 5, on top of what cards and answers earn by themselves. The response that finishes it has a `step_reward`: the same summary plus `step`. Skipping a unit earns the quiz step only.
+
 **`GET /rewards/me?course_code=`** (students) — `xp_total`, `level`, `xp_into_level`, `xp_for_next_level`, `progress`, `streak_days`, `best_streak`, `active_today`, `xp_today`, `daily_cap`, earned `badges`, `badges_total`, `recent_events`.
 
 **`GET /rewards/badges?course_code=`** (students) — the 10-badge catalog with `earned` / `earned_at`, and `progress` (`{current, target}`) on unearned badges that are reached step by step.
@@ -447,34 +449,35 @@ A roadmap unit and the pages to read in it, in order. Students get published uni
 
 **`GET /courses/{course_code}/roadmap`**
 
-Students only: every module with its published units, and which modules each exam covers. A step is `done`, `skipped`, `open` or `locked`; a skipped step counts as finished, but can still be done. `skipped` on the unit: it was skipped and not studied since. `skip` is the student's one try at skipping it: `open`, `started` (its quiz can be finished) or `null`. The modules of an exam that isn't confirmed are left empty.
+Students only: every module with its published units, which modules each exam covers, and the student's XP and streak in the course. A step is `done`, `skipped`, `open` or `locked`; a skipped step counts as finished, but can still be done. `skipped` on the unit: it was skipped and not studied since. `skip` is the student's one try at skipping it: `open`, `started` (its quiz can be finished) or `null`. The modules of an exam that isn't confirmed are left empty.
 
 ```json
 {"modules": [{"module_no": 1, "title": "Diodes", "percent": 33, "units": [
    {"id": "unit:abc", "title": "Junctions", "topics": ["Junctions"],
     "steps": {"read": "done", "flashcards": "open", "quiz": "locked"}, "skipped": false, "skip": "open"}]}],
- "exams": [{"name": "CAT1", "modules": [1, 2], "confirmed": true}]}
+ "exams": [{"name": "CAT1", "modules": [1, 2], "confirmed": true}],
+ "rewards": {"xp_total": 135, "streak_days": 4, "active_today": true}}
 ```
 
 **`POST /courses/{course_code}/units/{unit_id}/read`**
 
-Students only: "Done reading". Opens the unit's flashcards and returns the roadmap. `403` while the unit is locked. There is no such call for flashcards and quizzes: finishing them on the server does it.
+Students only: "Done reading". Opens the unit's flashcards and returns the roadmap, plus `step_reward`: what this earned, the first time. `403` while the unit is locked. There is no such call for flashcards and quizzes: finishing them on the server does it.
 
 **`GET /courses/{course_code}/units/{unit_id}/flashcards`**
 
-Students only: where they are in the unit's flashcards. The first call starts round 1. `403` while the step is locked. A lap is a round, or its wrong cards once more; `results` has the ratings so far.
+Students only: where they are in the unit's flashcards. The first call starts round 1. `403` while the step is locked. The order, up to two extra cards in round 1 and the wording of some questions can be the student's own; `item_id` is always the shared item. A lap is a round, or its wrong cards once more; `results` has the ratings so far.
 
 ```json
 {"status": "ready", "unit": {"id": "unit:abc", "title": "Junctions"}, "lap": 0, "round": 1, "redo": false,
- "cards": [{"question": "...", "answer": "...", "from_unit": null, "source": {"document_id": "...", "document": "Notes.pdf", "page": 4, "quote": "..."}}],
+ "cards": [{"item_id": "unit_item:x", "rev": 0, "question": "...", "answer": "...", "from_unit": null, "source": {"document_id": "...", "document": "Notes.pdf", "page": 4, "quote": "..."}}],
  "results": [true], "wrong": 1, "round_2": {"wrong": 1, "new": 6}, "finished": false, "scoreboard": null}
 ```
 
-`from_unit` is the title of the earlier unit an old mistake comes from. `source` is `null` until the card is rated: its quote can give the answer away. `wrong`, `round_2` and `finished` say what can come next, once the lap is over. Once finished, `scoreboard` has every card with its `topic`, `source`, `from_unit`, `rounds` (known in round 1 and 2, `null` when it wasn't asked), `result` (`right`, `corrected`: wrong in round 1 and right in round 2, or `wrong`) and `redone` (still wrong, but right in a later redo), and `ms`, the time both rounds took. With no cards yet the answer is `{"status": "making" | "failed", "unit": ...}`.
+`from_unit` is the title of the earlier unit an old mistake comes from. `source` is `null` until the card is rated: its quote can give the answer away. `wrong`, `round_2` and `finished` say what can come next, once the lap is over. Once finished, `scoreboard` has every card with its `topic`, `source`, `from_unit`, `rounds` (known in round 1 and 2, `null` when it wasn't asked), `result` (`right`, `corrected`: wrong in round 1 and right in round 2, or `wrong`), `redone` (still wrong, but right in a later redo) and `gone` (faculty took it out after it was rated), and `ms`, the time both rounds took. With no cards yet the answer is `{"status": "making" | "failed", "unit": ...}`.
 
 **`POST /courses/{course_code}/units/{unit_id}/flashcards/rate`**
 
-Body `{"lap": 0, "position": 1, "known": true, "latency_ms": 2300}`: rate the next card. Returns the same as the `GET`, plus `rewards`. A card that was already rated keeps its rating. The last card of round 2 opens the quiz.
+Body `{"lap": 0, "position": 1, "known": true, "latency_ms": 2300, "item_id": "unit_item:x", "rev": 0}`: rate the next card. Returns the same as the `GET`, plus `rewards`. The answer that finishes the step has its part of them in `step_reward` too. A card that was already rated keeps its rating. `item_id` and `rev` (optional) say which card the student was looking at: if faculty changed it or took it out meanwhile, nothing is rated and the answer has what is there now. The last card of round 2 opens the quiz.
 
 **`POST /courses/{course_code}/units/{unit_id}/flashcards/next`**
 
@@ -483,6 +486,8 @@ Body `{"after": 0, "redo": false}`: after lap 0, start round 2 (the cards that w
 **`POST /courses/{course_code}/units/{unit_id}/quiz`**
 
 Students only: the quiz of the unit, in the format of `GET /quiz/open/{quiz_id}` plus `status`. Picks up the one left open, else starts an attempt. Answer and save it with `/quiz/answer` and `/quiz/save`; saving it with every question answered opens the next unit, whatever the score. It asks the questions the student hasn't seen the answers of; when fewer than 3 are left it asks all of them, as a retake.
+
+Questions of a unit have an `item_id` and a `rev`. Send `rev` with `/quiz/answer`: `409` means that faculty changed the question or took it out while it was on screen, and the quiz has to be loaded again. `q_index` is a question's place in the quiz as stored, so it has gaps where questions were taken out.
 
 **`POST /courses/{course_code}/units/{unit_id}/skip`**
 
@@ -494,7 +499,15 @@ Faculty and admins: the unit's shared cards and questions with their answers and
 
 **`PUT` / `DELETE /courses/{course_code}/units/{unit_id}/items/{item_id}`**, **`POST .../items/{item_id}/remake`**
 
-Change, remove or replace one card (`question`, `answer`) or question (`question`, `options`, `correct_index`, `explanation`). Returns the unit's content. Students who have already begun keep the version they had. `422` for something unusable, or the last card or question of a unit.
+Change, remove or replace one card (`question`, `answer`) or question (`question`, `options`, `correct_index`, `explanation`). Returns the unit's content. The change reaches every student who hasn't answered the item, also in rounds and quizzes under way, and closes the reports about it. `422` for something unusable, or the last card or question of a unit.
+
+**`POST /courses/{course_code}/items/{item_id}/report`**
+
+Students only: report a card or question they were given. Body `{"reason": "wrong_answer", "note": "..."}`; the reason is one of `wrong_answer`, `ambiguous`, `unclear`, `not_in_notes`, `typo` or `other` (which needs a note). Returns `{"status": "sent"}`, or `"fixed"` when faculty have changed or removed the item since the student got it. There is one report per student and item: another one changes nothing. `404` for an item they never got. `GET /courses/{course_code}/reports/mine` lists the ids of the items they reported.
+
+**`GET /courses/{course_code}/reports`**, **`POST .../reports/{item_id}/dismiss`**
+
+Faculty (own courses) and admins: the items with open reports, most reported first, each with its `unit`, the number of `reports`, `reasons` (`{reason, count}`), `notes`, and `wordings` (what some students read instead of the shared question). There is nothing about who reported or when. Edit or remove an item with the calls above; dismissing leaves it as it is. Each returns the list.
 
 **`GET /courses/{course_code}/units`**
 

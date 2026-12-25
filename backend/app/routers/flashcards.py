@@ -15,7 +15,7 @@ from app.llm_calls import bind_llm_context
 from app.llm_json import safe_json_parse
 from app.note_sources import PROMPT_FIELDS, attach_sources, numbered, recheck_sources
 from app.planner import heuristic_topic
-from app.practice_items import _card_bloom, _clean_cards
+from app.practice_items import _card_bloom, _clean_cards, shared_text
 from app.provider_router import router as client
 from app.rewards import FLASHCARD_XP, award, item_key, merge_summaries
 from app.routers.quiz import is_record_id
@@ -196,7 +196,7 @@ async def _review_card(flashcard_set: dict, card_index: int, known: bool, user: 
     user_email = user["email"]
     cards = flashcard_set.get("cards") or []
     card = cards[card_index] if isinstance(cards[card_index], dict) else {}
-    iid = item_key(str(card.get("question", "")))
+    iid = item_key(shared_text(card))
     course_code = flashcard_set.get("course_code", "")
     topic = flashcard_set.get("topic") or "general"
     bloom = _card_bloom(card)

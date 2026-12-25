@@ -1,14 +1,16 @@
 "use client";
 
-import React, { use, useEffect, useRef } from 'react';
+import React, { use, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BookOpen, Check, ChevronsRight, ClipboardCheck, Layers, ListChecks, Lock } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
+import StepReward from '@/app/components/StepReward';
+import Tally from '@/app/components/Tally';
 import { Button, Empty, Loading, Notice, PageHead, Segmented } from '@/app/components/ui';
 import { coursesApi } from '@/lib/api/courses';
-import type { ExamName, RoadmapModule, RoadmapUnit, Step } from '@/lib/api/types';
+import type { ExamName, Roadmap, RoadmapModule, RoadmapUnit, Step } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { courseHref, moduleName, rememberCourse, roadmapQuery, setUrlParams, skipUnitHref, unitCardsHref, unitHref, unitQuizHref } from '@/lib/queries';
 import { usePageTitle } from '@/lib/usePageTitle';
@@ -34,6 +36,12 @@ export default function RoadmapPage({ params }: { params: Promise<{ code: string
   const searchParams = useSearchParams();
   const course = useQuery({ queryKey: ['course', code], queryFn: () => coursesApi.get(code), staleTime: 60_000 });
   const { data, error, isFetching, refetch } = useQuery(roadmapQuery(code));
+  // What "Done reading" has just earned. It came with the roadmap; taken out, so that it is shown once.
+  const queryClient = useQueryClient();
+  const [paid] = useState(() => queryClient.getQueryData<Roadmap>(roadmapQuery(code).queryKey)?.step_reward);
+  useEffect(() => {
+    queryClient.setQueryData<Roadmap>(roadmapQuery(code).queryKey, old => (old?.step_reward ? { ...old, step_reward: null } : old));
+  }, [queryClient, code]);
   const wanted = searchParams.get('exam');
   const view = VIEWS.find(v => v.value === wanted)?.value ?? 'modules';
   const setView = (next: View) => setUrlParams({ exam: next === 'modules' ? null : next, unit: null });
@@ -62,6 +70,16 @@ export default function RoadmapPage({ params }: { params: Promise<{ code: string
   return (
     <AppShell role="student" nav="home" back={{ href: courseHref(code), label: course.data?.course_name ?? 'Back to the course' }}>
       <PageHead title="Exam roadmap">Read each unit, go over it with flashcards, then take its quiz. That opens the next unit.</PageHead>
+      {data?.rewards && (
+        <p className={styles.earned}>
+          <strong>{data.rewards.xp_total.toLocaleString()} XP earned</strong>
+          <span>
+            {data.rewards.streak_days > 0 && <Tally count={data.rewards.streak_days} />}
+            {data.rewards.streak_days > 0 ? `${data.rewards.streak_days}-day streak` : 'No streak yet'}
+            {!data.rewards.active_today && (data.rewards.streak_days > 0 ? '. Study today to keep it.' : '. Study today to start one.')}
+          </span>
+        </p>
+      )}
       <div className={styles.views}><Segmented label="Roadmap" options={VIEWS} value={view} onChange={setView} /></div>
 
       {error && !data ? (
@@ -113,6 +131,7 @@ export default function RoadmapPage({ params }: { params: Promise<{ code: string
                           );
                         })}
                       </ol>
+                      {paid && unit.id === target && <div className={styles.paid}><StepReward reward={paid} /></div>}
                       {unit.skipped && <p className={styles.aside}>Skipped: you already knew this</p>}
                       {unit.skip && (
                         <p className={styles.aside}>

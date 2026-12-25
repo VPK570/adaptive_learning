@@ -7,7 +7,7 @@ server only, from server-graded data, and every award goes through `award()`:
 - Idempotent: an award is keyed by (user, course, source_type, source_id, kind) under a unique
   index, so a retried or replayed request never pays twice. Callers pick keys that also stop
   farming: a quiz question pays once ever (keyed by its text), a flashcard once per card per UTC
-  day, a tutor question once per question text per UTC day.
+  day, a tutor question once per question text per UTC day, a roadmap step once ever.
 - Capped: at most DAILY_CAP XP per user per course per UTC day, with smaller sub-caps for chat
   and flashcards. Streak bonuses are on top of the cap. An award cut to 0 by a cap still writes its
   reward_event (points 0), so the source is used up: a capped quiz question doesn't pay on a later
@@ -39,6 +39,9 @@ FLASHCARD_XP = 1         # per card per UTC day
 FLASHCARD_DAILY_CAP = 50
 CHAT_XP = 2              # per distinct on-subject tutor question per UTC day
 CHAT_DAILY_CAP = 10
+# Finishing a step of the roadmap (#210), whatever the score. Cards and answers pay by themselves while the
+# student works through them, so those steps add little; reading pays nothing else.
+STEP_XP = {"read": 10, "flashcards": 5, "quiz": 5, "module_test": 20}
 STREAK_BONUSES = {3: 10, 7: 25, 14: 50, 30: 100}
 LEADERBOARD_SIZE = 20
 _MAX_RETRIES = 25
@@ -325,6 +328,17 @@ async def award(
     except Exception as e:
         logger.error("reward award failed (user=%s, kind=%s): %s", user_id, kind, e)
         return None
+
+
+async def award_step(user_email: str, course_code: str, step: str, of: str) -> dict | None:
+    """XP for finishing a step (a key of STEP_XP) of `of`: the id of the unit, or of the module test. It pays
+    once per student, however often and from wherever this is called, and counts for the streak.
+
+    Call it *before* storing that the step is finished. A request that is cut short in between is then made
+    up for by the next one, which pays nothing twice. None when there is nothing to tell the student."""
+    summary = await award({"email": user_email, "role": "student"}, course_code, "step_finished", STEP_XP[step],
+                          "roadmap_step", f"{of}|{step}")
+    return {**summary, "step": step} if summary and not summary["duplicate"] else None
 
 
 def merge_summaries(a: dict | None, b: dict | None) -> dict | None:

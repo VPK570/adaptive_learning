@@ -26,6 +26,7 @@ COURSE_SCOPED_TABLES = (
     "project",  # its project_member rows go with it (project_cascade_delete)
     "question_paper",
     "unit", "exam", "unit_progress", "highlight", "study_time", "unit_content", "unit_item", "unit_cards",
+    "item_report", "unit_personal",
 )
 
 
@@ -481,6 +482,8 @@ def _raw_results(response: Any, error: type[TransactionError] = TransactionError
     if errors:
         # The first error is the cause; the rest are "not executed due to a failed transaction".
         real = [e for e in errors if "failed transaction" not in str(e) and "Cannot COMMIT" not in str(e)]
+        # A conflict that is only found when committing has no other cause than the COMMIT's own error.
+        real = real or [e for e in errors if "can be retried" in str(e)]
         raise error(str((real or errors)[0]))
     return results
 

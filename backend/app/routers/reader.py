@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
 from app.auth import get_current_user_from_request, require_role
 from app.courses import ensure_course_access
@@ -12,13 +12,14 @@ from app.reader import (
 )
 from app.roadmap import StepLockedError, require_step
 from app.schemas import HighlightCreate
+from app.unit_personal import queue_personal
 from app.validation import MAX_PASSAGE_LENGTH, sanitize_text, strip_invisible, validate_course_code
 
 router = APIRouter()
 
 
 @router.get("/courses/{course_code}/units/{unit_id}")
-async def unit(course_code: str, unit_id: str, user: dict = Depends(get_current_user_from_request)):
+async def unit(course_code: str, unit_id: str, after: BackgroundTasks, user: dict = Depends(get_current_user_from_request)):
     course_code = validate_course_code(course_code)
     await ensure_course_access(user, course_code)
     found = await get_unit(course_code, unit_id, drafts=user.get("role") != "student")
@@ -32,6 +33,8 @@ async def unit(course_code: str, unit_id: str, user: dict = Depends(get_current_
         raise HTTPException(403, str(e)) from e
     except LookupError:
         raise HTTPException(404, "Unit not found") from None
+    # While they read, the background worker adapts the cards and quiz to them (#211).
+    after.add_task(queue_personal, course_code, user["email"], found["id"])
     return {**found, "read": state == "done"}
 
 

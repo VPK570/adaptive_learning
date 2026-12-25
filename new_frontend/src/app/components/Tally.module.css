@@ -1,0 +1,24 @@
+.tally {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.tally svg {
+  height: 24px;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+
+.draw svg:last-child path:last-child {
+  stroke-dasharray: 1.02;
+  animation: stroke 320ms ease-out 700ms backwards;
+}
+
+@keyframes stroke {
+  from { stroke-dashoffset: 1.02; opacity: 0; }
+  1% { opacity: 1; }
+}

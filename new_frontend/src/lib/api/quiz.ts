@@ -50,9 +50,9 @@ export const quizApi = {
     api.post<GeneratedQuiz>('/quiz/adaptive', { course_code: courseCode, count }, { timeout: GENERATE_TIMEOUT_MS, signal })
       .then(r => r.data),
   /** Grades one question and reveals its key; the first answer to each question is locked server-side. */
-  answer: (quizId: string, qIndex: number, answerIndex: number, latencyMs?: number) =>
+  answer: (quizId: string, qIndex: number, answerIndex: number, latencyMs?: number, rev?: number) =>
     api.post<AnswerResult>('/quiz/answer', {
-      quiz_id: quizId, q_index: qIndex, answer_index: answerIndex, latency_ms: latencyMs,
+      quiz_id: quizId, q_index: qIndex, answer_index: answerIndex, latency_ms: latencyMs, rev,
     }).then(r => r.data),
   /** The server grades against its stored answer key; score/is_correct from the client are ignored. */
   save: (data: SaveQuizRequest) => api.post<SaveQuizResponse>('/quiz/save', data).then(r => r.data),
