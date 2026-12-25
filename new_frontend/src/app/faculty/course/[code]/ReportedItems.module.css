@@ -1,0 +1,129 @@
+.title {
+  font: var(--t-title);
+}
+
+.hint {
+  max-width: 72ch;
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.papers {
+  display: grid;
+  gap: var(--s5);
+  margin-top: var(--s4);
+}
+
+/* A page of an answer sheet: writing on the left, and a ruled margin for the marker. */
+.papers > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 300px);
+  border-block: 1px solid var(--rule);
+}
+
+.item,
+.margin {
+  display: grid;
+  align-content: start;
+  gap: var(--s3);
+  min-width: 0;
+  padding: var(--s4) 0;
+  overflow-wrap: anywhere;
+}
+
+.item {
+  padding-right: var(--s5);
+}
+
+.margin {
+  gap: var(--s4);
+  padding-left: var(--s4);
+  border-left: 4px double var(--edge);
+}
+
+.where {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.question {
+  font: var(--t-question);
+}
+
+.options {
+  display: grid;
+  gap: var(--s1);
+  padding-left: var(--s5);
+  list-style: upper-alpha;
+}
+
+.right {
+  color: var(--good);
+  font-weight: 650;
+}
+
+.key {
+  font: var(--t-small);
+}
+
+.wordings {
+  padding-left: var(--s4);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s3);
+}
+
+.margin > ul:first-of-type {
+  display: grid;
+  gap: var(--s3);
+}
+
+.margin > ul:first-of-type li {
+  display: grid;
+  gap: 2px;
+  font: var(--t-small);
+}
+
+.count {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  font: var(--t-strong);
+}
+
+.notes {
+  display: grid;
+  gap: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--rule);
+}
+
+.notes li {
+  font: italic 400 1rem/1.5 var(--font-read);
+}
+
+.notes li::before {
+  content: '“';
+}
+
+.notes li::after {
+  content: '”';
+}
+
+@media (max-width: 760px) {
+  .papers > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .item {
+    padding-right: 0;
+  }
+
+  .margin {
+    margin-bottom: var(--s4);
+    padding-block: 0;
+  }
+}

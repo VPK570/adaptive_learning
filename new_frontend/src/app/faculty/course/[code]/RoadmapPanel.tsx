@@ -10,12 +10,14 @@ import type { CourseUnits, Exam, Exams } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
 import { moduleName } from '@/lib/queries';
 import ModuleUnits from './ModuleUnits';
+import ReportedItems from './ReportedItems';
 import styles from './RoadmapPanel.module.css';
 
 /** What students work through for an exam: which modules it covers (#199), and the units they are made of (#198). */
 export default function RoadmapPanel({ courseCode }: { courseCode: string }) {
   return (
     <div className={styles.panel}>
+      <ReportedItems courseCode={courseCode} />
       <ExamPortions courseCode={courseCode} />
       <Units courseCode={courseCode} />
     </div>

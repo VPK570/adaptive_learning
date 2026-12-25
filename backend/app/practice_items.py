@@ -8,6 +8,12 @@ RESUME_WINDOW_HOURS = 24
 MAX_LATENCY_MS = 10 * 60 * 1000
 
 
+def shared_text(item: dict) -> str:
+    """The question every student gets, also when this one reads it in other words (#211). XP and the
+    learner model tell questions apart by it, or a new wording would count as a new question."""
+    return str(item.get("original") or item.get("question") or "")
+
+
 def _card_bloom(card: dict) -> int:
     try:
         bloom = int(card.get("bloom_level") or 1)

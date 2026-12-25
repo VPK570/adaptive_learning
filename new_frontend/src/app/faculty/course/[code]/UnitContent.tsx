@@ -17,7 +17,7 @@ export function ContentTag({ state }: { state: ContentState }) {
   return state.outdated ? <Tag tone="warn">Cards and quiz are from before the last change</Tag> : null;
 }
 
-const editOf = (item: UnitCard | UnitQuestion): UnitItemEdit => ('options' in item
+export const editOf = (item: UnitCard | UnitQuestion): UnitItemEdit => ('options' in item
   ? { question: item.question, options: item.options, correct_index: item.correct_index, explanation: item.explanation }
   : { question: item.question, answer: item.answer });
 
@@ -43,6 +43,7 @@ export default function UnitContent({ courseCode, unitId }: { courseCode: string
       setConfirming(false);
       showToast(done, 'success');
       void queryClient.invalidateQueries({ queryKey: ['units', courseCode] });
+      void queryClient.invalidateQueries({ queryKey: ['reports', courseCode] });
     },
     onError: err => showToast(getErrorMessage(err, 'Couldn’t save the change'), 'error'),
   });
@@ -96,7 +97,7 @@ export default function UnitContent({ courseCode, unitId }: { courseCode: string
       {data.outdated && <Notice tone="warn">The topics or pages of this unit were changed after these were made.</Notice>}
       {data.status === 'ready' && (confirming ? (
         <Notice tone="warn">
-          <p>All cards and questions are replaced, your edits too. What students have already answered stays.</p>
+          <p>All cards and questions are replaced, your edits too. Students who have begun a round or quiz finish it with the old ones.</p>
           <div className={styles.row}>
             <Button size="sm" disabled={busy} onClick={() => setConfirming(false)}>Cancel</Button>
             <Button size="sm" variant="primary" busy={busy} disabled={busy} onClick={makeAll}>Make all again</Button>
@@ -105,7 +106,7 @@ export default function UnitContent({ courseCode, unitId }: { courseCode: string
       ) : <div><Button size="sm" disabled={busy} onClick={() => setConfirming(true)}>Make all again</Button></div>)}
       {!empty && (
         <>
-          <p className={styles.hint}>Changes reach students who haven’t started yet. Rounds and quizzes already begun keep the version they had.</p>
+          <p className={styles.hint}>Changes to a card or question reach every student who hasn’t answered it, also in rounds and quizzes they’ve begun.</p>
           <section aria-labelledby="content-cards">
             <h3 id="content-cards">Flashcards</h3>
             <ul className={styles.items}>{data.cards.map(c => row(c, `Round ${c.round}`))}</ul>
@@ -120,7 +121,7 @@ export default function UnitContent({ courseCode, unitId }: { courseCode: string
   );
 }
 
-function ItemForm({ values, busy, disabled, onChange, onCancel, onSave }: {
+export function ItemForm({ values, busy, disabled, onChange, onCancel, onSave }: {
   values: UnitItemEdit;
   busy: boolean;
   disabled: boolean;

@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import AppShell from '@/app/components/AppShell';
 import { StudyText } from '@/app/components/Markdown';
+import ReportItem from '@/app/components/ReportItem';
 import SourceLink, { isReturning } from '@/app/components/SourceLink';
 import { useToast } from '@/app/components/ToastContext';
 import { Button, ButtonLink, Empty, Loading, Mark, Notice, Stroke } from '@/app/components/ui';
@@ -59,8 +60,10 @@ export default function UnitFlashcardsPage({ params }: { params: Promise<{ code:
   usePageTitle(data ? `${data.unit.title} flashcards` : 'Flashcards');
   useStudyTime(run ? code : null, 'flashcards');
 
-  // Which card is turned, so that the next one starts face-up.
-  const at = `${run?.lap} ${position}`;
+  // Which card is turned, so that the next one starts face-up. Faculty can change the one in front of the student.
+  const card = run?.cards[position];
+  const at = `${run?.lap} ${position} ${card?.item_id} ${card?.rev}`;
+  const [changes, setChanges] = useState(0);
   const [turned, setTurned] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
   const returning = useRef(isReturning(searchParams));
@@ -76,8 +79,12 @@ export default function UnitFlashcardsPage({ params }: { params: Promise<{ code:
     if (next.status === 'ready' && next.finished) void queryClient.invalidateQueries({ queryKey: roadmapQuery(code).queryKey });
   };
   const rate = useMutation({
-    mutationFn: (rating: { known: boolean; latency_ms: number }) => roadmapApi.rateCard(code, unitId, { lap: run!.lap, position, ...rating }),
+    mutationFn: (rating: { known: boolean; latency_ms: number }) => roadmapApi.rateCard(code, unitId, { lap: run!.lap, position, item_id: card!.item_id, rev: card!.rev, ...rating }),
     onSuccess: next => {
+      if (next.lap === run!.lap && next.results.length === position) {
+        setChanges(n => n + 1);
+        showToast(next.cards.length > position ? 'Your faculty has just changed this card, so it’s asked again' : 'Your faculty has just taken that card out', 'info');
+      }
       setFresh(next.finished && !next.redo);
       show(next);
       announceRewards(showToast, next.rewards && { ...next.rewards, xp_awarded: 0 }); // badges only: XP on every card is noise
@@ -120,15 +127,16 @@ export default function UnitFlashcardsPage({ params }: { params: Promise<{ code:
             <Stroke percent={(position / run.cards.length) * 100} label="Cards rated" colour={colour} />
             <p className={styles.small}>{lapName}. Card {position + 1} of {run.cards.length}</p>
           </header>
-          <StudyCard key={run.lap} card={run.cards[position]} index={position} flipped={turned === at} busy={rate.isPending}
+          <StudyCard key={`${run.lap} ${changes}`} card={run.cards[position]} index={position} flipped={turned === at} busy={rate.isPending}
             onFlip={flipped => setTurned(flipped ? at : '')} onRate={(good, ms) => { if (!rate.isPending) rate.mutate({ known: good, latency_ms: ms }); }} />
+          <div><ReportItem key={card!.item_id} course={code} itemId={card!.item_id} kind="card" onFixed={() => { setChanges(n => n + 1); void refetch(); }} /></div>
         </div>
       ) : (
         <div className={styles.study}>
           <header>
             <h1 ref={heading} tabIndex={-1} className={styles.score}>
               {board
-                ? <Mark value={learned / own.length} colour={colour}>You know {learned} of {own.length}</Mark>
+                ? <Mark value={own.length ? learned / own.length : 0} colour={colour}>You know {learned} of {own.length}</Mark>
                 : <Mark value={known / run.cards.length} colour={colour}>You knew {known} of {run.cards.length}</Mark>}
             </h1>
             <p className={styles.scoreText}>

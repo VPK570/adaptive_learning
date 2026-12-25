@@ -18,12 +18,13 @@ from app.courses import (
 )
 from app.db import get_db
 from app.events import log_event
+from app.item_updates import copy_item, current_items, follow_questions
 from app.knowledge_state import BLOOM_LABELS, _as_dt
 from app.llm_calls import bind_llm_context
 from app.llm_json import safe_json_parse
 from app.note_sources import PROMPT_FIELDS, attach_sources, numbered
 from app.planner import heuristic_topic
-from app.practice_items import MAX_LATENCY_MS, RESUME_WINDOW_HOURS, _valid_questions
+from app.practice_items import MAX_LATENCY_MS, RESUME_WINDOW_HOURS, _valid_questions, shared_text
 from app.provider_router import router as client
 from app.rewards import award, item_key, merge_summaries, quiz_points
 from app.roadmap import StepLockedError, finish_step, progress_key, require_skip, skip_needs, skip_unit
@@ -69,9 +70,12 @@ def _normalize_topic(topic: str, syllabus: list[str]) -> str:
 def _public_questions(questions: list[dict]) -> list[dict]:
     """What a student sees before answering: no answer key, explanation or source (its quote can
     give the answer away). They stay in the stored draft and are revealed per question by /quiz/answer
-    (which locks that answer) or for the whole quiz by /quiz/save."""
+    (which locks that answer) or for the whole quiz by /quiz/save. `q_index` is the question's place in the
+    draft: it has gaps where faculty took a question out (#209). Questions of a unit also name their item."""
     out = []
     for i, q in enumerate(questions):
+        if q.get("removed"):
+            continue
         out.append({
             "question": q.get("question", ""),
             "options": q.get("options", []),
@@ -79,6 +83,7 @@ def _public_questions(questions: list[dict]) -> list[dict]:
             "q_index": i,
             "user_answer_index": -1,
             "is_correct": False,
+            **({"item_id": q["item_id"], "rev": q.get("rev")} if q.get("item_id") else {}),
         })
     return out
 
@@ -235,6 +240,31 @@ async def _load_source_row(source_id: str, user_email: str) -> dict | None:
     return rows[0] if rows else None
 
 
+async def _follow(row: dict) -> dict:
+    """A quiz in progress with what faculty changed in its questions meanwhile (#209)."""
+    db = await get_db()
+    for _ in range(5):
+        stored = list(row.get("questions") or [])
+        questions = follow_questions(stored, _locked_answers(row, len(stored)), await current_items(stored))
+        if questions is None:
+            return row
+        saved = await db.query("UPDATE type::record($id) SET questions = $q WHERE answers = $answers RETURN AFTER",
+                               {"id": str(row["id"]), "q": questions, "answers": row.get("answers")})
+        if saved:
+            return saved[0]
+        # It was answered, or handed in, at the same time.
+        fresh = await _load_source_row(str(row["id"]), row["user_id"])
+        if fresh is None:
+            return row
+        row = fresh
+    return row
+
+
+def _asked(row: dict) -> bool:
+    """Whether a draft still has questions. Faculty may have taken out all of them."""
+    return any(not q.get("removed") for q in row.get("questions") or [])
+
+
 def _stored_latencies(row: dict, n: int) -> list[int | None]:
     raw = row.get("latencies")
     if not isinstance(raw, list) or len(raw) != n:
@@ -279,22 +309,28 @@ async def answer_question(
     if row is None:
         raise HTTPException(404, "Quiz not found")
     await ensure_course_access(user, row.get("course_code") or "")
-    questions = list(row.get("questions") or [])
-    if not 0 <= body.q_index < len(questions):
+    row = await _follow(row)
+    if not 0 <= body.q_index < len(row.get("questions") or []):
         raise HTTPException(400, "Question index out of range")
-    q = questions[body.q_index]
-    if not 0 <= body.answer_index < len(q.get("options") or []):
-        raise HTTPException(400, "Answer index out of range")
 
     answer = body.answer_index
     client_latency = _clamp_latency(body.latency_ms) if body.latency_ms is not None else None
     locked_now: dict | None = None
     db = await get_db()
     for _ in range(5):
+        questions = list(row["questions"])
+        q = questions[body.q_index]
         locked = _locked_answers(row, len(questions))
         if locked[body.q_index] >= 0:
             answer = locked[body.q_index]
             break
+        # The answer was to something else than what is stored now: the page loads the quiz again.
+        if q.get("removed"):
+            raise HTTPException(409, "Your faculty has just taken this question out")
+        if body.rev is not None and body.rev != q.get("rev"):
+            raise HTTPException(409, "Your faculty has just corrected this question. Here is the new version.")
+        if body.answer_index >= len(q.get("options") or []):
+            raise HTTPException(400, "Answer index out of range")
         new = list(locked)
         new[body.q_index] = body.answer_index
         latencies = _stored_latencies(row, len(questions))
@@ -306,8 +342,9 @@ async def answer_question(
             "UPDATE type::record($id) SET "
             "answer_latency_ms = duration::millis(time::now() - (last_answer_at ?? created_at)), "
             "last_answer_at = time::now(), answers = $new, latencies = $lat WHERE user_id = $uid AND "
-            "(answers = $old OR answers = NONE) RETURN AFTER",
-            {"id": body.quiz_id, "uid": user_email, "new": new, "lat": latencies,
+            "(answers = $old OR answers = NONE) AND (questions[$i].rev ?? -1) = $rev "
+            "AND !questions[$i].removed RETURN AFTER",
+            {"id": body.quiz_id, "uid": user_email, "new": new, "lat": latencies, "i": body.q_index, "rev": q.get("rev", -1),
              "old": row.get("answers") if isinstance(row.get("answers"), list) else locked},
         )
         if updated:
@@ -316,6 +353,7 @@ async def answer_question(
         row = await _load_source_row(body.quiz_id, user_email)
         if row is None:
             raise HTTPException(404, "Quiz not found")
+        row = await _follow(row)
     else:
         raise HTTPException(409, "Could not record the answer, please retry")
 
@@ -323,7 +361,7 @@ async def answer_question(
         options = q.get("options") or []
         ci = q.get("correct_index")
         await log_event(user_email, row.get("course_code"), "quiz_question_answered", {
-            "quiz_id": body.quiz_id, "q_index": body.q_index, "item_id": item_key(q.get("question", "")),
+            "quiz_id": body.quiz_id, "q_index": body.q_index, "item_id": item_key(shared_text(q)),
             "topic": q.get("topic") or row.get("topic"), "bloom": q.get("bloom_level"), "adaptive": bool(row.get("adaptive")),
             "retake": bool(row.get("retake_of")),
             "selected_index": answer, "correct_index": ci, "is_correct": answer == ci,
@@ -439,23 +477,29 @@ async def save_quiz(
             return saved
     if row is None or (row.get("course_code") and row.get("course_code") != course_code):
         raise HTTPException(404, "Quiz not found")
+    row = await _follow(row)
     stored = list(row.get("questions") or [])
+    if stored and not _asked(row):
+        raise HTTPException(409, "Your faculty has taken out all questions of this quiz")
     topic = row.get("topic") or topic
     retake = bool(row.get("retake_of"))
 
-    answers = [q.get("user_answer_index", -1) if isinstance(q, dict) else -1 for q in body.questions]
-    if len(answers) != len(stored):
+    # By the place each question says it has, else in order: the page doesn't show questions that were taken out.
+    sent = {q["q_index"] if isinstance(q.get("q_index"), int) else i: q for i, q in enumerate(body.questions)}
+    live = [i for i, q in enumerate(stored) if not q.get("removed")]
+    if len(body.questions) != len(stored) and not set(live) <= sent.keys():
         raise HTTPException(400, "Answer count does not match the quiz")
+    answers = [sent.get(i, {}).get("user_answer_index", -1) for i in range(len(stored))]
     # What /quiz/answer locked (its key was already revealed) wins over what the client sends now,
     # and so does the time recorded with it.
     locked = _locked_answers(row, len(stored))
     answers = [lk if lk >= 0 else a for lk, a in zip(locked, answers)]
-    sent = [_clamp_latency(q.get("latency_ms")) if isinstance(q, dict) else None for q in body.questions]
-    latencies = [r if r is not None else c for r, c in zip(_stored_latencies(row, len(stored)), sent)]
+    latencies = [r if r is not None else _clamp_latency(sent.get(i, {}).get("latency_ms"))
+                 for i, r in enumerate(_stored_latencies(row, len(stored)))]
 
     # Grade only from the stored key; client is_correct/score are ignored.
     graded: list[dict] = []
-    for q, raw, latency in zip(stored, answers, latencies):
+    for q, raw, latency in ((stored[i], answers[i], latencies[i]) for i in live):
         ans = _answer_index(raw, q.get("options") or [])
         graded.append({**q, "user_answer_index": ans, "is_correct": ans >= 0 and ans == q.get("correct_index"),
                        **({"latency_ms": latency} if ans >= 0 and latency is not None else {})})
@@ -483,7 +527,7 @@ async def save_quiz(
     answered = await evidence.quiz_answers(user_email, body.quiz_id)
     times = {i: _as_dt(a.get("timestamp")) or now for i, a in answered.items()}
     turns = await evidence.recent_help(user_email, course_code, min(times.values(), default=now))
-    for i, q in enumerate(graded):
+    for i, q in zip(live, graded):
         bloom_level = q.get("bloom_level")
         if q.get("user_answer_index", -1) < 0:
             continue  # unanswered: no evidence either way
@@ -491,7 +535,7 @@ async def save_quiz(
             about = q.get("topic") or topic  # the questions of a unit are on several topics
             try:
                 await ks.update_state(user_email, course_code, about, bloom_level, bool(q.get("is_correct")),
-                                      source=source, item_id=item_key(q.get("question", "")), evidence={
+                                      source=source, item_id=item_key(shared_text(q)), evidence={
                                           **evidence.help_before(turns, about, times.get(i, now)),
                                           "latency_ms": answered.get(i, {}).get("latency_ms"),
                                           "quiz_id": saved_id, "q_index": i, "adaptive": adaptive,
@@ -503,7 +547,7 @@ async def save_quiz(
         "quiz_id": saved_id, "source_id": body.quiz_id, "retake_of": row.get("retake_of"),
         "topic": topic, "score": score, "total": len(graded), "trusted": True, "retake": retake,
         "adaptive": adaptive, "skip": bool(row.get("skip")),
-        "items": [{"item_id": item_key(q.get("question", "")), "bloom": q.get("bloom_level"),
+        "items": [{"item_id": item_key(shared_text(q)), "bloom": q.get("bloom_level"),
                    "answer": q.get("user_answer_index"), "correct": bool(q.get("is_correct")),
                    "latency_ms": q.get("latency_ms")} for q in graded],
     })
@@ -523,7 +567,7 @@ async def _award_quiz(user: dict, course_code: str, graded: list[dict], quiz_id:
         if q.get("is_correct"):
             summary = merge_summaries(summary, await award(
                 user, course_code, "quiz_correct", quiz_points(q.get("bloom_level")),
-                "quiz_question", item_key(q.get("question", "")),
+                "quiz_question", item_key(shared_text(q)),
             ))
     perfect = not retake and len(graded) >= 3 and all(q.get("is_correct") for q in graded)
     return merge_summaries(summary, await award(
@@ -538,7 +582,8 @@ def _resume_payload(row: dict) -> dict:
     answers = _locked_answers(row, len(stored))
     latencies = _stored_latencies(row, len(stored))
     questions = _public_questions(stored)
-    for out, q, ans, lat in zip(questions, stored, answers, latencies):
+    for out in questions:
+        q, ans, lat = (of[out["q_index"]] for of in (stored, answers, latencies))
         if ans >= 0:
             out.update({"user_answer_index": ans, "is_correct": ans == q.get("correct_index"),
                         "correct_index": q.get("correct_index"), "explanation": q.get("explanation", ""),
@@ -553,23 +598,42 @@ def _resume_payload(row: dict) -> dict:
         "reason": row.get("reason"),
         "bloom_levels": row.get("bloom_levels") or [],
         "answered": sum(1 for a in answers if a >= 0),
-        "total": len(stored),
+        "total": len(questions),
         "created_at": str(row.get("created_at")) if row.get("created_at") else None,
         "questions": questions,
     }
 
 
 def _copies(items: list[dict]) -> list[dict]:
-    """Questions of a unit as a quiz stores them, easy ones first. `item_id` is the shared original."""
-    return [{"item_id": str(i["id"]), **{k: i.get(k) for k in (
-        "question", "options", "correct_index", "explanation", "bloom_level", "topic", "source")}}
-        for i in sorted(items, key=lambda i: i["bloom_level"])]
+    """Questions of a unit as a quiz stores them, easy ones first."""
+    return [copy_item(i) for i in sorted(items, key=lambda i: i["bloom_level"])]
 
 
 _MY_UNIT = "WHERE user_id = $uid AND course_code = $cc AND unit_id = $unit"
 # `!!skip`: drafts from before units could be skipped have no such field.
 _LEFT_OPEN = (f"SELECT * FROM quiz_draft {_MY_UNIT} AND !!skip = $skip "
               "AND created_at > time::now() - <duration>$window ORDER BY created_at DESC LIMIT 1")
+
+
+async def _left_open(params: dict) -> dict | None:
+    """The quiz of a unit that the student left open. One without any questions left is thrown away, and a
+    skip quiz then gives the student's one try back: they never got to use it."""
+    db = await get_db()
+    rows = await db.query(_LEFT_OPEN, params)
+    if not rows:
+        return None
+    row = await _follow(rows[0])
+    if _asked(row):
+        return row
+    await run_transaction(
+        db,
+        """BEGIN TRANSACTION;
+        LET $gone = DELETE $id RETURN BEFORE;
+        IF $skip AND array::len($gone) > 0 {
+            UPDATE unit_progress SET skip_items = NONE WHERE user_id = $uid AND unit_id = $unit;
+        };
+        COMMIT TRANSACTION;""", {**params, "id": row["id"]})
+    return None
 
 
 async def start_unit_quiz(user_email: str, course_code: str, unit_id: str, title: str, items: list[dict]) -> dict:
@@ -579,21 +643,21 @@ async def start_unit_quiz(user_email: str, course_code: str, unit_id: str, title
     enough for a quiz it asks everything again, as a retake: right answers then prove less (#207)."""
     db = await get_db()
     params = {"uid": user_email, "cc": course_code, "unit": unit_id, "window": f"{RESUME_WINDOW_HOURS}h", "skip": False}
-    rows = await db.query(_LEFT_OPEN, params)
-    if not rows:
+    row = await _left_open(params)
+    if not row:
         before = await db.query(f"SELECT id, questions, created_at FROM quiz {_MY_UNIT} ORDER BY created_at DESC", params) or []
         seen = set(await db.query("SELECT VALUE skip_items FROM ONLY type::record('unit_progress', $key)",
                                   {"key": progress_key(user_email, unit_id)}) or [])
         for q in (q for quiz in before for q in quiz["questions"]):
-            seen |= {q.get("item_id"), q["question"]}
+            seen |= {q.get("item_id"), shared_text(q)}
         # Matched by text too: questions that were all made again have new ids.
         new = [i for i in items if str(i["id"]) not in seen and i["question"] not in seen]
         if len(new) >= MIN_UNIT_QUESTIONS:
             items = new
         await _store_draft(user_email, course_code, title[:MAX_TOPIC_LENGTH], _copies(items), adaptive=False,
                            retake_of=str(before[0]["id"]) if before and items is not new else None, unit_id=unit_id)
-        rows = await db.query(_LEFT_OPEN, params)
-    return _resume_payload(rows[0])
+        row = (await db.query(_LEFT_OPEN, params))[0]
+    return _resume_payload(row)
 
 
 def _skip_questions(items: list[dict]) -> list[dict]:
@@ -609,8 +673,8 @@ async def start_skip_quiz(user_email: str, course_code: str, unit_id: str, title
     what the first one showed. Raises like ``require_skip``."""
     db = await get_db()
     params = {"uid": user_email, "cc": course_code, "unit": unit_id, "window": f"{RESUME_WINDOW_HOURS}h", "skip": True}
-    rows = await db.query(_LEFT_OPEN, params)
-    if not rows:
+    row = await _left_open(params)
+    if not row:
         await require_skip(course_code, user_email, unit_id)
         questions = _copies(_skip_questions(items))
         try:
@@ -631,7 +695,8 @@ async def start_skip_quiz(user_email: str, course_code: str, unit_id: str, title
         rows = await db.query(_LEFT_OPEN, params)
         if not rows:
             await require_skip(course_code, user_email, unit_id)
-    return _resume_payload(rows[0])
+        row = rows[0]
+    return _resume_payload(row)
 
 
 @router.get("/quiz/open")
@@ -648,7 +713,9 @@ async def latest_open_quiz(course: str = Query(...), user: dict = Depends(get_cu
     ) or []
     if not rows:
         return None
-    payload = _resume_payload(rows[0])
+    payload = _resume_payload(await _follow(rows[0]))
+    if not payload["total"]:
+        return None
     payload.pop("questions")  # the banner needs only the summary; /quiz/open/{id} loads the quiz
     return payload
 
@@ -667,8 +734,8 @@ async def get_open_quiz(quiz_id: str, user: dict = Depends(get_current_user_from
         "AND created_at > time::now() - <duration>$window LIMIT 1",
         {"id": quiz_id, "uid": user.get("email", ""), "window": f"{RESUME_WINDOW_HOURS}h"},
     ) or []
-    row = rows[0] if rows else None
-    if row is None:
+    row = await _follow(rows[0]) if rows else None
+    if row is None or not _asked(row):
         raise HTTPException(404, "Quiz not found")
     await ensure_course_access(user, row.get("course_code") or "")
     return _resume_payload(row)
@@ -786,6 +853,9 @@ async def start_retake(quiz_id: str, user: dict = Depends(get_current_user_from_
     # Strip the previous attempt's grading; keep the key server-side only.
     questions = [{k: v for k, v in q.items() if k not in ("user_answer_index", "is_correct")}
                  for q in (row.get("questions") or []) if isinstance(q, dict)]
+    # As faculty have them now: nothing in a new attempt is answered yet.
+    questions = follow_questions(questions, [-1] * len(questions), await current_items(questions)) or questions
+    questions = [q for q in questions if not q.get("removed")]
     if not questions:
         raise HTTPException(400, "This quiz has no questions to retake")
     draft_id = await _store_draft(user_email, course_code, row.get("topic") or "", questions,

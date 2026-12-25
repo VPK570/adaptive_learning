@@ -1,4 +1,14 @@
-import type { PageRange, UnitEdit } from './api/types';
+import type { PageRange, ReportReason, UnitEdit } from './api/types';
+
+/** What can be wrong with a card or question (#209), in the words students pick and faculty read. */
+export const REPORT_REASONS: { value: ReportReason; label: string }[] = [
+  { value: 'wrong_answer', label: 'The answer is wrong' },
+  { value: 'ambiguous', label: 'More than one answer is right' },
+  { value: 'unclear', label: 'I can’t tell what it’s asking' },
+  { value: 'not_in_notes', label: 'It isn’t in our notes' },
+  { value: 'typo', label: 'There’s a typo, or it looks broken' },
+  { value: 'other', label: 'Something else' },
+];
 
 /** Editing the units of a module (#198). Pages are handled as single pages, so ranges that touch join up. */
 type PageSet = Map<string, Set<number>>;

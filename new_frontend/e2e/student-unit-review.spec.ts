@@ -1,9 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
 import { locateQuote } from '../src/app/student/courses/[code]/read/findQuote';
-import { apiPath, loadRun, makePdf } from './support';
+import { apiPath, loadRun, makePdf, shots } from './support';
 
 const UNIT = 'unit:u1';
-const SHOTS = process.env.E2E_SHOTS;
 const course = () => loadRun().courses[0].code;
 const unitPath = (rest: string) => apiPath(`/courses/${course()}/units/unit%3Au1/${rest}`);
 const QUOTE = 'conducts current in one direction only';
@@ -15,20 +14,6 @@ const notes = makePdf([
   ['This page was rewritten.'],
 ]);
 const source = (page: number, quote?: string) => ({ document_id: 'document:n', document: 'Notes.pdf', page, ...(quote && { quote }) });
-
-/** For looking at the screens by hand: E2E_SHOTS=folder. */
-async function shots(page: Page, name: string) {
-  if (!SHOTS) return;
-  for (const theme of ['light', 'dark']) {
-    await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), theme === 'dark');
-    for (const width of [360, 1280]) {
-      await page.setViewportSize({ width, height: 900 });
-      await page.waitForTimeout(400);
-      await page.screenshot({ path: `${SHOTS}/${name}-${width}-${theme}.png`, fullPage: true });
-    }
-  }
-  await page.evaluate(() => document.documentElement.classList.remove('dark'));
-}
 
 async function serveNotes(page: Page) {
   const code = course();
@@ -122,7 +107,7 @@ test.describe('Going over a unit', () => {
     // One of them has no source.
     await expect(missed.getByRole('link', { name: /^Go to PDF/ })).toHaveCount(1);
     await expect(page.getByRole('link', { name: 'Take the quiz' })).toBeVisible();
-    await page.waitForTimeout(SHOTS ? 3000 : 0);
+    await page.waitForTimeout(process.env.E2E_SHOTS ? 3000 : 0);
     await shots(page, 'scoreboard');
     await page.setViewportSize({ width: 360, height: 740 });
     expect(await overflow(page)).toBeLessThanOrEqual(0);

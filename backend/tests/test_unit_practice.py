@@ -266,11 +266,11 @@ async def test_a_rating_counts_once(api):
 
 
 @pytest.mark.asyncio
-async def test_edits_do_not_change_a_round_that_was_started(api):
+async def test_content_made_again_does_not_change_a_round_that_was_started(api):
     await api.ready()
     before = (await api("GET", f"{UNIT}/flashcards")).json()["cards"]
-    card = (await api.content())["cards"][0]
-    await api("PUT", f"{UNIT}/items/{card['id']}", "prof", json={"question": "Other?", "answer": "Other"})
+    await api("POST", f"{UNIT}/content", "prof")
+    await api.work()
     assert (await api("GET", f"{UNIT}/flashcards")).json()["cards"] == before
 
 
@@ -303,7 +303,9 @@ async def test_quiz_any_score_opens_the_next_unit(api):
     body = {"course_code": "A101", "topic": quiz["topic"], "quiz_id": quiz["quiz_id"],
             "questions": [{"user_answer_index": 0}] * len(quiz["questions"])}
     saved = (await api("POST", "/quiz/save", json=body)).json()
-    assert saved["score"] == 1 and saved["questions"][1]["question"] == quiz["questions"][1]["question"]
+    # The one that was answered counts as it was; the correction reached the one that wasn't (#209).
+    assert saved["questions"][0]["question"] == quiz["questions"][0]["question"]
+    assert saved["score"] == 2 and saved["questions"][1]["question"] == "Changed?"
     assert (await api.steps())["quiz"] == "done" and (await api.steps(1))["read"] == "open"
     rows = await api.db.query("SELECT topic_id AS topic, source FROM question_log WHERE student_id = $me", {"me": ME})
     assert len(rows) == 9 and {(r["topic"], r["source"]) for r in rows} == {("Rectifiers", "quiz")}

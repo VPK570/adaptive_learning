@@ -66,6 +66,14 @@ class CardRating(BaseModel):
     position: int = Field(..., ge=0)
     known: bool
     latency_ms: int | None = Field(None, ge=0, le=86_400_000)
+    # The card the student was looking at. It isn't rated when faculty changed it or took it out meanwhile.
+    item_id: str | None = Field(None, max_length=100)
+    rev: int | None = None
+
+
+class ItemReport(BaseModel):
+    reason: Literal["wrong_answer", "ambiguous", "unclear", "not_in_notes", "typo", "other"]
+    note: str = Field("", max_length=500)
 
 
 class NextLap(BaseModel):
@@ -232,6 +240,8 @@ class AnswerQuestionRequest(BaseModel):
     answer_index: int = Field(..., ge=0, le=9)
     # ms from showing the question to answering it, measured by the client; the server clamps it
     latency_ms: int | None = None
+    # The version the student was looking at, for a question of a unit: `rev` as it came with the quiz.
+    rev: int | None = None
 
 
 class SaveQuizRequest(BaseModel):

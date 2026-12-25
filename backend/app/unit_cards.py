@@ -6,6 +6,7 @@ only the wrong cards again; a redo changes nothing about what counts as wrong in
 round 2 finishes the step and gives the scoreboard (#204). Every rating is stored as it is given.
 
 An old card has `unit_id` and `unit_title`: the unit it is from. Its ratings count for its own topic.
+A card with `gone` was taken out by faculty (#209): it keeps its place and ratings, but isn't asked again.
 """
 import hashlib
 from datetime import datetime, timezone
@@ -13,13 +14,13 @@ from typing import Any
 
 from app.courses import run_transaction
 from app.db import get_db
+from app.item_updates import copy_item, current_items, follow_cards
 from app.old_mistakes import old_mistakes
-from app.practice_items import MAX_LATENCY_MS
+from app.practice_items import MAX_LATENCY_MS, shared_text
 from app.roadmap import finish_step, require_step
 from app.routers.flashcards import _review_card
 from app.unit_content import load_unit, unit_items, waiting
 
-_COPIED = ("question", "answer", "topic", "bloom_level", "source")
 _ATTEMPTS = 5
 
 
@@ -27,14 +28,24 @@ def _key(user_email: str, unit_id: str) -> str:
     return hashlib.sha256(f"{user_email}|{unit_id}".encode()).hexdigest()
 
 
-def _copy(item: dict[str, Any]) -> dict[str, Any]:
-    return {"item_id": str(item["id"]), **{k: item[k] for k in _COPIED}}
-
-
 async def _load(user_email: str, unit_id: str) -> dict[str, Any] | None:
-    rows = await (await get_db()).query(
-        "SELECT * FROM type::record('unit_cards', $key)", {"key": _key(user_email, unit_id)})
-    return rows[0] if rows else None
+    """The run with what faculty changed in its cards meanwhile. None when there is no run, or when
+    nothing is left of one the student hadn't begun: it starts over from what the unit has now."""
+    db = await get_db()
+    for _ in range(_ATTEMPTS):
+        rows = await db.query("SELECT * FROM type::record('unit_cards', $key)", {"key": _key(user_email, unit_id)})
+        if not rows:
+            return None
+        run = rows[0]
+        changed = follow_cards(run["cards"], run["laps"], await current_items(run["cards"]))
+        if changed is None:
+            return run
+        cards, laps = changed
+        if laps:
+            await _store(run, cards, laps)
+        else:
+            await db.query("DELETE $id WHERE rev = $rev", {"id": run["id"], "rev": run["rev"]})
+    return run
 
 
 async def _store(run: dict[str, Any], cards: list[dict], laps: list[dict]) -> dict[str, Any] | None:
@@ -49,8 +60,10 @@ def _finished(lap: dict[str, Any]) -> bool:
     return len(lap["ratings"]) == len(lap["cards"])
 
 
-def _wrong(lap: dict[str, Any]) -> list[int]:
-    return [card for card, rating in zip(lap["cards"], lap["ratings"]) if not rating["known"]]
+def _wrong(run: dict[str, Any], lap: dict[str, Any]) -> list[int]:
+    """What the lap's wrong cards are that can be asked again."""
+    return [card for card, rating in zip(lap["cards"], lap["ratings"])
+            if not rating["known"] and not run["cards"][card].get("gone")]
 
 
 def _round(laps: list[dict], number: int) -> dict[str, Any] | None:
@@ -60,7 +73,7 @@ def _round(laps: list[dict], number: int) -> dict[str, Any] | None:
 async def _new_cards(run: dict[str, Any]) -> list[dict[str, Any]]:
     """The unit's cards this student hasn't had. Matched by question too: remade content has new ids."""
     ids = {c["item_id"] for c in run["cards"]}
-    questions = {c["question"] for c in run["cards"]}
+    questions = {shared_text(c) for c in run["cards"]}
     return [i for i in await unit_items(run["unit_id"], "card")
             if i["round"] == 2 and str(i["id"]) not in ids and i["question"] not in questions]
 
@@ -76,7 +89,8 @@ def _mix(own: int, old: int) -> list[int]:
 def _scoreboard(run: dict[str, Any]) -> dict[str, Any]:
     """How both rounds went, from the saved ratings. A card's result is its last one in a round: right,
     wrong, or corrected when it was wrong in round 1 and right in round 2. A redo changes no result;
-    `redone` says that it went right in one afterwards. The page keeps old cards apart by `from_unit`."""
+    `redone` says that it went right in one afterwards. The page keeps old cards apart by `from_unit`.
+    A card that was taken out before it was ever rated isn't on it."""
     rounds = [lap for lap in (_round(run["laps"], 1), _round(run["laps"], 2)) if lap]
     known = [{card: r["known"] for card, r in zip(lap["cards"], lap["ratings"])} for lap in rounds]
     after = run["laps"][run["laps"].index(rounds[-1]) + 1:]
@@ -85,11 +99,13 @@ def _scoreboard(run: dict[str, Any]) -> dict[str, Any]:
     for i, card in enumerate(run["cards"]):
         given = [k.get(i) for k in known]
         last = [g for g in given if g is not None]
+        if not last:
+            continue
         cards.append({
             "question": card["question"], "answer": card["answer"], "topic": card["topic"],
             "source": card.get("source"), "from_unit": card.get("unit_title"), "rounds": given,
             "result": "wrong" if not last[-1] else "right" if all(last) else "corrected",
-            "redone": not last[-1] and i in redone,
+            "redone": not last[-1] and i in redone, "gone": bool(card.get("gone")),
         })
     return {"cards": cards, "ms": sum(min(r["latency_ms"] or 0, MAX_LATENCY_MS) for lap in rounds for r in lap["ratings"])}
 
@@ -102,7 +118,7 @@ async def _shown(run: dict[str, Any], unit: dict[str, Any]) -> dict[str, Any]:
     second = None
     over = False
     if _finished(_round(laps, 1)) and not _round(laps, 2):
-        second = {"wrong": len(_wrong(_round(laps, 1))), "new": len(await _new_cards(run))}
+        second = {"wrong": len(_wrong(run, _round(laps, 1))), "new": len(await _new_cards(run))}
         if not second["wrong"] and not second["new"]:
             second, over = None, True
     elif _round(laps, 2):
@@ -113,13 +129,13 @@ async def _shown(run: dict[str, Any], unit: dict[str, Any]) -> dict[str, Any]:
         "status": "ready", "unit": {"id": run["unit_id"], "title": unit["title"]},
         "lap": len(laps) - 1, "round": lap["round"], "redo": lap["redo"],
         # The source has a quote that can give the answer away, so not before the card is rated.
-        "cards": [{**{k: run["cards"][i][k] for k in ("question", "answer")},
+        "cards": [{**{k: run["cards"][i].get(k) for k in ("item_id", "rev", "question", "answer")},
                    "from_unit": run["cards"][i].get("unit_title"),
                    "source": run["cards"][i].get("source") if at < len(lap["ratings"]) else None}
                   for at, i in enumerate(lap["cards"])],
         "results": [r["known"] for r in lap["ratings"]],
         # What can come after this lap, once it is finished.
-        "wrong": len(_wrong(lap)) if _finished(lap) else 0,
+        "wrong": len(_wrong(run, lap)) if _finished(lap) else 0,
         "round_2": second, "finished": over, "scoreboard": _scoreboard(run) if over else None,
     }
 
@@ -146,23 +162,29 @@ async def get_cards(course_code: str, user_email: str, unit_id: str) -> dict[str
                 cards = cards ?? $cards, laps = laps ?? $laps;
             COMMIT TRANSACTION;""",
             {"key": _key(user_email, unit_id), "uid": user_email, "cc": course_code, "unit": unit_id,
-             "cards": [*(_copy(i) for i in first), *old],
+             "cards": [*(copy_item(i) for i in first), *old],
              "laps": [{"round": 1, "redo": False, "cards": _mix(len(first), len(old)), "ratings": []}]})
         run = await _load(user_email, unit_id)
+        if run is None:  # faculty took these cards out at this very moment
+            raise LookupError(unit_id)
     return await _shown(run, unit)
 
 
 async def rate_card(course_code: str, user: dict[str, Any], unit_id: str, lap_no: int, position: int, known: bool,
-                    latency_ms: int | None) -> dict[str, Any]:
+                    latency_ms: int | None, seen: tuple[str | None, int | None] = (None, None)) -> dict[str, Any]:
     """Rate the next card of the lap. A rating that was already given stays as it is, so sending one again
-    is harmless. Raises LookupError when there are no rounds yet."""
+    is harmless. `seen` is the id and `rev` of the card the student had in front of them: when that is no
+    longer the one at this place, nothing is rated and the answer shows what is there now."""
     unit, run = await _open(course_code, user["email"], unit_id)
     rewards = None
     for _ in range(_ATTEMPTS):
         if run is None:
-            raise LookupError(unit_id)
+            return {**await get_cards(course_code, user["email"], unit_id), "rewards": None}
         laps = run["laps"]
         if lap_no != len(laps) - 1 or position != len(laps[-1]["ratings"]) or _finished(laps[-1]):
+            break
+        there = run["cards"][laps[-1]["cards"][position]]
+        if any(a is not None and a != b for a, b in zip(seen, (there["item_id"], there.get("rev")))):
             break
         rating = {"known": known, "latency_ms": latency_ms, "at": datetime.now(timezone.utc)}
         saved = await _store(run, run["cards"], [*laps[:-1], {**laps[-1], "ratings": [*laps[-1]["ratings"], rating]}])
@@ -184,17 +206,17 @@ async def next_lap(course_code: str, user_email: str, unit_id: str, after: int, 
     finished: a second click finds the lap that the first one started."""
     unit, run = await _open(course_code, user_email, unit_id)
     if run is None:
-        raise LookupError(unit_id)
+        return await get_cards(course_code, user_email, unit_id)
     laps, cards = run["laps"], run["cards"]
     if after == len(laps) - 1 and _finished(laps[-1]):
         if redo:
-            wanted = _wrong(laps[-1])
+            wanted = _wrong(run, laps[-1])
         elif _round(laps, 2):
             wanted = []
         else:
             new = await _new_cards(run)
-            wanted = [*_wrong(_round(laps, 1)), *range(len(cards), len(cards) + len(new))]
-            cards = [*cards, *(_copy(i) for i in new)]
+            wanted = [*_wrong(run, _round(laps, 1)), *range(len(cards), len(cards) + len(new))]
+            cards = [*cards, *(copy_item(i) for i in new)]
         if wanted:
             lap = {"round": laps[-1]["round"] if redo else 2, "redo": redo, "cards": wanted, "ratings": []}
             run = await _store(run, cards, [*laps, lap]) or await _load(user_email, unit_id)
