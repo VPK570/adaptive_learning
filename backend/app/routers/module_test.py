@@ -1,0 +1,107 @@
+"""The test at the end of a module: making and publishing it (#212)."""
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.auth import require_role
+from app.courses import ensure_course_access
+from app.llm_calls import bind_llm_context
+from app.module_test import (
+    cancel_question,
+    correct_key,
+    delete_question,
+    edit_question,
+    faculty_test,
+    publish_test,
+    queue_test,
+    remake_question,
+)
+from app.schemas import TestKey, TestQuestionEdit
+from app.unit_content import ContentError
+from app.validation import validate_course_code
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+student = require_role("student")
+staff = require_role("faculty", "admin")
+TEST = "/courses/{course_code}/modules/{module_no}/test"
+
+
+async def _course(course_code: str, user: dict) -> str:
+    course_code = validate_course_code(course_code)
+    await ensure_course_access(user, course_code)
+    return course_code
+
+
+# ── The paper, for faculty ──
+
+async def _paper(course_code: str, module_no: int, user: dict, change=None, *args) -> dict:
+    """The paper with its answers, after `change` (a function of the course code, the module and `args`)."""
+    course_code = await _course(course_code, user)
+    try:
+        if change:
+            await change(course_code, module_no, *args)
+    except LookupError:
+        raise HTTPException(404, "This question no longer exists") from None
+    except ContentError as e:
+        raise HTTPException(422, str(e)) from e
+    return await faculty_test(course_code, module_no)
+
+
+@router.get(TEST + "/paper")
+async def test_paper(course_code: str, module_no: int, user: dict = Depends(staff)):
+    return await _paper(course_code, module_no, user)
+
+
+@router.post(TEST + "/paper", status_code=202)
+async def make_test_paper(course_code: str, module_no: int, user: dict = Depends(staff)):
+    return await _paper(course_code, module_no, user, queue_test, user["email"])
+
+
+@router.post(TEST + "/paper/publish")
+async def publish_test_paper(course_code: str, module_no: int, user: dict = Depends(staff)):
+    return await _paper(course_code, module_no, user, publish_test, True)
+
+
+@router.post(TEST + "/paper/unpublish")
+async def unpublish_test_paper(course_code: str, module_no: int, user: dict = Depends(staff)):
+    return await _paper(course_code, module_no, user, publish_test, False)
+
+
+QUESTION = TEST + "/paper/questions/{question_id}"
+
+
+@router.put(QUESTION)
+async def change_question(course_code: str, module_no: int, question_id: str, body: TestQuestionEdit,
+                          user: dict = Depends(staff)):
+    return await _paper(course_code, module_no, user, edit_question, question_id, body.model_dump())
+
+
+@router.delete(QUESTION)
+async def remove_question(course_code: str, module_no: int, question_id: str, user: dict = Depends(staff)):
+    return await _paper(course_code, module_no, user, delete_question, question_id)
+
+
+@router.post(QUESTION + "/remake")
+async def replace_question(course_code: str, module_no: int, question_id: str, user: dict = Depends(staff)):
+    async def change(code: str, no: int) -> None:
+        bind_llm_context(user["email"], code)
+        try:
+            await remake_question(code, no, question_id)
+        except ContentError:
+            raise
+        except ValueError as e:  # the provider failed; its message is not for people
+            logger.warning("remaking test question %s failed: %s", question_id, e)
+            raise HTTPException(502, "The AI service didn't answer. Please try again.") from e
+    return await _paper(course_code, module_no, user, change)
+
+
+@router.post(QUESTION + "/key")
+async def change_key(course_code: str, module_no: int, question_id: str, body: TestKey, user: dict = Depends(staff)):
+    return await _paper(course_code, module_no, user, correct_key, question_id, body.correct_index)
+
+
+@router.post(QUESTION + "/cancel")
+async def call_off_question(course_code: str, module_no: int, question_id: str, user: dict = Depends(staff)):
+    return await _paper(course_code, module_no, user, cancel_question, question_id)

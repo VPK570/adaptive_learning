@@ -566,6 +566,30 @@ def make_unit_content_task(self, course_code: str, unit_id: str, run: str, owner
         raise
 
 
+# The same for the test of a module.
+@celery_app.task(bind=True, max_retries=INGEST_MAX_RETRIES)
+def make_module_test_task(self, course_code: str, module_no: int, run: str, owner_email: str = "") -> dict:
+    from app.llm_calls import llm_context
+    from app.module_test import fail_test, make_test
+    from app.unit_content import ContentError
+
+    async def work() -> int:
+        async with asyncio.timeout(CONTENT_TIME_LIMIT_S):
+            return await make_test(course_code, module_no, run)
+
+    try:
+        with llm_context(owner_email, course_code):
+            return {"questions": _worker_loop.run_until_complete(work())}
+    except Exception as exc:
+        _schedule_retry(self, exc)  # raises when it will run again
+        message = str(exc) if isinstance(exc, ContentError) else "The AI service didn't answer. Try again in a few minutes."
+        try:
+            _worker_loop.run_until_complete(fail_test(course_code, module_no, run, message))
+        except Exception:
+            logger.exception("Could not record that the test of module %s of %s failed", module_no, course_code)
+        raise
+
+
 PERSONAL_TIME_LIMIT_S = 3 * 60
 
 

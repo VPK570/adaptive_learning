@@ -532,6 +532,26 @@ Replace a module's units, in the given order. `id: null` makes a new unit. Progr
 
 Show a module's units to students, and make cards and a quiz in the background for those that have none. `422` if there are none or one has no pages to read.
 
+**`GET` / `POST /courses/{course_code}/modules/{module_no}/test/paper`**
+
+Faculty (own courses) and admins: the test at the end of a module, the same for every student, with its model answers and marking points. `status` is `none`, `making`, `ready` or `failed` (with an `error`); `published`; `locked`: a student has started; `missing`: units nothing is asked about; `outdated`: units were changed since. `POST` writes the test in the background, or writes it again (`202`); it then has to be published anew. All calls below return the same.
+
+```json
+{"status": "ready", "error": null, "published": false, "locked": false, "missing": [], "outdated": false,
+ "module_no": 1, "title": "Diodes", "units": 2, "questions": 9, "marks": 20, "items": [
+   {"id": "4f…", "type": "short_answer", "marks": 3, "question": "...", "answer": "the model answer", "unit": "Junctions", "topic": "PN junction",
+    "points": [{"text": "...", "marks": 1}], "options": null, "correct_index": null, "difficulty": "medium",
+    "source": {"document_id": "...", "document": "Notes.pdf", "page": 4}, "edited": false, "cancelled": false}]}
+```
+
+**`POST .../test/paper/publish`**, **`.../unpublish`**, **`PUT` / `DELETE .../test/paper/questions/{id}`**, **`POST .../questions/{id}/remake`**
+
+Before the first student starts: publish the test or take it back, and change, remove or replace a question. A written question is worth the sum of its `points`. `422` if a unit or a kind of question would be left without questions, and for all of these once the test is locked.
+
+**`POST .../test/paper/questions/{id}/key`** and **`.../cancel`**
+
+Once a student has started: make another option the correct one (`{"correct_index": 2}`), or cancel a question. Both count for every student, also those who have handed in.
+
 **`GET /courses/{course_code}/exams`** and **`PUT /courses/{course_code}/exams/{name}`**
 
 Faculty (own courses) and admins: the modules of `CAT1`, `CAT2` and `FAT`. Body: `{"modules": [1, 2], "confirmed": true}`. Confirming needs at least one module.

@@ -427,6 +427,41 @@ export interface UnitContent extends ContentState { cards: UnitCard[]; questions
 /** A card has an answer, a question the rest. */
 export interface UnitItemEdit { question: string; answer?: string; options?: string[]; correct_index?: number; explanation?: string }
 
+export type TestQuestionType = 'mcq' | 'short_answer' | 'long_answer';
+export interface MarkingPoint { text: string; marks: number }
+
+/** The test at the end of a module (#212), for faculty. `missing`: units nothing is asked about; `outdated`: units changed since. */
+export interface TestState {
+  status: 'none' | 'making' | 'ready' | 'failed';
+  error: string | null;
+  published: boolean;
+  /** A student has started: only corrections are left. */
+  locked: boolean;
+  missing: string[];
+  outdated: boolean;
+  questions: number;
+  marks: number;
+}
+export interface TestQuestion {
+  id: string;
+  type: TestQuestionType;
+  marks: number;
+  question: string;
+  /** The model answer, or why the option is correct. */
+  answer: string;
+  topic: string;
+  unit: string | null;
+  source: NoteSource;
+  options: string[] | null;
+  correct_index: number | null;
+  points: MarkingPoint[] | null;
+  difficulty: 'easy' | 'medium' | 'hard';
+  edited: boolean;
+  cancelled: boolean;
+}
+export interface TestPaper extends TestState { module_no: number; title: string; units: number; items: TestQuestion[] }
+export interface TestQuestionEdit { question: string; answer: string; options: string[] | null; correct_index: number | null; points: MarkingPoint[] | null }
+
 export type ReportReason = 'wrong_answer' | 'ambiguous' | 'unclear' | 'not_in_notes' | 'typo' | 'other';
 /** What students reported about a card or question (#209). Nothing in it says who they are. */
 export interface ReportedItem {
@@ -489,6 +524,7 @@ export interface UnitModule {
   units: FacultyUnit[];
   topics_not_in_a_unit: string[];
   topics_without_notes: string[];
+  test: TestState;
 }
 
 export interface CourseUnits {

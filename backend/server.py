@@ -46,6 +46,7 @@ from app.routers import (  # noqa: E402
     flashcards,
     images,
     ingestion,
+    module_test,
     paper,
     query,
     quiz,
@@ -410,6 +411,7 @@ app.include_router(auth_routes.router)
 app.include_router(analytics.router)
 app.include_router(reader.router)
 app.include_router(roadmap.router)
+app.include_router(module_test.router)
 app.include_router(users_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(tasks_routes.router)

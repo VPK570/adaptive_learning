@@ -61,6 +61,24 @@ class UnitItemEdit(BaseModel):
     explanation: str | None = Field(None, max_length=4000)
 
 
+class MarkingPoint(BaseModel):
+    text: str = Field(..., max_length=500)
+    marks: int = Field(..., ge=1, le=20)
+
+
+class TestQuestionEdit(BaseModel):
+    """A question of a module test. A written one is worth the marks of its points."""
+    question: str = Field(..., min_length=1, max_length=4000)
+    answer: str = Field("", max_length=4000)
+    options: list[Annotated[str, Field(max_length=1000)]] | None = Field(None, max_length=4)
+    correct_index: int | None = Field(None, ge=0, le=3)
+    points: list[MarkingPoint] | None = Field(None, max_length=12)
+
+
+class TestKey(BaseModel):
+    correct_index: int = Field(..., ge=0, le=3)
+
+
 class CardRating(BaseModel):
     lap: int = Field(..., ge=0)
     position: int = Field(..., ge=0)

@@ -7,7 +7,8 @@ from app.auth import require_role
 from app.courses import ensure_course_access
 from app.item_reports import dismiss_reports, my_reports, report_item, reported_items
 from app.llm_calls import bind_llm_context
-from app.roadmap import StepLockedError, finish_step, get_exams, get_roadmap, require_step, set_exam
+from app.module_test import course_tests, summary
+from app.roadmap import StepLockedError, finish_step, get_exams, get_roadmap, published_units, require_step, set_exam
 from app.routers.quiz import start_skip_quiz, start_unit_quiz
 from app.schemas import CardRating, ExamPortions, ItemReport, ModuleUnits, NextLap, UnitItemEdit
 from app.unit_cards import get_cards, next_lap, rate_card
@@ -40,6 +41,16 @@ async def _course(course_code: str, user: dict) -> str:
     return course_code
 
 
+async def _units(course_code: str) -> dict:
+    """The units, with how far the test of each module is."""
+    units, tests = await faculty_units(course_code), await course_tests(course_code)
+    published = await published_units(course_code)
+    for module in units["modules"]:
+        no = module["module_no"]
+        module["test"] = summary(tests.get(no), [u for u in published if u["module_no"] == no])
+    return units
+
+
 async def _changed(course_code: str, change, user: dict) -> dict:
     """Await a change to the units and answer with all of them. Units that are published now get their
     cards and quiz made in the background."""
@@ -50,12 +61,12 @@ async def _changed(course_code: str, change, user: dict) -> dict:
     except UnitError as e:
         raise HTTPException(422, str(e)) from e
     await queue_missing(course_code, user["email"])
-    return await faculty_units(course_code)
+    return await _units(course_code)
 
 
 @router.get("/courses/{course_code}/units")
 async def list_units(course_code: str, user: dict = Depends(staff)):
-    return await faculty_units(await _course(course_code, user))
+    return await _units(await _course(course_code, user))
 
 
 @router.post("/courses/{course_code}/units/split")

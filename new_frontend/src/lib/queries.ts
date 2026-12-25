@@ -145,4 +145,7 @@ export const roadmapQuery = (course: string) => ({
   staleTime: 30_000,
 });
 
+/** The module test of a course, for its faculty. */
+export const testPaperHref = (course: string, moduleNo: number) => `/faculty/course/${encodeURIComponent(course)}/module-test/${moduleNo}`;
+
 export const moduleName = (m: { module_no: number; title: string }) => (m.module_no ? `Module ${m.module_no}: ${m.title}` : m.title);

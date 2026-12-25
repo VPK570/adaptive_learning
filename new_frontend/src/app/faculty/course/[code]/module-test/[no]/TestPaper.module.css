@@ -1,0 +1,249 @@
+/* A question paper with its key: numbers left, marks in a ruled column right. */
+.paper {
+  --marks: 56px;
+  max-width: 860px;
+  border: 1px solid var(--rule);
+  background: linear-gradient(var(--rule), var(--rule)) no-repeat calc(100% - var(--marks)) 0 / 1px 100%;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3) var(--s5);
+  padding: var(--s5) clamp(16px, 4vw, 40px);
+  border-bottom: 2px solid var(--ink);
+  background-color: var(--paper);
+}
+
+.head h2 {
+  font: 600 1.5rem/1.3 var(--font-read);
+  overflow-wrap: anywhere;
+}
+
+.head p {
+  color: var(--ink-2);
+}
+
+.head .stamp {
+  padding: 6px 16px;
+  border: 3px double var(--warn);
+  border-radius: 8px;
+  color: var(--warn);
+  font: 700 1.125rem/1.3 var(--font-ui);
+  transform: rotate(-4deg);
+}
+
+.head .out {
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.section {
+  padding: var(--s5) calc(var(--marks) + 16px) 0 clamp(16px, 4vw, 40px);
+  font: var(--t-title);
+}
+
+.questions {
+  list-style: none;
+}
+
+.question {
+  display: grid;
+  grid-template-columns: 1.8rem minmax(0, 1fr) var(--marks);
+  padding: var(--s4) 0 var(--s4) clamp(12px, 4vw, 40px);
+}
+
+.question + .question {
+  border-top: 1px solid var(--rule);
+}
+
+.number {
+  font: var(--t-read);
+  font-variant-numeric: tabular-nums;
+}
+
+.body {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+  padding-right: var(--s4);
+  overflow-wrap: anywhere;
+}
+
+.text {
+  font: var(--t-read);
+  font-weight: 500;
+}
+
+.marks {
+  font: 600 1.125rem/1.7 var(--font-read);
+  text-align: center;
+}
+
+.cancelled .text,
+.cancelled .options,
+.cancelled .marks {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.options {
+  display: grid;
+  gap: 2px;
+  padding-left: 1.5rem;
+  font: var(--t-read);
+  list-style: upper-alpha;
+}
+
+.right {
+  color: var(--good);
+  font-weight: 650;
+}
+
+.answer {
+  padding-left: var(--s3);
+  border-left: 3px solid var(--good);
+}
+
+.label {
+  color: var(--ink-2);
+  font: var(--t-label);
+}
+
+.points {
+  padding-left: 1.2rem;
+  list-style: disc;
+}
+
+.worth {
+  color: var(--ink-2);
+  font: var(--t-small);
+  white-space: nowrap;
+}
+
+.where {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+
+.key,
+.form,
+.form label,
+.form fieldset {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+  border: none;
+}
+
+.form {
+  grid-column: 2 / -1;
+  gap: var(--s4);
+  padding-right: var(--s4);
+  background-color: var(--paper);
+}
+
+.key {
+  justify-items: start;
+}
+
+.key button {
+  height: auto;
+  min-height: 40px;
+  padding-block: 8px;
+  text-align: left;
+  white-space: normal;
+}
+
+.key legend,
+.form legend,
+.form label {
+  margin-bottom: 4px;
+  font: var(--t-label);
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.line input:not([type]) {
+  flex: 1;
+  min-width: 0;
+}
+
+.line input[type='radio'] {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+}
+
+.line input[type='number'] {
+  flex-shrink: 0;
+  width: 64px;
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 40px;
+  color: var(--ink-3);
+}
+
+.icon:disabled {
+  opacity: 0.4;
+}
+
+.foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s2) var(--s3);
+  max-width: 860px;
+  padding: var(--s3) 0;
+  background-color: var(--paper);
+}
+
+/* Above the tab bar of the phone. */
+@media (max-width: 960px) {
+  .foot {
+    bottom: calc(64px + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 480px) {
+  .line {
+    flex-wrap: wrap;
+  }
+
+  .line input[type='number'] {
+    margin-left: auto;
+  }
+
+  .line:has([type='number']) input:not([type]) {
+    flex-basis: 100%;
+  }
+
+  .paper {
+    --marks: 34px;
+  }
+
+  .body {
+    padding-right: var(--s2);
+  }
+}

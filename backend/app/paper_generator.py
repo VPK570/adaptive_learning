@@ -159,6 +159,25 @@ def _text(value) -> str:
     return str(value).strip() if isinstance(value, (str, int, float)) else ""
 
 
+def check_answer(question: dict, question_type: str, where: str = "Question") -> None:
+    """Raise PaperMismatchError unless the question has an answer key, and for an MCQ four different options
+    that it is one of. Harmless variations are normalised in place. Module tests use it too (#212)."""
+    answer = _text(question.get("answer"))
+    if not answer:
+        raise PaperMismatchError(f"{where}: missing answer key")
+    if question_type == "mcq":
+        options = question.get("options")
+        options = [_text(o) for o in options] if isinstance(options, list) else []
+        if len(options) != 4 or not all(options):
+            raise PaperMismatchError(f"{where}: MCQ needs 4 options")
+        if len({_unlabelled(o) for o in options}) != 4:
+            raise PaperMismatchError(f"{where}: MCQ options must be different")
+        matched = match_option(answer, options)
+        if matched is None:
+            raise PaperMismatchError(f"{where}: the answer is not one of the options")
+        question["options"], question["answer"] = options, matched
+
+
 def validate_paper(paper: dict, sections: List[dict]) -> None:
     """Raise PaperMismatchError unless the generated paper matches the blueprint exactly.
 
@@ -196,20 +215,7 @@ def validate_paper(paper: dict, sections: List[dict]) -> None:
             question["marks"] = _as_marks(question.get("marks"))
             if question["marks"] != spec["marks_per_question"]:
                 raise PaperMismatchError(f"{where}: expected {spec['marks_per_question']} marks")
-            answer = _text(question.get("answer"))
-            if not answer:
-                raise PaperMismatchError(f"{where}: missing answer key")
-            if spec["question_type"] == "mcq":
-                options = question.get("options")
-                options = [_text(o) for o in options] if isinstance(options, list) else []
-                if len(options) != 4 or not all(options):
-                    raise PaperMismatchError(f"{where}: MCQ needs 4 options")
-                if len({_unlabelled(o) for o in options}) != 4:
-                    raise PaperMismatchError(f"{where}: MCQ options must be different")
-                matched = match_option(answer, options)
-                if matched is None:
-                    raise PaperMismatchError(f"{where}: the answer is not one of the options")
-                question["options"], question["answer"] = options, matched
+            check_answer(question, spec["question_type"], where)
 
     if paper.get("total_marks") != expected_total:
         raise PaperMismatchError(f"Expected total {expected_total} marks, got {paper.get('total_marks')}")
