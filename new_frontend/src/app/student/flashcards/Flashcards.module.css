@@ -153,6 +153,28 @@
   overflow-wrap: anywhere;
 }
 
+/* A slip clipped to the top of a card that comes from an earlier unit. */
+.origin {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  margin: calc(-1 * var(--s5)) 0 var(--s3);
+  padding: 6px 12px;
+  border: 1px solid var(--edge);
+  border-top: none;
+  border-radius: 0 0 var(--r-control) var(--r-control);
+  background-color: var(--paper-press);
+  color: var(--ink);
+  font: var(--t-small);
+  overflow-wrap: anywhere;
+}
+
+.origin svg {
+  flex-shrink: 0;
+}
+
 /* The question stays in view on the back, to judge the answer against. */
 .asked {
   color: var(--ink-2);
@@ -215,6 +237,10 @@
 
 .missed dd {
   color: var(--ink-2);
+}
+
+.missed dd a {
+  margin-top: 6px;
 }
 
 @media (max-width: 900px) {

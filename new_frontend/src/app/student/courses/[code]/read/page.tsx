@@ -32,7 +32,8 @@ const pageParam = (value: string | null) => {
 
 /**
  * Course notes, page by page. Opens a unit's pages (?unit=), or a document (?doc=, optionally only
- * pages ?first= to ?last=), at ?page= of ?doc=.
+ * pages ?first= to ?last=), at ?page= of ?doc=. ?mark= is a page of ?doc= that explains an answer, with
+ * the lines to mark in ?quote= and the way back in ?back= (see lib/queries sourceHref).
  */
 export default function ReaderPage({ params }: { params: Promise<{ code: string }> }) {
   const { code } = use(params);
@@ -48,6 +49,10 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
     page: pageParam(searchParams.get('page')),
     first: pageParam(searchParams.get('first')) ?? 1,
     last: pageParam(searchParams.get('last')),
+    mark: pageParam(searchParams.get('mark')),
+    quote: searchParams.get('quote'),
+    // Only to a page of ours, whatever the link says.
+    back: searchParams.get('back')?.match(/^\/student\/.*/)?.[0],
   }));
 
   const course = useQuery({ queryKey: ['course', code], queryFn: () => coursesApi.get(code), staleTime: 60_000 });
@@ -75,18 +80,35 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
   const [index, setIndex] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);
   const [scan, setScan] = useState(false);
+  const [found, setFound] = useState<boolean | null>(null);
+  const markAt = useMemo(() => (target.mark && pages ? pages.findIndex(p => p.number === target.mark && p.document === target.doc) : -1), [pages, target]);
+  const quote = useMemo(() => (markAt >= 0 && target.quote ? { index: markAt, text: target.quote } : undefined), [markAt, target]);
   const pagesRef = useRef<PagesHandle>(null);
   const current = pages?.[index ?? start];
+
+  // Changing the URL while Next is loading another page would cancel that: someone who scrolls and then
+  // clicks "Go back" would stay here.
+  const leaving = useRef(false);
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      const link = (e.target as Element).closest?.<HTMLAnchorElement>('a[href]');
+      if (link && e.defaultPrevented && link.pathname !== window.location.pathname) leaving.current = true;
+    };
+    document.addEventListener('click', onClick);
+    return () => document.removeEventListener('click', onClick);
+  }, []);
 
   // A reload, or a link copied from the address bar, comes back to this page.
   useEffect(() => {
     if (!current) return;
-    const timer = setTimeout(() => setUrlParams({ doc: current.document, page: String(current.number) }), 300);
+    const timer = setTimeout(() => {
+      if (!leaving.current) setUrlParams({ doc: current.document, page: String(current.number) });
+    }, 300);
     return () => clearTimeout(timer);
   }, [current]);
 
   // A unit is read as a step of the roadmap; a document is opened from the course.
-  const back = target.unit
+  const back = target.back ? { href: target.back, label: 'Go back' } : target.unit
     ? { href: roadmapHref(code, target.exam, target.unit), label: 'Back to the roadmap' }
     : { href: courseHref(code), label: 'Back to the course' };
   const doneReading = useMutation({
@@ -95,6 +117,7 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
       queryClient.setQueryData(roadmapQuery(code).queryKey, roadmap);
       void queryClient.invalidateQueries({ queryKey: ['unit', code, target.unit] });
       showToast('Reading done. The flashcards are open.', 'success');
+      leaving.current = true;
       router.push(back.href);
     },
     onError: err => showToast(getErrorMessage(err, 'Couldn’t save that you’re done reading'), 'error'),
@@ -169,6 +192,17 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
   const goTo = (to: number) => pagesRef.current?.goTo(to);
   const at = index ?? start;
 
+  // What to look at on the page that explains an answer, said as it is.
+  const [scanned, setScanned] = useState(false);
+  if (scan && at === markAt && !scanned) setScanned(true);
+  const markText = !target.mark || !pages?.length ? null
+    : markAt < 0 ? `Page ${target.mark} isn’t in these notes any more, so they open at the start.`
+      : scanned ? 'This page is a scan, so we can’t mark the lines. The answer comes from this page.'
+        : !target.quote ? 'The answer comes from this page.'
+          : found === null ? null
+            : found ? 'The marked lines explain this answer.'
+              : 'We couldn’t find the exact lines, but the answer comes from this page.';
+
   let body: React.ReactNode;
   if (failed) {
     body = <div className={styles.message}><Notice onRetry={() => void failed.refetch()}>{getErrorMessage(failed.error, 'Couldn’t open these notes.')}</Notice></div>;
@@ -195,6 +229,8 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
         highlights={highlights.data ?? []}
         onCurrent={setIndex}
         onScan={setScan}
+        quote={quote}
+        onQuote={setFound}
         onAsk={askAbout}
         onSave={saveNew}
         onDelete={remove.mutate}
@@ -239,9 +275,15 @@ export default function ReaderPage({ params }: { params: Promise<{ code: string 
           {highlights.isError && !highlights.data && (
             <Notice className={styles.strip} onRetry={() => void highlights.refetch()} retrying={highlights.isFetching}>Couldn’t load your highlights.</Notice>
           )}
+          {/* Always there, so that a screen reader announces what appears in it. */}
+          <div className={markText ? styles.source : undefined}>
+            <p role="status">{markText && at !== markAt && markAt >= 0 ? `The answer is on page ${target.mark}.` : markText}{markText && found && <span className="sr-only"> “{target.quote}”</span>}</p>
+            {markText && at !== markAt && markAt >= 0 && <Button size="sm" variant="quiet" onClick={() => goTo(markAt)}>Show it</Button>}
+            {markText && target.back && <ButtonLink size="sm" href={target.back}>Go back</ButtonLink>}
+          </div>
           <div className={styles.body}>
             {body}
-            {scan && !!pages?.length && (
+            {scan && !(scanned && at === markAt) && !!pages?.length && (
               <div className={styles.scan} role="status">
                 <p>This page is a scan, so its text can’t be selected. Type your question instead.</p>
                 {!chatOpen && <Button size="sm" onClick={openChat}>Ask the tutor</Button>}

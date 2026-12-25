@@ -1,0 +1,162 @@
+.board {
+  display: grid;
+  gap: var(--s6);
+}
+
+.title {
+  font: var(--t-title);
+}
+
+.small,
+.note {
+  color: var(--ink-2);
+  font: var(--t-small);
+}
+
+/* ── The register: two lines right above each other, so that a loop can go around both ── */
+.register {
+  margin-top: var(--s3);
+  border-top: 2px solid var(--edge);
+  border-bottom: 2px solid var(--edge);
+}
+
+.round {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The words of round 1 are over its line, those of round 2 under. */
+.round + .round {
+  flex-direction: column-reverse;
+  border-top: 1px solid var(--rule);
+}
+
+.round > p {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: 6px 4px;
+  font: var(--t-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.roundName {
+  color: var(--ink-2);
+}
+
+.marks {
+  display: grid;
+  grid-template-columns: repeat(var(--cards), minmax(0, 52px));
+}
+
+.marks > span {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 36px;
+}
+
+/* Faint columns, as in the book. */
+.marks > span + span {
+  border-left: 1px solid var(--rule);
+}
+
+.marks svg {
+  max-width: 20px;
+  padding: 1px;
+  transform: rotate(var(--tilt));
+}
+
+.marks .loop {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: 29px;
+  max-width: none;
+  height: 72px;
+  padding: 0;
+  transform: translateX(-50%) rotate(calc(var(--tilt) / 3));
+}
+
+.fresh path {
+  stroke-dasharray: 1.02;
+  animation: write 220ms ease-out var(--at) backwards;
+}
+
+.fresh .loop path {
+  animation-duration: 500ms;
+  animation-delay: calc(var(--at) + 200ms);
+}
+
+@keyframes write {
+  from { stroke-dashoffset: 1.02; opacity: 0; }
+  1% { opacity: 1; }
+}
+
+.key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s3) var(--s5);
+  margin-top: var(--s3);
+}
+
+.key li {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.key strong {
+  font: var(--t-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.keyMark {
+  position: relative;
+  width: 18px;
+}
+
+.keyRing {
+  position: absolute;
+  inset: 0;
+}
+
+/* ── Lists ── */
+.topics {
+  margin-top: var(--s2);
+}
+
+.topics li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px var(--s4);
+  padding: var(--s3) 0;
+  border-bottom: 1px solid var(--rule);
+  font: var(--t-strong);
+  overflow-wrap: anywhere;
+}
+
+.key + .cards {
+  margin-top: var(--s3);
+  border-top: 1px solid var(--rule);
+}
+
+.cards li {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: var(--s4) 0;
+  border-bottom: 1px solid var(--rule);
+  font: var(--t-read);
+  overflow-wrap: anywhere;
+}
+
+.question {
+  font-weight: 600;
+}
+
+.answer {
+  color: var(--ink-2);
+}

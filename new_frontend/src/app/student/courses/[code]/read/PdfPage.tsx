@@ -5,6 +5,8 @@ import type { RenderTask, TextLayer } from 'pdfjs-dist';
 import { Button } from '@/app/components/ui';
 import type { Highlight, PageRect } from '@/lib/api/types';
 import { pdfErrorMessage, pdfjs } from '@/lib/pdf';
+import { findQuote } from './findQuote';
+import { rangeRects } from './selection';
 import type { ReaderPage } from './usePdfPages';
 import styles from './Reader.module.css';
 
@@ -17,7 +19,7 @@ const place = ([left, top, width, height]: PageRect): React.CSSProperties =>
   ({ left: `${left * 100}%`, top: `${top * 100}%`, width: `${width * 100}%`, height: `${height * 100}%` });
 
 /** One page: the picture of it, the student's highlights, and the invisible text that can be selected. */
-function PdfPage({ page, index, top, left, width, height, scale, highlights, onSize, onText, onHighlight }: {
+function PdfPage({ page, index, top, left, width, height, scale, highlights, quote, quoteRects, onSize, onText, onQuote, onHighlight }: {
   page: ReaderPage;
   index: number;
   top: number;
@@ -27,9 +29,15 @@ function PdfPage({ page, index, top, left, width, height, scale, highlights, onS
   /** Screen pixels per PDF unit. */
   scale: number;
   highlights: Highlight[];
+  /** Lines to look for on this page and mark (#205). */
+  quote?: string;
+  /** Where they are, once found. */
+  quoteRects?: PageRect[] | null;
   onSize: (index: number, size: PageSize) => void;
   /** Whether the page has text; a scan has none. */
   onText: (index: number, hasText: boolean) => void;
+  /** Where the quote is; null when the page doesn't have it. */
+  onQuote: (rects: PageRect[] | null) => void;
   onHighlight: (highlight: Highlight) => void;
 }) {
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -84,6 +92,11 @@ function PdfPage({ page, index, top, left, width, height, scale, highlights, onS
       const end = document.createElement('div');
       end.className = 'endOfContent';
       container.append(end);
+      if (quote) {
+        const found = findQuote(container, quote);
+        const rects = found ? rangeRects(found, container.getBoundingClientRect()) : [];
+        onQuote(rects.length ? rects : null);
+      }
     };
     write().catch(() => { /* the page can still be read; drawing it reports what is wrong */ });
     return () => {
@@ -91,7 +104,7 @@ function PdfPage({ page, index, top, left, width, height, scale, highlights, onS
       layer?.cancel();
       container?.replaceChildren();
     };
-  }, [pdf, number, index, attempt, onText]);
+  }, [pdf, number, index, attempt, onText, quote, onQuote]);
 
   return (
     <div
@@ -108,6 +121,7 @@ function PdfPage({ page, index, top, left, width, height, scale, highlights, onS
             {h.rects.map((rect, i) => <span key={i} style={place(rect)} />)}
           </button>
         ))}
+        {quoteRects && <Quote rects={quoteRects} />}
       </div>
       <div ref={textRef} className="textLayer" />
       {error && (
@@ -116,6 +130,21 @@ function PdfPage({ page, index, top, left, width, height, scale, highlights, onS
           <Button size="sm" onClick={() => { setError(''); setAttempt(n => n + 1); }}>Try again</Button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** The lines an answer comes from: marked, with a bracket in the margin so they can't be taken for a highlight. */
+function Quote({ rects }: { rects: PageRect[] }) {
+  const top = Math.min(...rects.map(r => r[1]));
+  const bottom = Math.max(...rects.map(r => r[1] + r[3]));
+  const left = Math.min(...rects.map(r => r[0]));
+  return (
+    <div className={styles.quote} data-quote aria-hidden="true">
+      {rects.map((rect, i) => <span key={i} style={{ ...place(rect), animationDelay: `${i * 180}ms` }} />)}
+      <svg style={{ top: `${top * 100}%`, height: `${(bottom - top) * 100}%`, left: `${left * 100}%` }} viewBox="0 0 10 100" preserveAspectRatio="none">
+        <path d="M9 1C3 2 6 20 5.500 38C5.200 46 4 49 1 50C4 51 5.200 55 5.500 63C6 81 3 98 9 99" />
+      </svg>
     </div>
   );
 }

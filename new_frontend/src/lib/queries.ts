@@ -5,7 +5,7 @@ import { analyticsApi } from './api/analytics';
 import { coursesApi } from './api/courses';
 import { quizApi } from './api/quiz';
 import { roadmapApi } from './api/roadmap';
-import type { PlanItem } from './api/types';
+import type { NoteSource, PlanItem } from './api/types';
 
 export const useCourses = () => useQuery({
   queryKey: ['courses'],
@@ -111,8 +111,15 @@ export const courseHref = (course: string) => `/student/courses/${encodeURICompo
 export const readerHref = (course: string, document: string, page = 1) =>
   `${courseHref(course)}/read?doc=${encodeURIComponent(document)}&page=${page}`;
 
+/**
+ * The place in the notes that explains an answer (#205). The reader marks the quote on page `mark`, which
+ * stays when `page` follows the reading, and goes back to `back`. Use <SourceLink>, which fills that in.
+ */
+export const sourceHref = (course: string, source: NoteSource, back: string) =>
+  `${readerHref(course, source.document, source.page)}&mark=${source.page}${source.quote ? `&quote=${encodeURIComponent(source.quote)}` : ''}&back=${encodeURIComponent(back)}`;
+
 /** A unit's pages in the reader, which goes back to the same roadmap afterwards. */
-export const unitHref = (course: string, unit: string, exam?: string) =>
+export const unitHref = (course: string, unit: string, exam?: string | null) =>
   `${courseHref(course)}/read?unit=${encodeURIComponent(unit)}${exam ? `&exam=${exam}` : ''}`;
 
 export const unitCardsHref = (course: string, unit: string, exam?: string | null) =>
@@ -120,6 +127,9 @@ export const unitCardsHref = (course: string, unit: string, exam?: string | null
 
 export const unitQuizHref = (course: string, unit: string, exam?: string | null) =>
   `/student/quiz?course=${encodeURIComponent(course)}&unit=${encodeURIComponent(unit)}${exam ? `&exam=${exam}` : ''}`;
+
+/** "I already know this": the quiz that can skip the unit. */
+export const skipUnitHref = (course: string, unit: string, exam?: string | null) => `${unitQuizHref(course, unit, exam)}&skip=1`;
 
 /** The roadmap of an exam (module-wise when left out), at a unit. */
 export function roadmapHref(course: string, exam?: string | null, unit?: string | null) {

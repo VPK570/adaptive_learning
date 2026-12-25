@@ -4,13 +4,13 @@ import React, { use, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, Check, ClipboardCheck, Layers, ListChecks, Lock } from 'lucide-react';
+import { BookOpen, Check, ChevronsRight, ClipboardCheck, Layers, ListChecks, Lock } from 'lucide-react';
 import AppShell from '@/app/components/AppShell';
 import { Button, Empty, Loading, Notice, PageHead, Segmented } from '@/app/components/ui';
 import { coursesApi } from '@/lib/api/courses';
 import type { ExamName, RoadmapModule, RoadmapUnit, Step } from '@/lib/api/types';
 import { getErrorMessage } from '@/lib/errors';
-import { courseHref, moduleName, rememberCourse, roadmapQuery, setUrlParams, unitCardsHref, unitHref, unitQuizHref } from '@/lib/queries';
+import { courseHref, moduleName, rememberCourse, roadmapQuery, setUrlParams, skipUnitHref, unitCardsHref, unitHref, unitQuizHref } from '@/lib/queries';
 import { usePageTitle } from '@/lib/usePageTitle';
 import styles from './Roadmap.module.css';
 
@@ -98,7 +98,7 @@ export default function RoadmapPage({ params }: { params: Promise<{ code: string
                           const inside = (
                             <>
                               <span className={styles.dot}>
-                                {state === 'done' ? <Check size={24} aria-hidden="true" /> : state === 'locked' ? <Lock size={18} aria-hidden="true" /> : <Icon size={24} aria-hidden="true" />}
+                                {state === 'done' ? <Check size={24} aria-hidden="true" /> : state === 'skipped' ? <ChevronsRight size={24} aria-hidden="true" /> : state === 'locked' ? <Lock size={18} aria-hidden="true" /> : <Icon size={24} aria-hidden="true" />}
                               </span>
                               <span>{label}</span>
                               {state === 'locked' && <span className="sr-only">, locked</span>}
@@ -108,11 +108,19 @@ export default function RoadmapPage({ params }: { params: Promise<{ code: string
                             <li key={key} className={styles[state]}>
                               {state === 'locked'
                                 ? <span className={styles.step}>{inside}</span>
-                                : <Link ref={current ? nextRef : undefined} href={stepHref(code, unit, key, exam?.name)} className={styles.step} aria-label={state === 'done' ? `${label}, done` : undefined} aria-current={current ? 'step' : undefined}>{inside}</Link>}
+                                : <Link ref={current ? nextRef : undefined} href={stepHref(code, unit, key, exam?.name)} className={styles.step} aria-label={state === 'done' || state === 'skipped' ? `${label}, ${state}` : undefined} title={state === 'done' && key === 'flashcards' ? 'See your scoreboard' : undefined} aria-current={current ? 'step' : undefined}>{inside}</Link>}
                             </li>
                           );
                         })}
                       </ol>
+                      {unit.skipped && <p className={styles.aside}>Skipped: you already knew this</p>}
+                      {unit.skip && (
+                        <p className={styles.aside}>
+                          <Link href={skipUnitHref(code, unit.id, exam?.name)} aria-label={`${unit.skip === 'started' ? 'Finish the quiz to skip' : 'I already know this'}: ${unit.title}`}>
+                            {unit.skip === 'started' ? 'Finish the quiz to skip this' : 'I already know this'}
+                          </Link>
+                        </p>
+                      )}
                     </li>
                   ))}
                   <ModuleTest module={m} />

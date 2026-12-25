@@ -202,7 +202,7 @@ Query param `course_code`. Returns `{ "due": [{topic, mastery, overdue_days, blo
 
 **`POST /quiz/save`**
 
-Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answer_index`), and `quiz_id` (the `quiz_draft:*` id of the attempt: a newly generated quiz, or a retake started with `POST /quiz/saved/{quiz_id}/retake`). A `quiz:*` id gets `409`. The **server grades** against its stored answer key and only then updates knowledge state (BKT + forgetting; retakes count as weaker evidence). `score` / `is_correct` sent by the client are ignored. Each question may carry `latency_ms`; the time recorded by `/quiz/answer` wins. The response includes `avg_latency_ms`. A request without `quiz_id` is rejected (400); saving is idempotent per draft: a repeat (e.g. a retry after a lost response) returns the stored result with `rewards: null` and changes nothing. Response: `{id, status, score, total, questions, rewards}` with server-graded questions; `rewards` is the XP summary (see Rewards).
+Submit answers. Body: `course_code`, `topic`, `questions` (each with `user_answer_index`), and `quiz_id` (the `quiz_draft:*` id of the attempt: a newly generated quiz, or a retake started with `POST /quiz/saved/{quiz_id}/retake`). A `quiz:*` id gets `409`. The **server grades** against its stored answer key and only then updates knowledge state (BKT + forgetting; retakes count as weaker evidence). `score` / `is_correct` sent by the client are ignored. Each question may carry `latency_ms`; the time recorded by `/quiz/answer` wins. The response includes `avg_latency_ms`. A request without `quiz_id` is rejected (400); saving is idempotent per draft: a repeat (e.g. a retry after a lost response) returns the stored result with `rewards: null` and changes nothing. Response: `{id, status, score, total, questions, rewards, skip}` with server-graded questions; `rewards` is the XP summary (see Rewards) and `skip` is only set for the quiz that can skip a unit.
 
 **`POST /quiz/answer`**
 
@@ -234,6 +234,10 @@ Response: JSON array:
 **`GET /quiz/saved/{quiz_id}`**
 
 Questions of one saved quiz, without the answer key: `{quiz_id, topic, bloom_levels, questions}`. Read-only preview; answering needs a retake.
+
+**`GET /quiz/saved/{quiz_id}/result`**
+
+The results of a quiz the student handed in, to come back to: what `/quiz/save` returned (without `rewards`) plus `topic`, `course_code` and `bloom_levels`. Owner only; `404` for anyone else and for a quiz that isn't handed in yet.
 
 **`POST /quiz/saved/{quiz_id}/retake`**
 
@@ -443,12 +447,12 @@ A roadmap unit and the pages to read in it, in order. Students get published uni
 
 **`GET /courses/{course_code}/roadmap`**
 
-Students only: every module with its published units, and which modules each exam covers. A step is `done`, `open` or `locked`. The modules of an exam that isn't confirmed are left empty.
+Students only: every module with its published units, and which modules each exam covers. A step is `done`, `skipped`, `open` or `locked`; a skipped step counts as finished, but can still be done. `skipped` on the unit: it was skipped and not studied since. `skip` is the student's one try at skipping it: `open`, `started` (its quiz can be finished) or `null`. The modules of an exam that isn't confirmed are left empty.
 
 ```json
 {"modules": [{"module_no": 1, "title": "Diodes", "percent": 33, "units": [
    {"id": "unit:abc", "title": "Junctions", "topics": ["Junctions"],
-    "steps": {"read": "done", "flashcards": "open", "quiz": "locked"}}]}],
+    "steps": {"read": "done", "flashcards": "open", "quiz": "locked"}, "skipped": false, "skip": "open"}]}],
  "exams": [{"name": "CAT1", "modules": [1, 2], "confirmed": true}]}
 ```
 
@@ -462,11 +466,11 @@ Students only: where they are in the unit's flashcards. The first call starts ro
 
 ```json
 {"status": "ready", "unit": {"id": "unit:abc", "title": "Junctions"}, "lap": 0, "round": 1, "redo": false,
- "cards": [{"question": "...", "answer": "..."}], "results": [true],
- "wrong": 1, "round_2": {"wrong": 1, "new": 6}, "finished": false}
+ "cards": [{"question": "...", "answer": "...", "from_unit": null, "source": {"document_id": "...", "document": "Notes.pdf", "page": 4, "quote": "..."}}],
+ "results": [true], "wrong": 1, "round_2": {"wrong": 1, "new": 6}, "finished": false, "scoreboard": null}
 ```
 
-`wrong`, `round_2` and `finished` say what can come next, once the lap is over. With no cards yet the answer is `{"status": "making" | "failed", "unit": ...}`.
+`from_unit` is the title of the earlier unit an old mistake comes from. `source` is `null` until the card is rated: its quote can give the answer away. `wrong`, `round_2` and `finished` say what can come next, once the lap is over. Once finished, `scoreboard` has every card with its `topic`, `source`, `from_unit`, `rounds` (known in round 1 and 2, `null` when it wasn't asked), `result` (`right`, `corrected`: wrong in round 1 and right in round 2, or `wrong`) and `redone` (still wrong, but right in a later redo), and `ms`, the time both rounds took. With no cards yet the answer is `{"status": "making" | "failed", "unit": ...}`.
 
 **`POST /courses/{course_code}/units/{unit_id}/flashcards/rate`**
 
@@ -478,7 +482,11 @@ Body `{"after": 0, "redo": false}`: after lap 0, start round 2 (the cards that w
 
 **`POST /courses/{course_code}/units/{unit_id}/quiz`**
 
-Students only: the quiz of the unit, in the format of `GET /quiz/open/{quiz_id}` plus `status`. Picks up the one left open, else starts an attempt. Answer and save it with `/quiz/answer` and `/quiz/save`; saving it with every question answered opens the next unit, whatever the score.
+Students only: the quiz of the unit, in the format of `GET /quiz/open/{quiz_id}` plus `status`. Picks up the one left open, else starts an attempt. Answer and save it with `/quiz/answer` and `/quiz/save`; saving it with every question answered opens the next unit, whatever the score. It asks the questions the student hasn't seen the answers of; when fewer than 3 are left it asks all of them, as a retake.
+
+**`POST /courses/{course_code}/units/{unit_id}/skip`**
+
+Students only: "I already know this", in the format of `POST .../quiz` with `skip: true`. Starts the quiz that can skip the unit, or picks up the one left open (24 hours). There is one try per unit, which is used up when it starts: `403` after that, while the unit is locked, and once its own quiz is open. Answered and saved like any quiz; `/quiz/save` then returns `skip: {"passed": true, "needed": 3}`. From 60% right (exact counts) the unit is skipped; below that nothing changes.
 
 **`GET` / `POST /courses/{course_code}/units/{unit_id}/content`**
 

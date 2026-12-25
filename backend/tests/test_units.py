@@ -197,6 +197,18 @@ async def test_merging_and_splitting_keep_progress(api):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("students", [[], [ME]])
+async def test_merging_with_little_progress(api, students):
+    unit = {"title": "x", "pages": [{"document": "Notes.pdf", "first": 1, "last": 2}]}
+    await api.save([{**unit, "topics": ["Junctions", "Rectifiers"]}, {**unit, "topics": ["Zener diodes"]}])
+    a, b = (await api.module(res=await api("POST", "/courses/A101/modules/1/publish")))["units"]
+    for who in students:
+        await _finish(a, who, ["read"])
+    assert (await api.save([{**b, "topics": ["Junctions", "Rectifiers", "Zener diodes"]}])).status_code == 200
+    assert await api.progress() == {(who, b["id"]): ["read"] for who in students}
+
+
+@pytest.mark.asyncio
 async def test_bad_edits_are_refused(api):
     await api("POST", f"{UNITS}/split")
     units = (await api.module())["units"]

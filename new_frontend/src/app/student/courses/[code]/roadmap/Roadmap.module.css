@@ -117,6 +117,27 @@
   color: var(--good);
 }
 
+.skipped .dot {
+  border-style: dashed;
+  color: var(--ink-2);
+}
+
+.aside {
+  margin-top: var(--s2);
+  color: var(--ink-2);
+  font: var(--t-small);
+  text-align: center;
+}
+
+.aside a {
+  display: inline-block;
+  padding: 6px 10px;
+  color: var(--link);
+  font: var(--t-label);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .locked,
 .locked .step {
   color: var(--ink-3);

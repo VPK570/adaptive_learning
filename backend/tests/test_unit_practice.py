@@ -227,15 +227,17 @@ async def test_rounds(api):
 
     async def go(redo, after):
         return (await api("POST", f"{UNIT}/flashcards/next", json={"after": after, "redo": redo})).json()
-    cards = state["cards"]
+    def asked(state):
+        return [c["question"] for c in state["cards"]]
+    cards = asked(state)
     state = await go(True, 0)
-    assert state["redo"] and state["cards"] == cards[:2] and state["results"] == []
+    assert state["redo"] and asked(state) == cards[:2] and state["results"] == []
     assert await go(True, 0) == state                       # a double click starts one lap
     state = await api.rate(True, False)
     assert state["wrong"] == 1
     state = await go(False, 1)
     # Wrong in round 1 counts, whatever the redo said.
-    assert state["round"] == 2 and state["cards"][:2] == cards[:2] and len(state["cards"]) == 2 + new
+    assert state["round"] == 2 and asked(state)[:2] == cards[:2] and len(state["cards"]) == 2 + new
     state = await api.rate(*[True] * (1 + new))
     assert not state["finished"] and (await api.steps())["quiz"] == "locked"
     # Leaving halfway loses nothing.
@@ -243,7 +245,7 @@ async def test_rounds(api):
     state = await api.rate(False)
     assert state["finished"] and state["round_2"] is None
     assert await api.steps() == {"read": "done", "flashcards": "done", "quiz": "open"}
-    assert (await go(True, 2))["cards"] == [state["cards"][-1]]
+    assert asked(await go(True, 2)) == [asked(state)[-1]]
     assert (await go(False, 2))["round"] == 2               # there is no round 3
 
 

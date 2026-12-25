@@ -23,10 +23,10 @@ from app.llm_calls import bind_llm_context
 from app.llm_json import safe_json_parse
 from app.note_sources import PROMPT_FIELDS, attach_sources, numbered
 from app.planner import heuristic_topic
-from app.practice_items import _valid_questions
+from app.practice_items import MAX_LATENCY_MS, RESUME_WINDOW_HOURS, _valid_questions
 from app.provider_router import router as client
 from app.rewards import award, item_key, merge_summaries, quiz_points
-from app.roadmap import StepLockedError, finish_step
+from app.roadmap import StepLockedError, finish_step, progress_key, require_skip, skip_needs, skip_unit
 from app.schemas import AdaptiveQuizRequest, AnswerQuestionRequest, QuizRequest, SaveQuizRequest
 from app.validation import MAX_TOPIC_LENGTH, sanitize_text, validate_course_code
 
@@ -34,10 +34,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# Client-measured time on one question is clamped to this; longer means the student walked away.
-MAX_LATENCY_MS = 10 * 60 * 1000
-# An unsaved quiz older than this is not offered for resuming (the nightly job deletes drafts after 2 days).
-RESUME_WINDOW_HOURS = 24
+# Fewer new questions than this make no quiz of their own (#207).
+MIN_UNIT_QUESTIONS = 3
 
 
 def _clamp_latency(value) -> int | None:
@@ -142,19 +140,25 @@ MATERIALS:
     return questions
 
 
-async def _store_draft(user_email: str, course_code: str, topic: str, questions: list[dict],
-                       adaptive: bool, reason: str | None = None, retake_of: str | None = None,
-                       bloom_levels: list[int] | None = None, unit_id: str | None = None) -> str:
-    """An attempt in progress. Answers lock on first submission (/quiz/answer), for first
+_CREATE_DRAFT = (
+    "CREATE quiz_draft CONTENT { user_id: $uid, course_code: $cc, topic: $t, questions: $q, adaptive: $a, "
+    "reason: $r, answers: $ans, latencies: $lat, retake_of: $ro, bloom_levels: $bls, unit_id: $unit, "
+    "skip: $skip, created_at: time::now() } RETURN id")
+
+
+def _draft(user_email: str, course_code: str, topic: str, questions: list[dict],
+           adaptive: bool, reason: str | None = None, retake_of: str | None = None,
+           bloom_levels: list[int] | None = None, unit_id: str | None = None, skip: bool = False) -> dict:
+    """The parameters of _CREATE_DRAFT."""
+    return {"uid": user_email, "cc": course_code, "t": topic, "q": questions, "a": adaptive, "r": reason,
+            "ans": [-1] * len(questions), "lat": [None] * len(questions), "ro": retake_of, "bls": bloom_levels or [],
+            "unit": unit_id, "skip": skip}
+
+
+async def _store_draft(*args, **kwargs) -> str:
+    """An attempt in progress, see ``_draft``. Answers lock on first submission (/quiz/answer), for first
     attempts and retakes alike, so a revealed key can never be used to change an answer."""
-    db = await get_db()
-    res = await db.query(
-        "CREATE quiz_draft CONTENT { user_id: $uid, course_code: $cc, topic: $t, questions: $q, adaptive: $a, "
-        "reason: $r, answers: $ans, latencies: $lat, retake_of: $ro, bloom_levels: $bls, unit_id: $unit, created_at: time::now() } RETURN id",
-        {"uid": user_email, "cc": course_code, "t": topic, "q": questions, "a": adaptive, "r": reason,
-         "ans": [-1] * len(questions), "lat": [None] * len(questions), "ro": retake_of, "bls": bloom_levels or [],
-         "unit": unit_id},
-    )
+    res = await (await get_db()).query(_CREATE_DRAFT, _draft(*args, **kwargs))
     return str(res[0]["id"])
 
 
@@ -352,15 +356,31 @@ async def _saved_result(draft_id: str, user_email: str, course_code: str) -> dic
     if not rows:
         return None
     quiz = rows[0]
-    await _finish_unit_quiz(user_email, course_code, quiz.get("unit_id"), quiz.get("questions") or [])
-    return {"id": str(quiz["id"]), "status": "saved", "score": quiz.get("score"), "total": quiz.get("total"),
-            "questions": quiz.get("questions") or [],
-            "avg_latency_ms": _avg_latency(quiz.get("questions") or []), "rewards": None}
+    await _finish_unit_quiz(user_email, course_code, quiz)
+    return {"status": "saved", **_result(quiz), "rewards": None}
 
 
-async def _finish_unit_quiz(user_email: str, course_code: str, unit_id: str | None, graded: list[dict]) -> None:
-    """Any score finishes the quiz of a unit, as long as every question was answered (#206)."""
-    if not unit_id or any(q.get("user_answer_index", -1) < 0 for q in graded):
+def _result(quiz: dict) -> dict:
+    """A saved quiz with the answers and the key, as after /quiz/save. `skip` is only there for a skip
+    quiz: did it skip the unit, and how many right answers that takes."""
+    questions = quiz.get("questions") or []
+    needed = skip_needs(quiz["total"])
+    return {"id": str(quiz["id"]), "score": quiz["score"], "total": quiz["total"], "questions": questions,
+            "avg_latency_ms": _avg_latency(questions),
+            "skip": {"passed": quiz["score"] >= needed, "needed": needed} if quiz.get("skip") else None}
+
+
+async def _finish_unit_quiz(user_email: str, course_code: str, quiz: dict) -> None:
+    """Any score finishes the quiz of a unit, as long as every question was answered (#206). A skip quiz
+    needs a good one, and changes nothing otherwise (#207)."""
+    unit_id, graded = quiz.get("unit_id"), quiz.get("questions") or []
+    if not unit_id:
+        return
+    if quiz.get("skip"):
+        if graded and quiz["score"] >= skip_needs(quiz["total"]):
+            await skip_unit(course_code, user_email, unit_id)
+        return
+    if any(q.get("user_answer_index", -1) < 0 for q in graded):
         return
     try:
         await finish_step(course_code, user_email, unit_id, "quiz")
@@ -444,19 +464,21 @@ async def save_quiz(
     source = "quiz_retake" if retake else "quiz"
 
     adaptive = bool(row.get("adaptive", body.adaptive))
-    saved_id = await _claim_and_store(body.quiz_id, user_email, {
+    quiz = {
         "user_id": user_email, "course_code": course_code, "topic": topic,
         "bloom_levels": body.bloom_levels or row.get("bloom_levels") or [], "questions": graded,
         "score": score, "total": len(graded), "draft_id": body.quiz_id, "adaptive": adaptive,
         **({"retake_of": row["retake_of"]} if retake else {}),
         **({"unit_id": row["unit_id"]} if row.get("unit_id") else {}),
-    })
+        **({"skip": True} if row.get("skip") else {}),
+    }
+    saved_id = await _claim_and_store(body.quiz_id, user_email, quiz)
     if saved_id is None:  # a concurrent save of the same draft won
         saved = await _saved_result(body.quiz_id, user_email, course_code)
         if saved:
             return saved
         raise HTTPException(404, "Quiz not found")
-    await _finish_unit_quiz(user_email, course_code, row.get("unit_id"), graded)
+    await _finish_unit_quiz(user_email, course_code, quiz)
     now = datetime.now(timezone.utc)
     answered = await evidence.quiz_answers(user_email, body.quiz_id)
     times = {i: _as_dt(a.get("timestamp")) or now for i, a in answered.items()}
@@ -480,14 +502,13 @@ async def save_quiz(
     await log_event(user_email, course_code, "quiz_completed", {
         "quiz_id": saved_id, "source_id": body.quiz_id, "retake_of": row.get("retake_of"),
         "topic": topic, "score": score, "total": len(graded), "trusted": True, "retake": retake,
-        "adaptive": adaptive,
+        "adaptive": adaptive, "skip": bool(row.get("skip")),
         "items": [{"item_id": item_key(q.get("question", "")), "bloom": q.get("bloom_level"),
                    "answer": q.get("user_answer_index"), "correct": bool(q.get("is_correct")),
                    "latency_ms": q.get("latency_ms")} for q in graded],
     })
     rewards = await _award_quiz(user, course_code, graded, saved_id, retake)
-    return {"id": saved_id, "status": "saved", "score": score, "total": len(graded), "questions": graded,
-            "avg_latency_ms": _avg_latency(graded), "rewards": rewards}
+    return {"status": "saved", **_result({**quiz, "id": saved_id}), "rewards": rewards}
 
 
 async def _award_quiz(user: dict, course_code: str, graded: list[dict], quiz_id: str, retake: bool) -> dict | None:
@@ -528,6 +549,7 @@ def _resume_payload(row: dict) -> dict:
         "topic": row.get("topic"),
         "adaptive": bool(row.get("adaptive")),
         "retake": bool(row.get("retake_of")),
+        "skip": bool(row.get("skip")),
         "reason": row.get("reason"),
         "bloom_levels": row.get("bloom_levels") or [],
         "answered": sum(1 for a in answers if a >= 0),
@@ -537,23 +559,78 @@ def _resume_payload(row: dict) -> dict:
     }
 
 
+def _copies(items: list[dict]) -> list[dict]:
+    """Questions of a unit as a quiz stores them, easy ones first. `item_id` is the shared original."""
+    return [{"item_id": str(i["id"]), **{k: i.get(k) for k in (
+        "question", "options", "correct_index", "explanation", "bloom_level", "topic", "source")}}
+        for i in sorted(items, key=lambda i: i["bloom_level"])]
+
+
+_MY_UNIT = "WHERE user_id = $uid AND course_code = $cc AND unit_id = $unit"
+# `!!skip`: drafts from before units could be skipped have no such field.
+_LEFT_OPEN = (f"SELECT * FROM quiz_draft {_MY_UNIT} AND !!skip = $skip "
+              "AND created_at > time::now() - <duration>$window ORDER BY created_at DESC LIMIT 1")
+
+
 async def start_unit_quiz(user_email: str, course_code: str, unit_id: str, title: str, items: list[dict]) -> dict:
-    """The quiz of a unit from its shared questions, easy ones first: the one the student left open, else
-    a new attempt. One after the first is a retake, like a retake of any other quiz."""
+    """The quiz of a unit from its shared questions: the one the student left open, else a new attempt.
+
+    It asks what the student hasn't seen the answers of, as after a failed skip quiz. When that is not
+    enough for a quiz it asks everything again, as a retake: right answers then prove less (#207)."""
     db = await get_db()
-    params = {"uid": user_email, "cc": course_code, "unit": unit_id, "window": f"{RESUME_WINDOW_HOURS}h"}
-    mine = "WHERE user_id = $uid AND course_code = $cc AND unit_id = $unit"
-    draft = (f"SELECT * FROM quiz_draft {mine} AND created_at > time::now() - <duration>$window "
-             "ORDER BY created_at DESC LIMIT 1")
-    rows = await db.query(draft, params)
+    params = {"uid": user_email, "cc": course_code, "unit": unit_id, "window": f"{RESUME_WINDOW_HOURS}h", "skip": False}
+    rows = await db.query(_LEFT_OPEN, params)
     if not rows:
-        before = await db.query(f"SELECT id, created_at FROM quiz {mine} ORDER BY created_at DESC LIMIT 1", params)
-        questions = [{"item_id": str(i["id"]), **{k: i.get(k) for k in (
-            "question", "options", "correct_index", "explanation", "bloom_level", "topic", "source")}}
-            for i in sorted(items, key=lambda i: i["bloom_level"])]
-        await _store_draft(user_email, course_code, title[:MAX_TOPIC_LENGTH], questions, adaptive=False,
-                           retake_of=str(before[0]["id"]) if before else None, unit_id=unit_id)
-        rows = await db.query(draft, params)
+        before = await db.query(f"SELECT id, questions, created_at FROM quiz {_MY_UNIT} ORDER BY created_at DESC", params) or []
+        seen = set(await db.query("SELECT VALUE skip_items FROM ONLY type::record('unit_progress', $key)",
+                                  {"key": progress_key(user_email, unit_id)}) or [])
+        for q in (q for quiz in before for q in quiz["questions"]):
+            seen |= {q.get("item_id"), q["question"]}
+        # Matched by text too: questions that were all made again have new ids.
+        new = [i for i in items if str(i["id"]) not in seen and i["question"] not in seen]
+        if len(new) >= MIN_UNIT_QUESTIONS:
+            items = new
+        await _store_draft(user_email, course_code, title[:MAX_TOPIC_LENGTH], _copies(items), adaptive=False,
+                           retake_of=str(before[0]["id"]) if before and items is not new else None, unit_id=unit_id)
+        rows = await db.query(_LEFT_OPEN, params)
+    return _resume_payload(rows[0])
+
+
+def _skip_questions(items: list[dict]) -> list[dict]:
+    """Every other question, from easy to hard: the rest stays new for the unit's own quiz, should the
+    student need it. All of them when half would be too few for a quiz."""
+    items = sorted(items, key=lambda i: i["bloom_level"])
+    return items[::2] if len(items) // 2 >= MIN_UNIT_QUESTIONS else items
+
+
+async def start_skip_quiz(user_email: str, course_code: str, unit_id: str, title: str, items: list[dict]) -> dict:
+    """The quiz that can skip a unit (#207): the one left open, or the student's only try. Using up the try
+    and making the quiz is one transaction, so two tabs can't get two quizzes and answer the second from
+    what the first one showed. Raises like ``require_skip``."""
+    db = await get_db()
+    params = {"uid": user_email, "cc": course_code, "unit": unit_id, "window": f"{RESUME_WINDOW_HOURS}h", "skip": True}
+    rows = await db.query(_LEFT_OPEN, params)
+    if not rows:
+        await require_skip(course_code, user_email, unit_id)
+        questions = _copies(_skip_questions(items))
+        try:
+            await run_transaction(
+                db,
+                f"""BEGIN TRANSACTION;
+                LET $id = type::record('unit_progress', $key);
+                IF (SELECT VALUE skip_items FROM ONLY $id) != NONE {{ THROW 'skip_used' }};
+                UPSERT $id SET user_id = $uid, course_code = $cc, unit_id = $unit, skip_items = $items;
+                {_CREATE_DRAFT};
+                COMMIT TRANSACTION;""",
+                {"key": progress_key(user_email, unit_id), "items": [q["item_id"] for q in questions],
+                 **_draft(user_email, course_code, title[:MAX_TOPIC_LENGTH], questions, adaptive=False,
+                          unit_id=unit_id, skip=True)})
+        except TransactionError as e:
+            if "skip_used" not in str(e):
+                raise
+        rows = await db.query(_LEFT_OPEN, params)
+        if not rows:
+            await require_skip(course_code, user_email, unit_id)
     return _resume_payload(rows[0])
 
 
@@ -682,6 +759,18 @@ async def get_saved_quiz(quiz_id: str, user: dict = Depends(get_current_user_fro
     }
 
 
+@router.get("/quiz/saved/{quiz_id}/result")
+async def get_quiz_result(quiz_id: str, user: dict = Depends(get_current_user_from_request)):
+    """The results page of a quiz the student handed in, to come back to. It has the answer key, which
+    /quiz/save showed them already."""
+    row = await _load_source_row(quiz_id, user.get("email", "")) if _source_table(quiz_id) == "quiz" else None
+    if row is None:
+        raise HTTPException(404, "Quiz not found")
+    await ensure_course_access(user, row.get("course_code") or "")
+    return {**_result(row), "topic": row.get("topic"), "course_code": row.get("course_code"),
+            "bloom_levels": row.get("bloom_levels") or []}
+
+
 @router.post("/quiz/saved/{quiz_id}/retake")
 async def start_retake(quiz_id: str, user: dict = Depends(get_current_user_from_request)):
     """Start a retake of a saved quiz: a fresh draft of the same questions, without the answer
@@ -701,7 +790,9 @@ async def start_retake(quiz_id: str, user: dict = Depends(get_current_user_from_
         raise HTTPException(400, "This quiz has no questions to retake")
     draft_id = await _store_draft(user_email, course_code, row.get("topic") or "", questions,
                                   adaptive=bool(row.get("adaptive")), retake_of=str(row["id"]),
-                                  bloom_levels=row.get("bloom_levels") or [], unit_id=row.get("unit_id"))
+                                  bloom_levels=row.get("bloom_levels") or [],
+                                  # A skip quiz can't be tried again: repeated, it is free practice.
+                                  unit_id=None if row.get("skip") else row.get("unit_id"))
     return {
         "quiz_id": draft_id,
         "topic": row.get("topic"),
