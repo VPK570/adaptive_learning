@@ -56,10 +56,10 @@ async def test_order_and_reasons(surreal_db):
     await _state(surreal_db, "Filters", 3, 0.3)
     await _state(surreal_db, "Oscillators", 1, 0.95)
     await _state(surreal_db, "Removed topic", 1, 0.2, due_days=-9)
-    ks = KnowledgeStateManager()
     log = [("q1", False), ("q2", False), ("q2", True)]  # q2 was put right afterwards
     for item, right in log:
-        await ks._log_question(SID, CC, "Oscillators", 1, right, "quiz", {"item_id": item})
+        await surreal_db.query("CREATE question_log SET student_id = $sid, course_code = $cc, topic_id = 'Oscillators', bloom_level = 1, "
+                               "is_correct = $right, source = 'quiz', item_id = $item", {"sid": SID, "cc": CC, "right": right, "item": item})
 
     plan = await build_study_plan(SID, CC, TOPICS)
     assert [(p["type"], p["topic"], p["action"]) for p in plan] == [

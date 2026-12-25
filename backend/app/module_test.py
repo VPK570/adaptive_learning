@@ -14,8 +14,8 @@ same marks. Two corrections are left, and both count for everybody, also for tho
 renaming units keeps the paper valid. If a published unit is not covered any more and nobody has started, students
 don't get the paper until faculty have made it again. A locked paper stays as it is for everyone.
 
-Marks of answers aren't stored for multiple choice: `script.py` works them out from the paper whenever they are
-shown, so a correction needs no second round of marking.
+Marks of multiple-choice answers aren't stored but worked out from the paper whenever they are shown, so a
+correction needs no second round of marking.
 """
 import asyncio
 import hashlib
@@ -222,6 +222,11 @@ async def _write(course_code: str, units: list[dict[str, Any]]) -> list[dict[str
 async def _enqueue(**kwargs) -> None:
     from app.tasks import make_module_test_task
     await asyncio.to_thread(make_module_test_task.apply_async, kwargs=kwargs)
+
+
+async def _enqueue_follow_up() -> None:
+    from app.tasks import resume_marking_task
+    await asyncio.to_thread(resume_marking_task.apply_async)
 
 
 async def tested_units(course_code: str, module_no: int) -> list[dict[str, Any]]:
@@ -439,10 +444,24 @@ async def _correct(course_code: str, module_no: int, question_id: str, change) -
     questions = [change(q) if n == i else q for n, q in enumerate(test["questions"])]
     if not live(questions):
         raise ContentError("This is the last question that counts")
-    if not await (await get_db()).query(
-            "UPDATE $id SET questions = $questions, rev += 1 WHERE rev = $rev RETURN AFTER",
-            {"id": test["id"], "rev": test["rev"], "questions": questions}):
-        raise ContentError(CHANGED)
+    try:
+        # The marks of everyone who has handed in may change with it: `marking` brings the mastery model in line.
+        await run_transaction(
+            await get_db(),
+            """BEGIN TRANSACTION;
+            LET $done = (UPDATE $id SET questions = $questions, rev += 1 WHERE rev = $rev RETURN id);
+            IF array::len($done) = 0 { THROW 'paper_changed' };
+            UPDATE test_script SET to_learn = (to_learn ?? 0) + 1 WHERE test_id = <string> $id AND submitted_at != NONE;
+            COMMIT TRANSACTION;""",
+            {"id": test["id"], "rev": test["rev"], "questions": questions})
+    except TransactionError as e:
+        if "paper_changed" not in str(e):
+            raise
+        raise ContentError(CHANGED) from None
+    try:
+        await _enqueue_follow_up()
+    except Exception:
+        logger.exception("Could not queue the marks of %s; the sweep will find them", test["id"])
 
 
 async def correct_key(course_code: str, module_no: int, question_id: str, correct_index: int) -> None:

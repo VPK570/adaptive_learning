@@ -480,6 +480,8 @@ export interface StudentTestState {
   units_left: { id: string; title: string }[];
   questions: number;
   marks: number;
+  /** Written answers without marks. When it is ready: the ones that couldn’t be marked yet. */
+  unmarked: number;
   submitted_at: string | null;
 }
 export interface StudentTest extends StudentTestState {

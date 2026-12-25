@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from app.courses import TransactionError, run_transaction
 from app.db import get_db
 
 BLOOM_PROMPTS = {
@@ -43,7 +44,7 @@ BLOOM_LABELS = {1: "Remember", 2: "Understand", 3: "Apply", 4: "Analyze", 5: "Ev
 P_INIT = 0.10          # prior P(known) for a never-seen skill
 P_TRANSIT = 0.03       # P(learn) per practice opportunity
 # Set strict on purpose (#111): the 0.7 mastery bar takes 5 right quiz answers in a row, or about
-# 80 % of 10. Someone who gets half of them right passes it 7 % of the time. The guess rates are
+# 80 % of 10 (4 written answers). Someone who gets half of them right passes it 7 % of the time. The guess rates are
 # above the 1 in 4 of a blind MCQ guess because wrong options can often be ruled out. After
 # changing a value, run `python -m app.recalibrate` (stored states carry the old ones).
 EVIDENCE = {           # source -> (slip, guess)
@@ -51,6 +52,8 @@ EVIDENCE = {           # source -> (slip, guess)
     "assessment": (0.12, 0.45),  # pre/post test, same format, graded server-side
     "flashcard": (0.20, 0.60),   # students rate themselves: 8 known cards in a row to reach 0.7
     "quiz_retake": (0.15, 0.65), # same questions seen before: answers may be memorised
+    "module_test": (0.12, 0.45), # its multiple-choice questions, like an assessment
+    "module_test_written": (0.15, 0.35),  # harder to guess, but 60 % of the marks counts as right
 }
 DEFAULT_EVIDENCE = (0.20, 0.60)
 S_INIT = 1.0           # days
@@ -61,6 +64,23 @@ F_LR = 0.15
 RECALL_TARGET = 0.9
 # Right answers needed at a level before the untried levels below it count as mastered.
 SKIP_MIN_CORRECT = 4
+
+
+_WRITE_ATTEMPTS = 6
+_WRITE_ANSWER = """BEGIN TRANSACTION;
+IF $log_id != NONE AND $log_id != NULL AND type::record('question_log', $log_id).exists() { THROW 'already_counted' };
+LET $rows = (SELECT id, total_attempts FROM knowledge_state WHERE student_id = $sid AND course_code = $cc AND topic_id = $tid AND bloom_level = $bl);
+IF ($rows[0].total_attempts ?? 0) != $seen { THROW 'state_changed' };
+IF array::len($rows) = 0 { CREATE knowledge_state CONTENT $data } ELSE { UPDATE $rows[0].id MERGE $data };
+IF $scale != NONE AND $scale != NULL {
+    LET $profile = (UPDATE learner_profile SET forget_scale = $scale, n_obs += 1, updated_at = time::now() WHERE student_id = $sid RETURN id);
+    IF array::len($profile) = 0 {
+        CREATE learner_profile CONTENT { student_id: $sid, forget_scale: $scale, n_obs: 1, updated_at: time::now() };
+    };
+};
+LET $row = object::extend($log, { timestamp: time::now() });
+IF $log_id != NONE AND $log_id != NULL { CREATE type::record('question_log', $log_id) CONTENT $row } ELSE { CREATE question_log CONTENT $row };
+COMMIT TRANSACTION;"""
 
 
 @dataclass
@@ -294,18 +314,6 @@ class KnowledgeStateManager:
             return float(rows[0]["forget_scale"])
         return 1.0
 
-    async def _set_forget_scale(self, student_id: str, scale: float) -> None:
-        db = await get_db()
-        res = await db.query(
-            "UPDATE learner_profile SET forget_scale = $f, n_obs += 1, updated_at = time::now() WHERE student_id = $sid RETURN AFTER",
-            {"sid": student_id, "f": scale},
-        )
-        if not res:
-            await db.query(
-                "CREATE learner_profile CONTENT { student_id: $sid, forget_scale: $f, n_obs: 1, updated_at: time::now() }",
-                {"sid": student_id, "f": scale},
-            )
-
     async def get_topic_summary(self, student_id: str, course_code: str, topic_id: str) -> dict:
         states = await self.get_student_course_states(student_id, course_code)
         scale = await self.get_forget_scale(student_id)
@@ -323,43 +331,39 @@ class KnowledgeStateManager:
 
     async def update_state(
         self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool, source: str = "quiz",
-        item_id: str | None = None, evidence: dict[str, Any] | None = None,
+        item_id: str | None = None, evidence: dict[str, Any] | None = None, log_id: str | None = None,
     ):
-        """Apply one graded answer. `item_id` and `evidence` (app/evidence.py) are only logged."""
+        """Apply one graded answer. `item_id` and `evidence` (app/evidence.py) are only logged. With a `log_id`,
+        the id of its row in the log, the same answer counts once however often this is called.
+
+        The state and the log are written together, and only onto the state that was read: the worker marks
+        module tests in another process, where the lock below doesn't reach."""
         lock = self._student_lock(student_id)  # keep a reference: the map holds it weakly
         async with lock:
             db = await get_db()
-            existing = await self.get_state(student_id, course_code, topic_id, bloom_level)
-            scale = await self.get_forget_scale(student_id)
-            now = datetime.now(timezone.utc)
-            p_before, _ = _before(existing, now, scale)
-            fields, new_scale = apply_observation(existing, Observation(is_correct, source), now, scale)
-            data = {"student_id": student_id, "course_code": course_code, "topic_id": topic_id,
-                    "bloom_level": bloom_level, **fields}
-
-            res = await db.query(
-                "UPDATE knowledge_state MERGE $data WHERE student_id = $sid AND course_code = $cc AND topic_id = $tid AND bloom_level = $bl RETURN AFTER",
-                {"data": data, "sid": student_id, "cc": course_code, "tid": topic_id, "bl": bloom_level},
-            )
-            if not res:
-                await db.query("CREATE knowledge_state CONTENT $data", {"data": data})
-            if abs(new_scale - scale) > 1e-6:
-                await self._set_forget_scale(student_id, new_scale)
-        await self._log_question(student_id, course_code, topic_id, bloom_level, is_correct, source, {
-            "item_id": item_id, "p_before": p_before, "p_predicted": predict_correct(p_before, source),
-            "p_after": fields["p_known"], "evidence": evidence,
-        })
-        return data
-
-    async def _log_question(self, student_id: str, course_code: str, topic_id: str, bloom_level: int, is_correct: bool, source: str = "quiz",
-                            context: dict[str, Any] | None = None):
-        db = await get_db()
-        await db.query(
-            "CREATE question_log CONTENT object::extend($ctx, { student_id: $sid, course_code: $cc, topic_id: $tid, "
-            "bloom_level: $bl, is_correct: $cor, source: $src, timestamp: time::now() })",
-            {"sid": student_id, "cc": course_code, "tid": topic_id, "bl": bloom_level, "cor": is_correct, "src": source,
-             "ctx": {k: v for k, v in (context or {}).items() if v is not None}},
-        )
+            for attempt in range(1, _WRITE_ATTEMPTS + 1):
+                existing = await self.get_state(student_id, course_code, topic_id, bloom_level)
+                scale = await self.get_forget_scale(student_id)
+                now = datetime.now(timezone.utc)
+                p_before, _ = _before(existing, now, scale)
+                fields, new_scale = apply_observation(existing, Observation(is_correct, source), now, scale)
+                data = {"student_id": student_id, "course_code": course_code, "topic_id": topic_id,
+                        "bloom_level": bloom_level, **fields}
+                log = {"student_id": student_id, "course_code": course_code, "topic_id": topic_id, "bloom_level": bloom_level,
+                       "is_correct": is_correct, "source": source, "item_id": item_id, "p_before": p_before,
+                       "p_predicted": predict_correct(p_before, source), "p_after": fields["p_known"], "evidence": evidence}
+                try:
+                    await run_transaction(db, _WRITE_ANSWER, {
+                        "sid": student_id, "cc": course_code, "tid": topic_id, "bl": bloom_level, "data": data,
+                        "seen": int(existing.get("total_attempts") or 0), "log_id": log_id,
+                        "log": {k: v for k, v in log.items() if v is not None},
+                        "scale": new_scale if abs(new_scale - scale) > 1e-6 else None})
+                    return data
+                except TransactionError as e:
+                    if "already_counted" in str(e):
+                        return existing
+                    if "state_changed" not in str(e) or attempt == _WRITE_ATTEMPTS:
+                        raise
 
     def _default_state(self, student_id: str, course_code: str, topic_id: str, bloom_level: int) -> dict:
         return {

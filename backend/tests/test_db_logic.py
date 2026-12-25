@@ -249,13 +249,11 @@ async def test_gap_detection_no_data(surreal_db):
 @pytest.mark.asyncio
 async def test_gap_detection_identifies_drop(surreal_db):
     from app.gap_detection import detect_gaps
-    from app.knowledge_state import KnowledgeStateManager
-    ksm = KnowledgeStateManager()
     sid, cc, tid = "student6", "CS101", "LogicGates"
 
-    for _ in range(5):
-        await ksm._log_question(sid, cc, tid, 1, True, source="quiz")
-        await ksm._log_question(sid, cc, tid, 2, False, source="quiz")
+    await surreal_db.query("INSERT INTO question_log $rows", {"rows": [
+        {"student_id": sid, "course_code": cc, "topic_id": tid, "bloom_level": level, "is_correct": level == 1, "source": "quiz"}
+        for level in (1, 2) for _ in range(5)]})
 
     gaps = await detect_gaps(sid, cc, tid)
     assert [g["bloom_level"] for g in gaps] == [2]

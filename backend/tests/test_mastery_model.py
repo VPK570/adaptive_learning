@@ -24,7 +24,8 @@ def _first_mastered(source: str) -> int:
 
 
 def test_right_answers_in_a_row_until_mastered():
-    assert {s: _first_mastered(s) for s in kt.EVIDENCE} == {"quiz": 5, "assessment": 5, "flashcard": 8, "quiz_retake": 9}
+    assert {s: _first_mastered(s) for s in kt.EVIDENCE} == {"quiz": 5, "assessment": 5, "flashcard": 8, "quiz_retake": 9,
+                                                             "module_test": 5, "module_test_written": 4}
 
 
 @pytest.mark.parametrize("right,low,high", [(0.25, 0, 0.01), (0.5, 0, 0.12), (0.8, 0.6, 0.8), (0.9, 0.88, 1)])

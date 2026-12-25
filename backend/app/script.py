@@ -12,11 +12,12 @@ a conflict, and the student picks one. So nothing newer is ever overwritten, and
 version that was read, so of two at once one starts over, sees that the script is in, and says just that.
 """
 import hashlib
-from collections import Counter
+from collections import Counter, defaultdict
 from typing import Any
 
 from app.courses import TransactionError, run_transaction
 from app.db import get_db
+from app.marking import new_marks, queue_marking
 from app.module_test import course_tests, is_open, live, load_test, module_title, total_marks
 from app.rewards import award_step
 from app.roadmap import STEPS, StepLockedError, published_units, units_with_states
@@ -91,10 +92,14 @@ def _left(units: list[dict[str, Any]]) -> list[dict[str, str]]:
             if any(u["steps"][step] not in ("done", "skipped") for step in STEPS)]
 
 
-def _state(script: dict[str, Any] | None, test: dict[str, Any] | None, units: list[dict[str, Any]]) -> str:
-    """locked, making (there is nothing to take yet), open, in_progress, marking or ready (the report card)."""
+def _state(script: dict[str, Any] | None, test: dict[str, Any] | None, units: list[dict[str, Any]], unmarked: list[str]) -> str:
+    """locked, making (there is nothing to take yet), open, in_progress, marking or ready (the report card).
+    `unmarked`: the status of the answers that have no marks yet. When all of them have failed at least once,
+    the report card doesn't wait for them any longer; it says which marks are missing."""
     if script:
-        return {"open": "in_progress", "marking": "marking", "marked": "ready"}[script["status"]]
+        if script["status"] == "open":
+            return "in_progress"
+        return "marking" if "waiting" in unmarked else "ready"
     if _left(units):
         return "locked"
     return "open" if is_open(test, units) else "making"
@@ -106,17 +111,23 @@ async def module_tests(course_code: str, user_email: str) -> dict[int, dict[str,
     tests = await course_tests(course_code)
     scripts = {s["test_id"]: s for s in await (await get_db()).query(
         "SELECT * FROM test_script WHERE course_code = $cc AND user_id = $uid", {"cc": course_code, "uid": user_email}) or []}
+    unmarked: dict[str, list[str]] = defaultdict(list)
+    for m in await (await get_db()).query(
+            "SELECT script_id, status FROM test_mark WHERE course_code = $cc AND user_id = $uid AND status != 'marked'",
+            {"cc": course_code, "uid": user_email}) or []:
+        unmarked[m["script_id"]].append(m["status"])
     out = {}
     for no in sorted({u["module_no"] for u in units} | {s["module_no"] for s in scripts.values()}):
         mine, test = [u for u in units if u["module_no"] == no], tests.get(no)
         script = scripts.get(str(test["id"])) if test else None
-        out[no] = _shown(script, test, mine)
+        out[no] = _shown(script, test, mine, unmarked[str(script["id"])] if script else [])
     return out
 
 
-def _shown(script: dict[str, Any] | None, test: dict[str, Any] | None, units: list[dict[str, Any]]) -> dict[str, Any]:
+def _shown(script: dict[str, Any] | None, test: dict[str, Any] | None, units: list[dict[str, Any]],
+           unmarked: list[str]) -> dict[str, Any]:
     questions = live(test["questions"]) if test and (script or is_open(test, units)) else []
-    return {"state": _state(script, test, units), "units_left": [] if script else _left(units),
+    return {"state": _state(script, test, units, unmarked), "unmarked": len(unmarked), "units_left": [] if script else _left(units),
             "questions": len(questions), "marks": total_marks(questions),
             "submitted_at": (script or {}).get("submitted_at")}
 
@@ -142,7 +153,9 @@ async def open_test(course_code: str, module_no: int, user_email: str) -> dict[s
     units = [u for u in await units_with_states(course_code, user_email) if u["module_no"] == module_no]
     if not units and script is None:
         raise LookupError(module_no)
-    out = {**_shown(script, test, units), "module_no": module_no, "title": await module_title(course_code, module_no)}
+    unmarked = await (await get_db()).query("SELECT VALUE status FROM test_mark WHERE script_id = $id AND status != 'marked'",
+                                            {"id": str(script["id"])}) if script else []
+    out = {**_shown(script, test, units, unmarked or []), "module_no": module_no, "title": await module_title(course_code, module_no)}
     if out["state"] in ("open", "in_progress"):
         out["kinds"] = Counter(q["type"] for q in live(test["questions"]))
     if out["state"] == "in_progress":
@@ -207,16 +220,26 @@ async def _write(course_code: str, module_no: int, user_email: str, edits: list[
         if closing:
             # Before it is stored as finished: see `award_step`.
             reward = await award_step(user_email, course_code, "module_test", str(test["id"])) or reward
-        result = await run_transaction(
-            await get_db(),
-            f"""BEGIN TRANSACTION;
-            UPDATE $id SET answers = $answers, rev += 1{", status = 'marking', submitted_at = time::now()" if closing else ""}
-                WHERE rev = $rev AND submitted_at = NONE RETURN AFTER;
-            COMMIT TRANSACTION;""",
-            {"id": script["id"], "rev": script["rev"], "answers": answers})
-        stored = result[1].get("result")
-        if stored:
-            return stored[0], conflicts, reward
+        marks = new_marks(script, test["questions"], answers) if closing else []
+        # Nothing for the model to mark: the report card is ready at once.
+        status = ("open" if not closing else "marking" if any(m["status"] == "waiting" for m in marks) else "marked")
+        try:
+            await run_transaction(
+                await get_db(),
+                f"""BEGIN TRANSACTION;
+                LET $done = (UPDATE $id SET answers = $answers, status = $status, rev += 1
+                    {', submitted_at = time::now(), to_learn = 1' if closing else ''} WHERE rev = $rev AND submitted_at = NONE RETURN id);
+                IF array::len($done) = 0 {{ THROW 'script_changed' }};
+                INSERT INTO test_mark $marks;
+                COMMIT TRANSACTION;""",
+                {"id": script["id"], "rev": script["rev"], "answers": answers, "status": status, "marks": marks})
+        except TransactionError as e:
+            if "script_changed" not in str(e):
+                raise
+            continue
+        if closing:
+            await queue_marking(str(script["id"]))
+        return {**script, "answers": answers, "status": status, "submitted_at": closing}, conflicts, reward
     raise RuntimeError("The answers kept changing while they were being saved")
 
 

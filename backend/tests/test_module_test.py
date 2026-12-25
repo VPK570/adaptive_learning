@@ -233,3 +233,19 @@ async def test_the_test_goes_with_its_course(paper):
     await paper.make()
     await delete_course("A101")
     assert not await paper.db.query("SELECT id FROM module_test")
+
+
+def test_a_failed_run_is_recorded_for_faculty(monkeypatch):
+    from app import tasks
+    said = []
+
+    class Loop:
+        def run_until_complete(self, work):
+            said.append(work.cr_frame.f_locals.get("message"))
+            work.close()
+            if len(said) == 1:
+                raise ContentError("Nothing is asked about “u2”.")
+    monkeypatch.setattr(tasks, "_worker_loop", Loop())
+    with pytest.raises(ContentError):
+        tasks.make_module_test_task.run(course_code="A101", module_no=1, run="r", owner_email="p")
+    assert said == [None, "Nothing is asked about “u2”."]

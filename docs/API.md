@@ -449,13 +449,13 @@ A roadmap unit and the pages to read in it, in order. Students get published uni
 
 **`GET /courses/{course_code}/roadmap`**
 
-Students only: every module with its published units, which modules each exam covers, and the student's XP and streak in the course. A step is `done`, `skipped`, `open` or `locked`; a skipped step counts as finished, but can still be done. `skipped` on the unit: it was skipped and not studied since. `skip` is the student's one try at skipping it: `open`, `started` (its quiz can be finished) or `null`. The modules of an exam that isn't confirmed are left empty. `test` is the module test, `null` for a module without units. Its `state` is `locked` (`units_left` says what has to be done), `making` (nothing to take yet), `open`, `in_progress`, `marking` (handed in) or `ready` (the report card is).
+Students only: every module with its published units, which modules each exam covers, and the student's XP and streak in the course. A step is `done`, `skipped`, `open` or `locked`; a skipped step counts as finished, but can still be done. `skipped` on the unit: it was skipped and not studied since. `skip` is the student's one try at skipping it: `open`, `started` (its quiz can be finished) or `null`. The modules of an exam that isn't confirmed are left empty. `test` is the module test, `null` for a module without units. Its `state` is `locked` (`units_left` says what has to be done), `making` (nothing to take yet), `open`, `in_progress`, `marking` (handed in) or `ready` (the report card is). `unmarked` is the number of written answers without marks; once `ready` these are ones whose marking failed and is tried again.
 
 ```json
 {"modules": [{"module_no": 1, "title": "Diodes", "percent": 33, "units": [
    {"id": "unit:abc", "title": "Junctions", "topics": ["Junctions"],
     "steps": {"read": "done", "flashcards": "open", "quiz": "locked"}, "skipped": false, "skip": "open"}],
-   "test": {"state": "locked", "units_left": [{"id": "unit:abc", "title": "Junctions"}], "questions": 0, "marks": 0, "submitted_at": null}}],
+   "test": {"state": "locked", "units_left": [{"id": "unit:abc", "title": "Junctions"}], "questions": 0, "marks": 0, "unmarked": 0, "submitted_at": null}}],
  "exams": [{"name": "CAT1", "modules": [1, 2], "confirmed": true}],
  "rewards": {"xp_total": 135, "streak_days": 4, "active_today": true}}
 ```
