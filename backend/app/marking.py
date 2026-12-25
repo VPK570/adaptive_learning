@@ -186,6 +186,12 @@ def mark_key(script_id: str, question_id: str) -> str:
     return hashlib.sha256(f"{script_id}|{question_id}".encode()).hexdigest()
 
 
+def is_blank(question: dict[str, Any], answer: dict[str, Any] | None) -> bool:
+    if question["type"] == "mcq":
+        return (answer or {}).get("choice") is None
+    return not (answer or {}).get("text", "").strip()
+
+
 def new_marks(script: dict[str, Any], questions: list[dict[str, Any]], answers: dict[str, Any]) -> list[dict[str, Any]]:
     """The rows for a script that is being handed in. A blank answer is marked already: 0, without a call."""
     out = []
@@ -194,7 +200,7 @@ def new_marks(script: dict[str, Any], questions: list[dict[str, Any]], answers: 
             continue
         row = {"id": mark_key(str(script["id"]), q["id"]), "user_id": script["user_id"], "course_code": script["course_code"],
                "test_id": script["test_id"], "script_id": str(script["id"]), "question_id": q["id"], "status": "waiting"}
-        if not (answers.get(q["id"]) or {}).get("text", "").strip():
+        if is_blank(q, answers.get(q["id"])):
             row |= {"status": "marked", "marks": 0, "points": [{"marks": 0} for _ in q["points"]], "marked_by": "blank"}
         out.append(row)
     return out

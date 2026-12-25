@@ -78,12 +78,6 @@ def merge(answers: dict[str, Any], edits: list[dict[str, Any]], questions: list[
     return out, conflicts
 
 
-def is_blank(question: dict[str, Any], answer: dict[str, Any] | None) -> bool:
-    if question["type"] == "mcq":
-        return (answer or {}).get("choice") is None
-    return not (answer or {}).get("text", "").strip()
-
-
 # ── Where the student is ─────────────────────────────────────────────────────
 
 def _left(units: list[dict[str, Any]]) -> list[dict[str, str]]:

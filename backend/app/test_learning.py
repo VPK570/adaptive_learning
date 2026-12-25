@@ -14,7 +14,7 @@ from surrealdb import RecordID
 from app.courses import TransactionError, run_transaction
 from app.db import get_db
 from app.knowledge_state import KnowledgeStateManager
-from app.marking import is_right
+from app.marking import is_blank, is_right
 from app.recalibrate import replay
 
 logger = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ async def learn_from(script_id: str) -> None:
             await KnowledgeStateManager().update_state(
                 student, course, q["topic"], q["bloom_level"], right, log_id=keys[q["id"]], item_id=f"{script['test_id']}:{q['id']}",
                 source="module_test" if q["type"] == "mcq" else "module_test_written",
-                evidence={"latency_ms": sum((answer.get("spent") or {}).values())})
+                evidence={"type": q["type"], **({} if is_blank(q, answer) else {"latency_ms": sum(answer["spent"].values())})})
         elif row is not None and right != row["is_correct"]:
             await _correct(student, course, q["topic"], q["bloom_level"], keys[q["id"]], right)
     await db.query("UPDATE type::record($id) SET learned = $seen WHERE (learned ?? 0) < $seen",
