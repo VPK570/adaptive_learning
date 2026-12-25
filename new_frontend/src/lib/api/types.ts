@@ -654,6 +654,8 @@ export interface RoadmapUnit {
   skipped?: boolean;
   /** The one try at skipping the unit (#207): still there, or its quiz is waiting to be finished. */
   skip?: 'open' | 'started' | null;
+  /** When the student last finished something in it. */
+  last_at?: string | null;
 }
 export interface RoadmapModule { module_no: number; title: string; percent: number; units: RoadmapUnit[]; /** null without units. */ test?: StudentTestState | null }
 /** The modules of an exam that isn't confirmed are empty. */

@@ -231,10 +231,9 @@ test.describe('I already know this', () => {
 
   test('passing stamps the unit as skipped', async ({ page }) => {
     await setUp(page);
-    const first = page.getByRole('listitem').filter({ has: page.getByRole('heading', { level: 3, name: 'Junctions' }) });
-    await expect(page.getByRole('link', { name: /^I already know this/ })).toHaveCount(1, { timeout: 20000 });
-    await shots(page, 'roadmap-offer');
-    await first.getByRole('link', { name: 'I already know this: Junctions' }).click();
+    const first = page.getByRole('button', { name: /^Unit 1: Junctions/ });
+    await first.click({ timeout: 20000 });
+    await page.getByRole('dialog').getByRole('link', { name: 'I already know this: Junctions' }).click();
     await expect(page.getByRole('heading', { name: 'Already know this unit?' })).toBeVisible({ timeout: 20000 });
     await expect(page.getByText('You have one try.')).toBeVisible();
     await shots(page, 'skip-offer');
@@ -248,9 +247,11 @@ test.describe('I already know this', () => {
     await page.waitForTimeout(1500);
     await shots(page, 'skip-passed');
     await page.locator('main').getByRole('link', { name: 'Back to the roadmap' }).last().click();
-    await expect(first.getByText('Skipped: you already knew this')).toBeVisible({ timeout: 20000 });
-    await expect(first.getByRole('link', { name: 'Read, skipped' })).toBeVisible();
-    await shots(page, 'roadmap-skipped');
+    await expect(first).toContainText('Skipped: you already knew this', { timeout: 20000 });
+    await expect(page.getByRole('button', { name: /^Unit 2: Rectifiers. You are here/ })).toBeFocused();
+    await first.click();
+    await expect(page.getByRole('dialog').getByRole('link', { name: 'Read it anyway' })).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('link', { name: /already know this/ })).toHaveCount(0);
     // The results come back from the URL, without a second quiz; the offer doesn't.
     await page.goBack();
     await expect(page.getByRole('heading', { name: 'You know this unit' })).toBeVisible({ timeout: 20000 });
@@ -263,11 +264,14 @@ test.describe('I already know this', () => {
     await page.setViewportSize({ width: 360, height: 740 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await setUp(page);
+    const first = page.getByRole('button', { name: /^Unit 1: Junctions/ });
+    await first.click();
     await page.getByRole('link', { name: /^I already know this/ }).click();
     await page.getByRole('button', { name: 'Start the quiz' }).click();
     // Left open, it can be finished: that is still the same try.
     await expect(page.getByRole('heading', { name: 'Skip question 1?' })).toBeVisible();
     await page.goto(`/student/courses/${course()}/roadmap?exam=CAT1`);
+    await first.click();
     await page.getByRole('link', { name: 'Finish the quiz to skip: Junctions' }).click();
     await page.getByRole('button', { name: 'Go on with the quiz' }).click();
     await answer(page, 'aabbb');
@@ -278,7 +282,9 @@ test.describe('I already know this', () => {
     await expect(page.getByRole('link', { name: 'Start reading' })).toHaveAttribute('href', /\/read\?unit=unit%3Au1&exam=CAT1$/);
     await shots(page, 'skip-failed');
     await page.locator('main').getByRole('link', { name: 'Back to the roadmap' }).last().click();
-    await expect(page.getByRole('link', { name: 'Read', exact: true })).toBeVisible({ timeout: 20000 });
+    await expect(first).toHaveAccessibleName(/You are here. Ready to start/, { timeout: 20000 });
+    await first.click();
+    await expect(page.getByRole('dialog').getByRole('link', { name: 'Start reading' })).toBeVisible();
     await expect(page.getByRole('link', { name: /already know this|Finish the quiz/ })).toHaveCount(0);
   });
 });
