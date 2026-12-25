@@ -113,4 +113,4 @@ Caddyfile                reverse proxy; its API path list must match new_fronten
 
 ## CI/CD in one paragraph
 
-Every PR runs `ruff` + `pytest` against an in-memory SurrealDB, then `eslint` and a strict Next build, then builds both Docker images. On `main`, passing builds are pushed to GHCR as `sha-<short>`, and `latest` moves only when both images built. Servers deploy with `make deploy`, which pulls and restarts. Roll back with `TAG=sha-<short> make deploy`. Details are in [`docs/HOSTING.md`](docs/HOSTING.md).
+Every PR runs `ruff` + `pytest` against a throwaway SurrealDB, then `eslint` and a strict Next build, then builds both Docker images. On `main`, passing builds are pushed to GHCR as `sha-<short>`, and `latest` moves only when both images built. Servers deploy with `make deploy`, which pulls and restarts. Roll back with `TAG=sha-<short> make deploy`. Details are in [`docs/HOSTING.md`](docs/HOSTING.md).

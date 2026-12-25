@@ -23,7 +23,7 @@ cd new_frontend && npx playwright test e2e/auth.spec.ts
 make dev-infra && make dev-backend   # + make dev-worker, make dev-frontend
 ```
 
-CI runs SurrealDB `v3.1.5` in `memory` mode with `root/root`.
+CI runs SurrealDB `v3.1.5` on SurrealKV, the storage engine of `docker-compose.yml`, in a tmpfs, with `root/root`. Don't use `memory` for tests: it sometimes accepts duplicate ids and unique keys under simultaneous writes.
 
 ## Architecture notes not in AGENTS.md
 

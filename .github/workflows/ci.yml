@@ -33,9 +33,11 @@ jobs:
           cache-dependency-path: backend/requirements.txt
 
       - name: Start SurrealDB
+        # The storage engine of docker-compose.yml, kept in RAM. Not `memory`: under simultaneous writes that
+        # one now and then stores two rows with the same id or unique key, which fails tests at random.
         run: |
-          docker run -d --name surrealdb -p 8000:8000 \
-            surrealdb/surrealdb:v3.1.5 start --user root --pass root memory
+          docker run -d --name surrealdb -p 8000:8000 --tmpfs /data:mode=1777 \
+            surrealdb/surrealdb:v3.1.5 start --user root --pass root surrealkv:///data/test.db
           for _ in $(seq 1 60); do
             curl -sf http://localhost:8000/health >/dev/null && exit 0
             sleep 1
