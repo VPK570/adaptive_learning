@@ -16,7 +16,7 @@ from app.config import settings
 from app.courses import TransactionError, run_transaction
 from app.db import get_db
 from app.llm_json import safe_json_parse
-from app.note_sources import PROMPT_FIELDS, attach_sources, numbered, passage_of
+from app.note_sources import PROMPT_FIELDS, attach_sources, numbered, pages_of, passage_of
 from app.practice_items import _clean_cards, _valid_questions
 from app.provider_router import router as client
 from app.reader import find_document, readable_documents, record_key
@@ -67,7 +67,7 @@ async def unit_passages(course_code: str, unit: dict[str, Any]) -> list[dict[str
         found, seen = [], set()
         for title, first, last in ranges:
             for r in rows:
-                if (r["source_title"] == title and first <= r["page"] <= last and str(r["id"]) not in seen
+                if (r["source_title"] == title and any(first <= p <= last for p in pages_of(r["page"], r["text"])) and str(r["id"]) not in seen
                         and len(r["text"].strip()) >= MIN_PASSAGE_CHARS):
                     seen.add(str(r["id"]))
                     found.append({**r, "has_image": table == "image_chunk"})
